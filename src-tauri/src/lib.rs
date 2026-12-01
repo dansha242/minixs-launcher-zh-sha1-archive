@@ -20,7 +20,10 @@ use crate::config::{
     LauncherConfig,
 };
 use crate::hardware::{detect_hardware, recommend_settings, HardwareInfo, HardwareRecommendation};
-use crate::logs::{analyze_log, list_victory_logs, read_log_tail, LogAnalysis, LogFileSummary};
+use crate::logs::{
+    analyze_log, list_victory_logs, read_log_for_analysis, read_log_tail, LogAnalysis,
+    LogFileSummary,
+};
 use crate::preflight::{run_preflight, PreflightReport};
 use crate::report::{
     build_github_issue_url, export_report_zip, generate_markdown_summary, ReportBundleResult,
@@ -553,8 +556,10 @@ async fn list_logs() -> Result<Vec<LogFileSummary>, String> {
 
 #[tauri::command]
 async fn read_victory_log(path: String) -> Result<LogReadResult, String> {
-    let content = read_log_tail(Path::new(&path), 256 * 1024).map_err(|e| format!("{e:#}"))?;
-    let analysis = analyze_log(&content);
+    let p = Path::new(&path);
+    let content = read_log_tail(p, 256 * 1024).map_err(|e| format!("{e:#}"))?;
+    let full = read_log_for_analysis(p).unwrap_or_else(|_| content.clone());
+    let analysis = analyze_log(&full);
     Ok(LogReadResult { content, analysis })
 }
 
@@ -575,7 +580,7 @@ async fn get_report_preview(state: State<'_, AppState>) -> Result<ReportPreview,
     let runtime_home = victory_home_dir();
     let newest_log = list_victory_logs()
         .first()
-        .and_then(|f| read_log_tail(Path::new(&f.path), 256 * 1024).ok());
+        .and_then(|f| read_log_for_analysis(Path::new(&f.path)).ok());
 
     let input = ReportInput {
         hardware: &state.hardware,

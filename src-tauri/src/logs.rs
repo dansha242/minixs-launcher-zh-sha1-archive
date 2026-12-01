@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::victory_home_dir;
 
+/// Minimum draw calls per window to count as an in-world gameplay window
+/// (filters out loading screens and menus where draws < 500).
+pub const MIN_IN_WORLD_DRAWS: u64 = 500;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LogFileSummary {
     pub name: String,
@@ -35,16 +39,217 @@ pub struct LogDiagnostic {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LogAnalysis {
     pub diagnostics: Vec<LogDiagnostic>,
+    pub detected_fps_median: Option<f64>,
     pub detected_fps_avg: Option<f64>,
     pub detected_fps_min: Option<f64>,
     pub detected_fps_max: Option<f64>,
+    pub fps_window_count: usize,
+    pub skipped_low_draw_windows: usize,
+    pub peak_vram_mb: Option<u64>,
+    pub vram_budget_mb: Option<u64>,
+    pub median_preparing_ms: Option<f64>,
+    pub median_gpu_ms: Option<f64>,
+    pub median_copyback_ms: Option<f64>,
     pub error_count: usize,
     pub warning_count: usize,
 }
 
-fn fps_re() -> &'static Regex {
+fn fps_window_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?i)\b(\d{1,3}(?:\.\d{1,2})?)\s*fps\b").expect("valid fps regex"))
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)\b(\d{1,3}(?:\.\d{1,2})?)\s*fps,").expect("valid fps window regex")
+    })
+}
+
+fn fps_legacy_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)\b(\d{1,3}(?:\.\d{1,2})?)\s*fps\s*\(\d+(?:\.\d+)?\s*ms\)")
+            .expect("valid legacy fps regex")
+    })
+}
+
+fn draws_kv_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)\bdraws\s*[:=]?\s*(\d+)\b").expect("valid draws kv regex"))
+}
+
+fn draws_prefix_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)\b(\d+)\s+draws\b").expect("valid draws prefix regex"))
+}
+
+/// Real MiniVI periodic census (`copystat.rs`):
+/// `the card: 9120 MB in use of a budget of 11400 MB`
+fn vram_card_census_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\bthe card:\s*(\d+(?:\.\d+)?)\s*(mib|mb|gib|gb)\s+in\s+use\s+of\s+a\s+budget\s+of\s+(\d+(?:\.\d+)?)\s*(mib|mb|gib|gb)\b",
+        )
+        .expect("valid card census vram regex")
+    })
+}
+
+/// Real MiniVI video memory snapshot (`host.rs`):
+/// `the card's own: budget 11400 MB, in use 9120 MB` (budget first, used second)
+fn vram_card_own_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\bthe card's own:\s*budget\s+(\d+(?:\.\d+)?)\s*(mib|mb|gib|gb),\s*in\s+use\s+(\d+(?:\.\d+)?)\s*(mib|mb|gib|gb)\b",
+        )
+        .expect("valid card own vram regex")
+    })
+}
+
+/// Real MiniVI budget change event (`host.rs`):
+/// `changed the budget of the card's memory from 11242 MB to 10300 MB (frame 42); at the last look 8900 MB of the card's`
+fn vram_budget_change_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\bchanged the budget of the card's memory from\s+\d+(?:\.\d+)?\s*(?:mib|mb|gib|gb)\s+to\s+(\d+(?:\.\d+)?)\s*(mib|mb|gib|gb)[^;\n]*;\s*at the last look\s+(\d+(?:\.\d+)?)\s*(mib|mb|gib|gb)\s+of the card's",
+        )
+        .expect("valid budget change vram regex")
+    })
+}
+
+fn vram_slash_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\bvram\s*[:=]?\s*(\d+(?:\.\d+)?)\s*(mib|mb|gib|gb)?\s*/\s*(\d+(?:\.\d+)?)\s*(mib|mb|gib|gb)?",
+        )
+        .expect("valid vram slash regex")
+    })
+}
+
+fn vram_before_label_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\b(\d+(?:\.\d+)?)\s*(mib|mb|gib|gb)?\s*/\s*(\d+(?:\.\d+)?)\s*(mib|mb|gib|gb)\s+vram\b",
+        )
+        .expect("valid vram before label regex")
+    })
+}
+
+fn vram_budget_word_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\bvram\s*[:=]?\s*(\d+(?:\.\d+)?)\s*(mib|mb|gib|gb)?[^,\n;]{0,24}\bbudget\s*[:=]?\s*(\d+(?:\.\d+)?)\s*(mib|mb|gib|gb)?",
+        )
+        .expect("valid vram budget word regex")
+    })
+}
+
+fn timing_preparing_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)(?:\bpreparing\s*[:=]?\s*(\d+(?:\.\d+)?)\s*ms\b|\b(\d+(?:\.\d+)?)\s*(?:ms\s+)?preparing\b)",
+        )
+        .expect("valid preparing regex")
+    })
+}
+
+fn timing_gpu_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)(?:\bgpu\s*[:=]?\s*(\d+(?:\.\d+)?)\s*ms\b|\b(\d+(?:\.\d+)?)\s*ms\s+(?:on\s+the\s+)?gpu\b|\b(\d+(?:\.\d+)?)\s+on\s+the\s+gpu\b)",
+        )
+        .expect("valid gpu timing regex")
+    })
+}
+
+fn timing_copyback_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)(?:\bcopy(?:ing)?[\-_ ]?back\s*[:=]?\s*(\d+(?:\.\d+)?)\s*ms\b|\b(\d+(?:\.\d+)?)\s*(?:ms\s+)?copy(?:ing)?[\-_ ]?back\b)",
+        )
+        .expect("valid copyback regex")
+    })
+}
+
+fn extract_draws(line: &str) -> Option<u64> {
+    if let Some(c) = draws_kv_re().captures(line) {
+        return c[1].parse::<u64>().ok();
+    }
+    if let Some(c) = draws_prefix_re().captures(line) {
+        return c[1].parse::<u64>().ok();
+    }
+    None
+}
+
+fn to_mb(val: f64, unit: Option<&str>, fallback_unit: Option<&str>) -> u64 {
+    let u = unit.or(fallback_unit).unwrap_or("mb").to_ascii_lowercase();
+    if u == "gb" || u == "gib" {
+        (val * 1024.0).round() as u64
+    } else {
+        val.round() as u64
+    }
+}
+
+fn extract_vram_pair(line: &str) -> Option<(u64, u64)> {
+    // Patterns where (used, budget) appear in order
+    for re in [
+        vram_card_census_re(),
+        vram_slash_re(),
+        vram_before_label_re(),
+        vram_budget_word_re(),
+    ] {
+        if let Some(c) = re.captures(line) {
+            let used_f = c.get(1)?.as_str().parse::<f64>().ok()?;
+            let used_u = c.get(2).map(|m| m.as_str());
+            let bud_f = c.get(3)?.as_str().parse::<f64>().ok()?;
+            let bud_u = c.get(4).map(|m| m.as_str());
+            let used_mb = to_mb(used_f, used_u, bud_u);
+            let bud_mb = to_mb(bud_f, bud_u, used_u);
+            if used_mb > 0 && bud_mb >= 512 {
+                return Some((used_mb, bud_mb));
+            }
+        }
+    }
+    // Patterns where (budget, used) appear in reverse order
+    for re in [vram_card_own_re(), vram_budget_change_re()] {
+        if let Some(c) = re.captures(line) {
+            let bud_f = c.get(1)?.as_str().parse::<f64>().ok()?;
+            let bud_u = c.get(2).map(|m| m.as_str());
+            let used_f = c.get(3)?.as_str().parse::<f64>().ok()?;
+            let used_u = c.get(4).map(|m| m.as_str());
+            let used_mb = to_mb(used_f, used_u, bud_u);
+            let bud_mb = to_mb(bud_f, bud_u, used_u);
+            if used_mb > 0 && bud_mb >= 512 {
+                return Some((used_mb, bud_mb));
+            }
+        }
+    }
+    None
+}
+
+fn extract_timing_ms(re: &Regex, line: &str) -> Option<f64> {
+    let c = re.captures(line)?;
+    let raw = c.iter().skip(1).flatten().next()?.as_str();
+    let val = raw.parse::<f64>().ok()?;
+    (0.0..=10_000.0).contains(&val).then_some(val)
+}
+
+fn compute_median(samples: &mut [f64]) -> Option<f64> {
+    if samples.is_empty() {
+        return None;
+    }
+    samples.sort_by(|a, b| a.total_cmp(b));
+    let mid = samples.len() / 2;
+    let raw = if samples.len() % 2 == 1 {
+        samples[mid]
+    } else {
+        (samples[mid - 1] + samples[mid]) / 2.0
+    };
+    Some((raw * 10.0).round() / 10.0)
 }
 
 /// Priority bucket for runtime log names per Androtim/MiniVI PR #286:
@@ -153,6 +358,15 @@ pub fn read_log_tail(path: &Path, max_bytes: usize) -> anyhow::Result<String> {
     ))
 }
 
+/// Maximum bytes read from a single log file for full-session telemetry analysis (32 MiB).
+pub const MAX_ANALYSIS_LOG_BYTES: usize = 32 * 1024 * 1024;
+
+/// Reads a log file for full-session analysis (all `fps,` windows, VRAM peaks, timings),
+/// falling back to the last 32 MiB only for extraordinarily huge files.
+pub fn read_log_for_analysis(path: &Path) -> anyhow::Result<String> {
+    read_log_tail(path, MAX_ANALYSIS_LOG_BYTES)
+}
+
 /// Returns the newest runtime log file path under `%LOCALAPPDATA%\victory`
 /// (`minivi-play-*.log` preferred first, legacy `victory-play-*.log` as fallback).
 pub fn newest_victory_log_path(victory_home: &Path) -> Option<PathBuf> {
@@ -162,12 +376,19 @@ pub fn newest_victory_log_path(victory_home: &Path) -> Option<PathBuf> {
         .map(|f| PathBuf::from(f.path))
 }
 
-/// Scans log text for plain-English error patterns (out-of-VRAM, missing/corrupt DLL,
-/// Windows 10 D3D12 shader model refusal, crashes) and FPS metrics.
+/// Scans log text for plain-English error patterns, in-world FPS windows (skipping
+/// loading/menu lines where `draws < 500`), peak VRAM vs budget, and median
+/// `preparing` / `GPU` / `copyback` frame timings.
 pub fn analyze_log(text: &str) -> LogAnalysis {
     let mut diagnostics: Vec<LogDiagnostic> = Vec::new();
     let mut seen_ids: Vec<&'static str> = Vec::new();
     let mut fps_samples: Vec<f64> = Vec::new();
+    let mut legacy_fps_samples: Vec<f64> = Vec::new();
+    let mut skipped_low_draw_windows = 0usize;
+    let mut peak_vram: Option<(u64, u64)> = None;
+    let mut preparing_samples: Vec<f64> = Vec::new();
+    let mut gpu_samples: Vec<f64> = Vec::new();
+    let mut copyback_samples: Vec<f64> = Vec::new();
     let mut error_count = 0usize;
     let mut warning_count = 0usize;
 
@@ -199,11 +420,47 @@ pub fn analyze_log(text: &str) -> LogAnalysis {
             warning_count += 1;
         }
 
-        for cap in fps_re().captures_iter(line) {
-            if let Ok(val) = cap[1].parse::<f64>() {
-                if (1.0..=500.0).contains(&val) {
-                    fps_samples.push(val);
+        // Peak VRAM vs budget (tracked across all lines)
+        if let Some((used_mb, budget_mb)) = extract_vram_pair(line) {
+            let replace = match peak_vram {
+                Some((prev_used, _)) => used_mb > prev_used,
+                None => true,
+            };
+            if replace {
+                peak_vram = Some((used_mb, budget_mb));
+            }
+        }
+
+        // In-world `fps,` windows & frame timings (skip loading/menu lines where draws < 500)
+        let draws = extract_draws(line);
+        let is_low_draw_window = draws.is_some_and(|d| d < MIN_IN_WORLD_DRAWS);
+        let window_fps: Option<f64> = fps_window_re().captures(line).and_then(|cap| {
+            let val = cap[1].parse::<f64>().ok()?;
+            (1.0..=500.0).contains(&val).then_some(val)
+        });
+
+        if is_low_draw_window {
+            if window_fps.is_some() {
+                skipped_low_draw_windows += 1;
+            }
+        } else {
+            if let Some(fps) = window_fps {
+                fps_samples.push(fps);
+            } else if let Some(cap) = fps_legacy_re().captures(line) {
+                if let Ok(val) = cap[1].parse::<f64>() {
+                    if (1.0..=500.0).contains(&val) {
+                        legacy_fps_samples.push(val);
+                    }
                 }
+            }
+            if let Some(ms) = extract_timing_ms(timing_preparing_re(), line) {
+                preparing_samples.push(ms);
+            }
+            if let Some(ms) = extract_timing_ms(timing_gpu_re(), line) {
+                gpu_samples.push(ms);
+            }
+            if let Some(ms) = extract_timing_ms(timing_copyback_re(), line) {
+                copyback_samples.push(ms);
             }
         }
 
@@ -295,27 +552,48 @@ pub fn analyze_log(text: &str) -> LogAnalysis {
         }
     }
 
-    let (detected_fps_avg, detected_fps_min, detected_fps_max) = if fps_samples.is_empty() {
-        (None, None, None)
-    } else {
-        let sum: f64 = fps_samples.iter().sum();
-        let avg = (sum / fps_samples.len() as f64 * 10.0).round() / 10.0;
-        let min = fps_samples
-            .iter()
-            .copied()
-            .fold(f64::INFINITY, f64::min);
-        let max = fps_samples
-            .iter()
-            .copied()
-            .fold(f64::NEG_INFINITY, f64::max);
-        (Some(avg), Some(min), Some(max))
+    if fps_samples.is_empty() && skipped_low_draw_windows == 0 {
+        fps_samples = legacy_fps_samples;
+    }
+
+    let fps_window_count = fps_samples.len();
+    let (detected_fps_median, detected_fps_avg, detected_fps_min, detected_fps_max) =
+        if fps_samples.is_empty() {
+            (None, None, None, None)
+        } else {
+            let sum: f64 = fps_samples.iter().sum();
+            let avg = (sum / fps_samples.len() as f64 * 10.0).round() / 10.0;
+            let min = (fps_samples.iter().copied().fold(f64::INFINITY, f64::min) * 10.0).round()
+                / 10.0;
+            let max = (fps_samples
+                .iter()
+                .copied()
+                .fold(f64::NEG_INFINITY, f64::max)
+                * 10.0)
+                .round()
+                / 10.0;
+            let median = compute_median(&mut fps_samples);
+            (median, Some(avg), Some(min), Some(max))
+        };
+
+    let (peak_vram_mb, vram_budget_mb) = match peak_vram {
+        Some((u, b)) => (Some(u), Some(b)),
+        None => (None, None),
     };
 
     LogAnalysis {
         diagnostics,
+        detected_fps_median,
         detected_fps_avg,
         detected_fps_min,
         detected_fps_max,
+        fps_window_count,
+        skipped_low_draw_windows,
+        peak_vram_mb,
+        vram_budget_mb,
+        median_preparing_ms: compute_median(&mut preparing_samples),
+        median_gpu_ms: compute_median(&mut gpu_samples),
+        median_copyback_ms: compute_median(&mut copyback_samples),
         error_count,
         warning_count,
     }
@@ -354,6 +632,72 @@ mod tests {
     }
 
     #[test]
+    fn parses_exact_minivi_runtime_log_format_and_ignores_fps_prose() {
+        let log = "\
+INFO victory: loads into the game (press A at the title screen), once (a new version's first run otherwise stays at about 14 fps).
+INFO victory: For more than 30 fps use the launcher's frame-rate setting on NVIDIA GeForce RTX 5070 GPU.
+INFO victory_gpu::host: video memory as the system counts it, at start: the card's own: budget 11400 MB, in use 1420 MB, 5700 MB could still be reserved, 0 MB reserved; the PC's shared with the card: budget 16384 MB, in use 120 MB
+INFO victory_gpu::host: 118.4 fps, 8.4 ms/frame (0.9 preparing: copies 0.1 ms 1.0 MB, textures 0.2 ms 0.5 MB; 2.1 on the GPU; 0.1 copying back 0.0 MB), 42 draws/frame, dropped 0 without a host pipeline
+INFO victory_gpu::host: 88.0 fps, 11.4 ms/frame (1.3 preparing: copies 0.2 ms 2.0 MB, textures 0.4 ms 1.0 MB; 3.5 on the GPU; 0.2 copying back 0.0 MB), 210 draws/frame, dropped 0 without a host pipeline
+INFO victory_gpu::host: 12.1 fps, 82.6 ms/frame (19.5 preparing: copies 3.5 ms 40.0 MB, textures 6.4 ms 15.0 MB; 58.0 on the GPU; 4.6 copying back 12.0 MB), 1420 draws/frame, dropped 0 without a host pipeline
+INFO victory_gpu::copystat: 820 MB since the start; 1200 host copies made in all; passes that made none for lack of room: 0; the card: 9120 MB in use of a budget of 11400 MB, 410 MB of the PC's memory shared with it in use
+INFO victory_gpu::host: 14.0 fps, 71.4 ms/frame (18.0 preparing: copies 3.2 ms 42.0 MB, textures 6.1 ms 12.5 MB; 50.0 on the GPU; 3.2 copying back 10.5 MB), 1680 draws/frame, dropped 0 without a host pipeline
+INFO victory_gpu::copystat: 1020 MB since the start; 1800 host copies made in all; passes that made none for lack of room: 0; the card: 9840 MB in use of a budget of 11400 MB, 480 MB of the PC's memory shared with it in use
+INFO victory_gpu::host: 16.4 fps, 61.0 ms/frame (15.2 preparing: copies 2.8 ms 36.0 MB, textures 5.0 ms 10.0 MB; 42.5 on the GPU; 2.4 copying back 9.0 MB), 1590 draws/frame, dropped 0 without a host pipeline
+INFO victory_gpu::host: the system changed the budget of the card's memory from 11400 MB to 10800 MB (frame 420); at the last look 9300 MB of the card's and 510 MB of the PC's shared memory were in use
+";
+        let a = analyze_log(log);
+        assert_eq!(a.skipped_low_draw_windows, 2);
+        assert_eq!(a.fps_window_count, 3);
+        assert_eq!(a.detected_fps_median, Some(14.0));
+        assert_eq!(a.detected_fps_min, Some(12.1));
+        assert_eq!(a.detected_fps_max, Some(16.4));
+        assert_eq!(a.peak_vram_mb, Some(9840));
+        assert_eq!(a.vram_budget_mb, Some(11400));
+        assert_eq!(a.median_preparing_ms, Some(18.0));
+        assert_eq!(a.median_gpu_ms, Some(50.0));
+        assert_eq!(a.median_copyback_ms, Some(3.2));
+    }
+
+    #[test]
+    fn skips_loading_windows_under_500_draws_and_computes_median_vram_and_timings() {
+        let log = "\
+[info] 118.5 fps, 42 draws, preparing 0.9 ms, GPU 2.1 ms, copyback 0.1 ms, VRAM 2400/11400 MB
+[info] 95.0 fps, draws=180, preparing 1.2 ms, GPU 3.0 ms, copyback 0.2 ms, VRAM 3100/11400 MB
+[info] 12.1 fps, 1420 draws, preparing 5.0 ms, GPU 68.4 ms, copyback 2.1 ms, VRAM 9120/11400 MB
+[info] 14.0 fps, 1680 draws, preparing 4.2 ms, GPU 61.2 ms, copyback 1.4 ms, VRAM 9680/11400 MB
+[info] 16.4 fps, draws=1590, preparing 3.8 ms, GPU 54.0 ms, copyback 1.2 ms, VRAM 9410/11400 MB
+";
+        let a = analyze_log(log);
+        assert_eq!(a.skipped_low_draw_windows, 2);
+        assert_eq!(a.fps_window_count, 3);
+        assert_eq!(a.detected_fps_median, Some(14.0));
+        assert_eq!(a.detected_fps_min, Some(12.1));
+        assert_eq!(a.detected_fps_max, Some(16.4));
+        assert_eq!(a.peak_vram_mb, Some(9680));
+        assert_eq!(a.vram_budget_mb, Some(11400));
+        assert_eq!(a.median_preparing_ms, Some(4.2));
+        assert_eq!(a.median_gpu_ms, Some(61.2));
+        assert_eq!(a.median_copyback_ms, Some(1.4));
+    }
+
+    #[test]
+    fn parses_gb_vram_and_reverse_timing_word_order() {
+        let log = "\
+[info] 58.2 fps, 2100 draws, 3.5 ms preparing, 14.1 ms GPU, 0.7 ms copyback, VRAM 8.5 / 11.2 GB
+[info] 61.8 fps, 2250 draws, 3.1 ms preparing, 13.5 ms GPU, 0.5 ms copyback, VRAM 9.0 / 11.2 GB
+";
+        let a = analyze_log(log);
+        assert_eq!(a.fps_window_count, 2);
+        assert_eq!(a.detected_fps_median, Some(60.0));
+        assert_eq!(a.peak_vram_mb, Some(9216)); // 9.0 * 1024
+        assert_eq!(a.vram_budget_mb, Some(11469)); // 11.2 * 1024
+        assert_eq!(a.median_preparing_ms, Some(3.3));
+        assert_eq!(a.median_gpu_ms, Some(13.8));
+        assert_eq!(a.median_copyback_ms, Some(0.6));
+    }
+
+    #[test]
     fn analyzes_vram_crash_and_fps_metrics() {
         let log = "\
 [info] Frame 1: 62.4 fps (16.0 ms)
@@ -368,7 +712,8 @@ mod tests {
             .any(|d| d.id == "vram_or_device_removed"));
         assert_eq!(analysis.detected_fps_min, Some(62.4));
         assert_eq!(analysis.detected_fps_max, Some(71.8));
-        assert_eq!(analysis.detected_fps_avg, Some(67.1));
+        assert_eq!(analysis.detected_fps_median, Some(67.1));
+        assert_eq!(analysis.fps_window_count, 2);
     }
 
     #[test]

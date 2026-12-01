@@ -8,7 +8,7 @@ use zip::ZipWriter;
 
 use crate::config::{launcher_data_dir, victory_home_dir, InstalledBuild, LaunchSettings};
 use crate::hardware::HardwareInfo;
-use crate::logs::{analyze_log, newest_victory_log_path, read_log_tail};
+use crate::logs::{analyze_log, newest_victory_log_path, read_log_for_analysis, read_log_tail};
 use crate::preflight::PreflightReport;
 use crate::runner::ProcessLogLine;
 use crate::sanitizer::{sanitize_text, SanitizeContext};
@@ -46,11 +46,36 @@ pub fn format_session_logs(lines: &[ProcessLogLine]) -> String {
 /// Generates a clean, title-neutral, privacy-sanitized Markdown summary ready for GitHub/community pasting.
 pub fn generate_markdown_summary(input: &ReportInput<'_>, latest_victory_log: Option<&str>) -> String {
     let raw_session = format_session_logs(input.session_logs);
-    let combined = match latest_victory_log {
-        Some(v) => format!("{raw_session}\n{v}"),
-        None => raw_session.clone(),
+    // Avoid double-counting FPS/VRAM/timing windows when the same runtime lines appear in both
+    // the stdout capture (`session_logs`) and `minivi-play-*.log` (`latest_victory_log`):
+    // prefer the authoritative runtime log for telemetry when present, and merge any extra
+    // diagnostics detected only in the launcher session output.
+    let session_analysis = analyze_log(&raw_session);
+    let analysis = match latest_victory_log {
+        Some(v) if !v.trim().is_empty() => {
+            let mut file_analysis = analyze_log(v);
+            let file_has_telemetry = file_analysis.fps_window_count > 0
+                || file_analysis.skipped_low_draw_windows > 0
+                || file_analysis.peak_vram_mb.is_some();
+            if file_has_telemetry {
+                for diag in session_analysis.diagnostics {
+                    if !file_analysis.diagnostics.iter().any(|d| d.id == diag.id) {
+                        file_analysis.diagnostics.push(diag);
+                    }
+                }
+                file_analysis
+            } else {
+                let mut merged = session_analysis;
+                for diag in file_analysis.diagnostics {
+                    if !merged.diagnostics.iter().any(|d| d.id == diag.id) {
+                        merged.diagnostics.push(diag);
+                    }
+                }
+                merged
+            }
+        }
+        _ => session_analysis,
     };
-    let analysis = analyze_log(&combined);
 
     let build_label = match input.active_build {
         Some(b) => {
@@ -61,12 +86,14 @@ pub fn generate_markdown_summary(input: &ReportInput<'_>, latest_victory_log: Op
     };
 
     let fps_line = match (
-        analysis.detected_fps_avg,
+        analysis.detected_fps_median,
         analysis.detected_fps_min,
         analysis.detected_fps_max,
+        analysis.fps_window_count,
     ) {
-        (Some(avg), Some(min), Some(max)) => {
-            format!("{avg:.1} FPS avg (min {min:.1} / max {max:.1})")
+        (Some(med), Some(min), Some(max), n) if n > 0 => {
+            let unit = if n == 1 { "window" } else { "windows" };
+            format!("{med:.1} median / {min:.1} min / {max:.1} max across {n} {unit}")
         }
         _ => "Not detected in captured log".to_owned(),
     };
@@ -156,7 +183,29 @@ pub fn generate_markdown_summary(input: &ReportInput<'_>, latest_victory_log: Op
     }
 
     md.push_str("\n### Run Summary & Diagnostics\n");
-    md.push_str(&format!("- **Detected Performance:** {fps_line}\n"));
+    md.push_str(&format!("- **In-World FPS:** {fps_line}\n"));
+    if let (Some(used), Some(budget)) = (analysis.peak_vram_mb, analysis.vram_budget_mb) {
+        let pct = (used as f64 / budget.max(1) as f64) * 100.0;
+        md.push_str(&format!(
+            "- **Peak VRAM vs Budget:** {used} / {budget} MiB ({pct:.1}% of budget)\n"
+        ));
+    }
+    let mut timings = Vec::new();
+    if let Some(ms) = analysis.median_preparing_ms {
+        timings.push(format!("preparing {ms:.1} ms"));
+    }
+    if let Some(ms) = analysis.median_gpu_ms {
+        timings.push(format!("GPU {ms:.1} ms"));
+    }
+    if let Some(ms) = analysis.median_copyback_ms {
+        timings.push(format!("copyback {ms:.1} ms"));
+    }
+    if !timings.is_empty() {
+        md.push_str(&format!(
+            "- **Median Frame Timings:** {}\n",
+            timings.join(" · ")
+        ));
+    }
     md.push_str(&format!(
         "- **Log Counters:** {} error line(s), {} warning line(s)\n",
         analysis.error_count, analysis.warning_count
@@ -234,11 +283,14 @@ pub fn export_report_zip(
     let zip_path = dir.join(format!("minivi-report-{stamp}.zip"));
 
     let newest_log_path = newest_victory_log_path(&input.victory_home);
-    let newest_log_raw = newest_log_path
+    let newest_log_full = newest_log_path
         .as_deref()
-        .and_then(|p| read_log_tail(p, 512 * 1024).ok());
+        .and_then(|p| read_log_for_analysis(p).ok());
+    let newest_log_tail = newest_log_path
+        .as_deref()
+        .and_then(|p| read_log_tail(p, 1024 * 1024).ok());
 
-    let markdown_summary = generate_markdown_summary(input, newest_log_raw.as_deref());
+    let markdown_summary = generate_markdown_summary(input, newest_log_full.as_deref());
     let github_issue_url = build_github_issue_url(input, &markdown_summary);
 
     let file = std::fs::File::create(&zip_path)
@@ -284,7 +336,7 @@ pub fn export_report_zip(
         write_sanitized("launcher-session.log", &session_text)?;
     }
 
-    if let Some(v_log) = newest_log_raw {
+    if let Some(v_log) = newest_log_tail {
         write_sanitized("latest-victory.log", &v_log)?;
     }
 
@@ -315,8 +367,14 @@ mod tests {
         let logs_dir = fake_home.join("logs");
         std::fs::create_dir_all(&logs_dir).unwrap();
         std::fs::write(
-            logs_dir.join("victory-nvidia-play-20261201-120000-1234.log"),
-            r"Log: C:\Users\PrivateUser\AppData\Local\victory\logs\test.log | D:\Dumps\CustomTitleName\game_scarlett_master.exe | 68.5 fps",
+            logs_dir.join("minivi-play-20261201-120000-1234.log"),
+            concat!(
+                "Log: C:\\Users\\PrivateUser\\AppData\\Local\\victory\\logs\\test.log | D:\\Dumps\\CustomTitleName\\game_scarlett_master.exe\n",
+                "[info] 112.0 fps, 80 draws, preparing 0.8 ms, GPU 2.0 ms, copyback 0.1 ms, VRAM 2200/11400 MB\n",
+                "[info] 12.1 fps, 1400 draws, preparing 4.5 ms, GPU 64.0 ms, copyback 1.8 ms, VRAM 9100/11400 MB\n",
+                "[info] 14.0 fps, 1650 draws, preparing 4.0 ms, GPU 60.0 ms, copyback 1.4 ms, VRAM 9800/11400 MB\n",
+                "[info] 16.4 fps, 1520 draws, preparing 3.7 ms, GPU 55.2 ms, copyback 1.1 ms, VRAM 9500/11400 MB\n"
+            ),
         )
         .unwrap();
 
@@ -376,6 +434,15 @@ mod tests {
         assert!(result
             .github_issue_url
             .starts_with("https://github.com/Androtim/MiniVI/issues/new?title="));
+        assert!(result
+            .markdown_summary
+            .contains("14.0 median / 12.1 min / 16.4 max across 3 windows"));
+        assert!(result
+            .markdown_summary
+            .contains("9800 / 11400 MiB"));
+        assert!(result
+            .markdown_summary
+            .contains("preparing 4.0 ms · GPU 60.0 ms · copyback 1.4 ms"));
 
         // Verify zero private strings leaked into zip files
         let file = std::fs::File::open(&result.zip_path).unwrap();

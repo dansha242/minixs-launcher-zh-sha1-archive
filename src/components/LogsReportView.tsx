@@ -207,43 +207,72 @@ export function LogsReportView({
         </div>
       </div>
 
-      {/* Inline Diagnostics Strip (only renders when findings or FPS telemetry exist) */}
-      {analysis && (analysis.diagnostics.length > 0 || analysis.detected_fps_avg != null) && (
-        <div className="logs-diag-strip">
-          <div
-            className="mono"
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 14,
-              fontSize: 12,
-              color: "var(--text-secondary)",
-            }}
-          >
-            {analysis.detected_fps_avg != null && (
-              <span style={{ color: "var(--ok)" }}>
-                FPS avg {analysis.detected_fps_avg.toFixed(1)} (min{" "}
-                {analysis.detected_fps_min?.toFixed(1)} / max{" "}
-                {analysis.detected_fps_max?.toFixed(1)})
-              </span>
-            )}
-            <span>{analysis.error_count} errors</span>
-            <span>{analysis.warning_count} warnings</span>
-          </div>
-          {analysis.diagnostics.map((d) => (
+      {/* Inline Diagnostics & Telemetry Strip */}
+      {analysis &&
+        (analysis.diagnostics.length > 0 ||
+          analysis.detected_fps_median != null ||
+          analysis.peak_vram_mb != null) && (
+          <div className="logs-diag-strip">
             <div
-              key={d.id}
-              className={`notice-strip ${d.severity === "error" ? "err" : "warn"}`}
-              style={{ flexDirection: "column", alignItems: "flex-start", gap: 2 }}
+              className="mono"
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 14,
+                fontSize: 12,
+                color: "var(--text-secondary)",
+                flexWrap: "wrap",
+              }}
             >
-              <strong>{d.title}</strong>
-              <span style={{ color: "var(--text-secondary)" }}>
-                {d.explanation} — {d.suggestion}
-              </span>
+              {analysis.detected_fps_median != null && analysis.fps_window_count > 0 && (
+                <span style={{ color: "var(--ok)" }}>
+                  FPS {analysis.detected_fps_median.toFixed(1)} median /{" "}
+                  {analysis.detected_fps_min?.toFixed(1)} min /{" "}
+                  {analysis.detected_fps_max?.toFixed(1)} max ({analysis.fps_window_count}{" "}
+                  {analysis.fps_window_count === 1 ? "window" : "windows"})
+                </span>
+              )}
+              {analysis.peak_vram_mb != null && analysis.vram_budget_mb != null && (
+                <span>
+                  VRAM peak {analysis.peak_vram_mb}/{analysis.vram_budget_mb} MiB
+                </span>
+              )}
+              {(analysis.median_preparing_ms != null ||
+                analysis.median_gpu_ms != null ||
+                analysis.median_copyback_ms != null) && (
+                <span>
+                  {[
+                    analysis.median_preparing_ms != null
+                      ? `prep ${analysis.median_preparing_ms.toFixed(1)}ms`
+                      : null,
+                    analysis.median_gpu_ms != null
+                      ? `GPU ${analysis.median_gpu_ms.toFixed(1)}ms`
+                      : null,
+                    analysis.median_copyback_ms != null
+                      ? `copyback ${analysis.median_copyback_ms.toFixed(1)}ms`
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </span>
+              )}
+              <span>{analysis.error_count} errors</span>
+              <span>{analysis.warning_count} warnings</span>
             </div>
-          ))}
-        </div>
-      )}
+            {analysis.diagnostics.map((d) => (
+              <div
+                key={d.id}
+                className={`notice-strip ${d.severity === "error" ? "err" : "warn"}`}
+                style={{ flexDirection: "column", alignItems: "flex-start", gap: 2 }}
+              >
+                <strong>{d.title}</strong>
+                <span style={{ color: "var(--text-secondary)" }}>
+                  {d.explanation} — {d.suggestion}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
 
       {/* Optional Sanitized Summary Preview Drawer */}
       {showSummary && reportPreview && (

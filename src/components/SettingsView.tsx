@@ -418,7 +418,9 @@ export function SettingsView({
           <div className="flat-row">
             <div className="flat-row-main">
               <span className="flat-row-title">D3D12 DRED Crash Breadcrumbs</span>
-              <span className="flat-row-sub">Captures GPU breadcrumb data on device-removed crashes.</span>
+              <span className="flat-row-sub">
+                Off by default. DRED Full adds noticeable NVIDIA driver overhead — enable only when troubleshooting a GPU crash.
+              </span>
             </div>
             <div className="seg">
               {(["off", "light", "full"] as const).map((m) => (
@@ -426,9 +428,16 @@ export function SettingsView({
                   key={m}
                   type="button"
                   className={settings.dred_mode === m ? "active" : ""}
+                  title={
+                    m === "off"
+                      ? "Recommended for normal play and benchmarking (no driver overhead)"
+                      : m === "light"
+                      ? "Minimal GPU breadcrumb tracking on device-removed crashes"
+                      : "Adds noticeable NVIDIA driver overhead — enable only when hunting a GPU crash"
+                  }
                   onClick={() => patch({ dred_mode: m })}
                 >
-                  {m[0].toUpperCase() + m.slice(1)}
+                  {m === "off" ? "Off" : m === "light" ? "Light" : "Full"}
                 </button>
               ))}
             </div>

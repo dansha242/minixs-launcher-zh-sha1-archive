@@ -475,6 +475,7 @@ mod tests {
         assert_eq!(rec.settings.resolution, "1440");
         assert_eq!(rec.settings.upscaler, "dlss");
         assert_eq!(rec.settings.dlss_mode, "quality");
+        assert_eq!(rec.settings.dred_mode, "off");
         assert!(hw.gpu.supports_dlss_fg);
     }
 

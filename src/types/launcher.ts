@@ -149,9 +149,17 @@ export interface LogDiagnostic {
 
 export interface LogAnalysis {
   diagnostics: LogDiagnostic[];
+  detected_fps_median: number | null;
   detected_fps_avg: number | null;
   detected_fps_min: number | null;
   detected_fps_max: number | null;
+  fps_window_count: number;
+  skipped_low_draw_windows: number;
+  peak_vram_mb: number | null;
+  vram_budget_mb: number | null;
+  median_preparing_ms: number | null;
+  median_gpu_ms: number | null;
+  median_copyback_ms: number | null;
   error_count: number;
   warning_count: number;
 }
