@@ -1,6 +1,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result};
 use futures_util::StreamExt;
@@ -28,8 +29,8 @@ pub const PRIMARY_SHA256_ASSET: &str = "MiniVI.exe.sha256";
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-#[cfg(windows)]
-const DETACHED_PROCESS: u32 = 0x0000_0008;
+
+static SELF_UPDATE_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 
 pub const LAUNCHER_SETUP_ASSET: &str = "MiniVI-Launcher-setup.exe";
 pub const LAUNCHER_PORTABLE_ASSET: &str = "MiniVI-Launcher-portable.exe";
@@ -689,59 +690,108 @@ pub async fn check_launcher_update() -> Result<Option<LauncherUpdateInfo>> {
     }))
 }
 
-/// Generates a self-cleaning Windows `.cmd` helper that waits for the current launcher PID to exit,
-/// installs the verified update (NSIS silent upgrade or portable in-place replacement), and relaunches.
+/// Generates a self-cleaning Windows `.cmd` helper that waits until no `minivi-launcher.exe`
+/// process remains, runs the verified NSIS installer (`start "" /WAIT "<setup>" /S`) or portable
+/// swap, logs every step to `updates/update.log`, and relaunches the updated app.
 pub fn build_apply_update_script(
     pid: u32,
     install_mode: &str,
     downloaded_file: &Path,
     current_exe: &Path,
+    log_file: &Path,
 ) -> String {
     let dl = downloaded_file.to_string_lossy().replace('%', "%%");
     let exe = current_exe.to_string_lossy().replace('%', "%%");
+    let log = log_file.to_string_lossy().replace('%', "%%");
+    let exe_name = current_exe
+        .file_name()
+        .map(|s| s.to_string_lossy().replace('%', "%%"))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "minivi-launcher.exe".to_owned());
+
     let mut s = String::new();
     s.push_str("@echo off\r\n");
     s.push_str("setlocal\r\n");
+    s.push_str(&format!("set \"LOG={log}\"\r\n"));
+    s.push_str(&format!(
+        "echo [%DATE% %TIME%] Starting update (mode={install_mode}, pid={pid}, exe={exe_name}) >> \"%LOG%\"\r\n"
+    ));
     s.push_str("set \"RETRIES=0\"\r\n");
     s.push_str(":wait_exit\r\n");
+    // Use fully-qualified System32 tools (`tasklist.exe`, `findstr.exe`, `ping.exe`, `taskkill.exe`)
+    // so MSYS2/Git Bash `find.exe` on PATH can never shadow Windows `find` or hang on stdin.
     s.push_str(&format!(
-        "tasklist /FI \"PID eq {pid}\" 2>nul | find \"{pid}\" >nul\r\n"
+        "\"%SystemRoot%\\System32\\tasklist.exe\" /FI \"IMAGENAME eq {exe_name}\" 2>nul | \"%SystemRoot%\\System32\\findstr.exe\" /I /C:\"{exe_name}\" >nul\r\n"
     ));
-    s.push_str("if errorlevel 1 goto :apply\r\n");
+    s.push_str("if errorlevel 1 goto :exited\r\n");
     s.push_str("set /a RETRIES+=1\r\n");
-    s.push_str("if %RETRIES% GEQ 30 goto :apply\r\n");
-    s.push_str("ping -n 2 127.0.0.1 >nul\r\n");
+    s.push_str("if %RETRIES% GEQ 15 goto :force_close\r\n");
+    s.push_str("\"%SystemRoot%\\System32\\ping.exe\" -n 2 127.0.0.1 >nul\r\n");
     s.push_str("goto :wait_exit\r\n");
-    s.push_str(":apply\r\n");
+    s.push_str(":force_close\r\n");
+    s.push_str(&format!(
+        "echo [%DATE% %TIME%] {exe_name} still alive after wait; terminating lingering process >> \"%LOG%\"\r\n"
+    ));
+    s.push_str(&format!(
+        "\"%SystemRoot%\\System32\\taskkill.exe\" /F /IM \"{exe_name}\" >> \"%LOG%\" 2>&1\r\n"
+    ));
+    s.push_str("\"%SystemRoot%\\System32\\ping.exe\" -n 2 127.0.0.1 >nul\r\n");
+    s.push_str(":exited\r\n");
+    s.push_str("echo [%DATE% %TIME%] Launcher exited cleanly; applying update >> \"%LOG%\"\r\n");
 
     if install_mode == "installed" {
-        s.push_str(&format!("\"{dl}\" /S\r\n"));
-        s.push_str("ping -n 2 127.0.0.1 >nul\r\n");
+        s.push_str(&format!(
+            "echo [%DATE% %TIME%] Running NSIS silent installer: {dl} /S >> \"%LOG%\"\r\n"
+        ));
+        s.push_str(&format!("start \"\" /WAIT \"{dl}\" /S\r\n"));
+        s.push_str("echo [%DATE% %TIME%] NSIS installer exited with code %ERRORLEVEL% >> \"%LOG%\"\r\n");
+        s.push_str("\"%SystemRoot%\\System32\\ping.exe\" -n 2 127.0.0.1 >nul\r\n");
+        s.push_str(&format!(
+            "echo [%DATE% %TIME%] Relaunching {exe} >> \"%LOG%\"\r\n"
+        ));
         s.push_str(&format!("start \"\" \"{exe}\"\r\n"));
     } else {
         s.push_str("set \"CP_TRIES=0\"\r\n");
         s.push_str(":copy_loop\r\n");
-        s.push_str(&format!("copy /Y \"{dl}\" \"{exe}\" >nul 2>&1\r\n"));
+        s.push_str(&format!("copy /Y \"{dl}\" \"{exe}\" >> \"%LOG%\" 2>&1\r\n"));
         s.push_str("if not errorlevel 1 goto :launch\r\n");
         s.push_str("set /a CP_TRIES+=1\r\n");
-        s.push_str("if %CP_TRIES% GEQ 12 goto :launch\r\n");
-        s.push_str("ping -n 2 127.0.0.1 >nul\r\n");
+        s.push_str("if %CP_TRIES% GEQ 12 goto :copy_failed\r\n");
+        s.push_str("\"%SystemRoot%\\System32\\ping.exe\" -n 2 127.0.0.1 >nul\r\n");
         s.push_str("goto :copy_loop\r\n");
+        s.push_str(":copy_failed\r\n");
+        s.push_str("echo [%DATE% %TIME%] ERROR: Failed to replace portable executable after retries >> \"%LOG%\"\r\n");
         s.push_str(":launch\r\n");
+        s.push_str(&format!(
+            "echo [%DATE% %TIME%] Relaunching {exe} >> \"%LOG%\"\r\n"
+        ));
         s.push_str(&format!("start \"\" \"{exe}\"\r\n"));
     }
 
     s.push_str(&format!("del /F /Q \"{dl}\" >nul 2>&1\r\n"));
+    s.push_str("echo [%DATE% %TIME%] Update helper complete >> \"%LOG%\"\r\n");
     s.push_str("del /F /Q \"%~f0\" >nul 2>&1\r\n");
     s
 }
 
+struct UpdateInProgressGuard;
+impl Drop for UpdateInProgressGuard {
+    fn drop(&mut self) {
+        SELF_UPDATE_IN_PROGRESS.store(false, Ordering::SeqCst);
+    }
+}
+
 /// Downloads the latest MiniVI Launcher release asset, verifies its SHA-256 against `SHA256SUMS.txt`,
-/// spawns the detached updater helper, and exits so the updated version relaunches automatically.
+/// spawns the hidden updater helper (`CREATE_NO_WINDOW` only), and exits so the updated version relaunches.
 pub async fn install_launcher_update(
     app: &AppHandle,
     update: &LauncherUpdateInfo,
 ) -> Result<()> {
+    if SELF_UPDATE_IN_PROGRESS.swap(true, Ordering::SeqCst) {
+        anyhow::bail!("An update is already in progress.");
+    }
+    let guard = UpdateInProgressGuard;
+
     let emit = |stage: &str, percent: f64, message: String| {
         let _ = app.emit(
             "launcher-update-progress",
@@ -771,14 +821,14 @@ pub async fn install_launcher_update(
             anyhow::bail!("No downloadable Windows asset was found on this release.");
         };
 
-    let updates_dir = launcher_data_dir()
-        .join("updates")
-        .join(sanitize_tag_for_folder(&format!("v{}", update.latest_version)));
+    let updates_root = launcher_data_dir().join("updates");
+    let updates_dir = updates_root.join(sanitize_tag_for_folder(&format!("v{}", update.latest_version)));
     std::fs::create_dir_all(&updates_dir)
         .with_context(|| format!("creating {}", updates_dir.display()))?;
 
     let final_path = updates_dir.join(asset_name);
     let part_path = updates_dir.join(format!("{asset_name}.part"));
+    let update_log_path = updates_root.join("update.log");
 
     let client = reqwest::Client::builder()
         .user_agent(USER_AGENT)
@@ -883,6 +933,7 @@ pub async fn install_launcher_update(
         effective_mode,
         &final_path,
         &current_exe,
+        &update_log_path,
     );
     std::fs::write(&script_path, script)
         .with_context(|| format!("writing {}", script_path.display()))?;
@@ -895,11 +946,21 @@ pub async fn install_launcher_update(
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
+        // Use ONLY CREATE_NO_WINDOW (combining with DETACHED_PROCESS conflicts on Windows
+        // and causes cmd.exe to spawn a visible blank console window).
+        cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    cmd.spawn().context("launching detached updater script")?;
+    cmd.spawn().context("launching hidden updater script")?;
 
-    // Exit cleanly so the detached helper can swap/upgrade and relaunch MiniVI Launcher.
+    // Keep SELF_UPDATE_IN_PROGRESS locked while the app shuts down.
+    std::mem::forget(guard);
+
+    // Exit cleanly so the updater helper can finish NSIS/portable upgrade and relaunch.
+    // Spawn a short safety-net timer in case WebView2 teardown stalls on Windows.
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        std::process::exit(0);
+    });
     app.exit(0);
     Ok(())
 }
@@ -1379,7 +1440,7 @@ pub fn register_local_build(exe_path: &Path, label: Option<String>) -> Result<In
         .unwrap_or_else(|| PRIMARY_EXE_NAME.to_owned());
     anyhow::ensure!(
         !file_name.eq_ignore_ascii_case("game_scarlett_master.exe"),
-        "game_scarlett_master.exe is the console title binary, not MiniVI.exe. Select its folder under Setup -> Title Directory instead, and download MiniVI.exe from Releases (or pick a local MiniVI.exe build)."
+        "Pick MiniVI.exe here — game_scarlett_master.exe goes in Setup -> Title Folder."
     );
     let sha = file_sha256(exe_path)?;
     let short_sha = &sha[..12.min(sha.len())];
@@ -1488,7 +1549,7 @@ mod tests {
         let wrong_exe = dir.path().join("game_scarlett_master.exe");
         std::fs::write(&wrong_exe, b"MZ-title-binary").unwrap();
         let err = register_local_build(&wrong_exe, None).unwrap_err();
-        assert!(err.to_string().contains("Title Directory"));
+        assert!(err.to_string().contains("Title Folder"));
     }
 
     #[test]
@@ -1531,14 +1592,19 @@ mod tests {
         std::fs::write(&exe, b"MZ").unwrap();
         assert_eq!(detect_launcher_install_mode(&exe), "portable");
 
+        let log_path = dir.path().join("update.log");
         let portable_script = build_apply_update_script(
             4242,
             "portable",
             Path::new(r"C:\tmp\MiniVI-Launcher-portable.exe"),
             &exe,
+            &log_path,
         );
         assert!(portable_script.contains("copy /Y"));
-        assert!(portable_script.contains("PID eq 4242"));
+        assert!(portable_script.contains("IMAGENAME eq minivi-launcher.exe"));
+        assert!(portable_script.contains("findstr.exe"));
+        assert!(!portable_script.contains("| find "));
+        assert!(portable_script.contains("update.log"));
 
         std::fs::write(dir.path().join("uninstall.exe"), b"MZ").unwrap();
         assert_eq!(detect_launcher_install_mode(&exe), "installed");
@@ -1548,8 +1614,11 @@ mod tests {
             "installed",
             Path::new(r"C:\tmp\MiniVI-Launcher-setup.exe"),
             &exe,
+            &log_path,
         );
+        assert!(setup_script.contains("start \"\" /WAIT"));
         assert!(setup_script.contains("/S"));
         assert!(setup_script.contains("start \"\""));
+        assert!(setup_script.contains("update.log"));
     }
 }

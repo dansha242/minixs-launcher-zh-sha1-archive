@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { api } from "./api/tauri";
 import { LogsReportView } from "./components/LogsReportView";
@@ -36,6 +36,7 @@ export default function App() {
   const [launcherUpdateProgress, setLauncherUpdateProgress] =
     useState<LauncherUpdateProgress | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const selfUpdateLockRef = useRef(false);
 
   const [selectedLogPath, setSelectedLogPath] = useState<string>("");
   const [selectedLogContent, setSelectedLogContent] = useState<string>("");
@@ -249,6 +250,13 @@ export default function App() {
   const handleAddLocalBuild = async () => {
     const file = await api.pickBuildExe();
     if (!file) return;
+    const baseName = file.split(/[\\/]/).pop()?.toLowerCase() ?? "";
+    if (baseName === "game_scarlett_master.exe") {
+      showToast(
+        "Pick MiniVI.exe here — game_scarlett_master.exe goes in Setup -> Title Folder."
+      );
+      return;
+    }
     try {
       const res = await api.addLocalBuild(file);
       setState((prev) =>
@@ -481,7 +489,8 @@ export default function App() {
       await api.openExternalUrl(launcherUpdate.release_url).catch(() => {});
       return;
     }
-    if (launcherUpdateProgress) return;
+    if (selfUpdateLockRef.current || launcherUpdateProgress) return;
+    selfUpdateLockRef.current = true;
     setLauncherUpdateProgress({
       stage: "downloading",
       percent: 2,
@@ -490,6 +499,7 @@ export default function App() {
     try {
       await api.installSelfUpdate(launcherUpdate);
     } catch (e) {
+      selfUpdateLockRef.current = false;
       setLauncherUpdateProgress(null);
       showToast(`Launcher update failed: ${e}`);
     }
