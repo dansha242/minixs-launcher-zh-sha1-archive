@@ -209,6 +209,18 @@ export interface LauncherUpdateInfo {
   update_available: boolean;
   release_url: string;
   notes: string;
+  install_mode: "installed" | "portable" | string;
+  setup_download_url: string | null;
+  portable_download_url: string | null;
+  checksums_url: string | null;
+  asset_size_bytes: number | null;
+  can_auto_update: boolean;
+}
+
+export interface LauncherUpdateProgress {
+  stage: "downloading" | "verifying" | "installing" | "error" | string;
+  percent: number;
+  message: string;
 }
 
 export interface BuildToolchainStatus {

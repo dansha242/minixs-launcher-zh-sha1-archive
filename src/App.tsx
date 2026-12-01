@@ -9,6 +9,7 @@ import { Sidebar } from "./components/Sidebar";
 import type {
   BootstrapState,
   LauncherUpdateInfo,
+  LauncherUpdateProgress,
   LaunchSettings,
   LogAnalysis,
   MiniViReleaseInfo,
@@ -32,6 +33,9 @@ export default function App() {
   const [commitsError, setCommitsError] = useState<string | null>(null);
   const [buildProgress, setBuildProgress] = useState<SourceBuildProgress | null>(null);
   const [launcherUpdate, setLauncherUpdate] = useState<LauncherUpdateInfo | null>(null);
+  const [launcherUpdateProgress, setLauncherUpdateProgress] =
+    useState<LauncherUpdateProgress | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
 
   const [selectedLogPath, setSelectedLogPath] = useState<string>("");
   const [selectedLogContent, setSelectedLogContent] = useState<string>("");
@@ -145,6 +149,15 @@ export default function App() {
           setBuildProgress(ev);
           if (ev.stage === "complete" || ev.stage === "error") {
             setTimeout(() => setBuildProgress(null), 3000);
+          }
+        })
+      );
+
+      unlisteners.push(
+        await api.onLauncherUpdateProgress((ev) => {
+          setLauncherUpdateProgress(ev);
+          if (ev.stage === "error") {
+            setTimeout(() => setLauncherUpdateProgress(null), 4000);
           }
         })
       );
@@ -442,6 +455,46 @@ export default function App() {
     }
   };
 
+  const handleCheckSelfUpdate = async () => {
+    setCheckingUpdate(true);
+    try {
+      const info = await api.checkSelfUpdate();
+      if (info?.update_available) {
+        setLauncherUpdate(info);
+        showToast(`MiniVI Launcher v${info.latest_version} is available.`);
+      } else {
+        setLauncherUpdate(null);
+        showToast(
+          `MiniVI Launcher v${state?.launcher_version ?? ""} is up to date.`
+        );
+      }
+    } catch (e) {
+      showToast(`Update check failed: ${e}`);
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleInstallSelfUpdate = async () => {
+    if (!launcherUpdate) return;
+    if (!launcherUpdate.can_auto_update) {
+      await api.openExternalUrl(launcherUpdate.release_url).catch(() => {});
+      return;
+    }
+    if (launcherUpdateProgress) return;
+    setLauncherUpdateProgress({
+      stage: "downloading",
+      percent: 2,
+      message: `Starting update to v${launcherUpdate.latest_version}...`,
+    });
+    try {
+      await api.installSelfUpdate(launcherUpdate);
+    } catch (e) {
+      setLauncherUpdateProgress(null);
+      showToast(`Launcher update failed: ${e}`);
+    }
+  };
+
   const activeBuild = state.config.builds.find(
     (b) => b.id === state.config.active_build_id
   );
@@ -458,6 +511,11 @@ export default function App() {
           preflight={state.preflight}
           processStatus={state.process_status}
           launcherVersion={state.launcher_version}
+          launcherUpdate={launcherUpdate}
+          launcherUpdateProgress={launcherUpdateProgress}
+          checkingUpdate={checkingUpdate}
+          onCheckSelfUpdate={handleCheckSelfUpdate}
+          onInstallSelfUpdate={handleInstallSelfUpdate}
         />
 
         <main className="viewport">
@@ -476,6 +534,8 @@ export default function App() {
               commitsError={commitsError}
               buildProgress={buildProgress}
               launcherUpdate={launcherUpdate}
+              launcherUpdateProgress={launcherUpdateProgress}
+              onInstallSelfUpdate={handleInstallSelfUpdate}
               onLaunchPlay={handleLaunchPlay}
               onStopProcess={handleStopProcess}
               onSelectBuild={handleSelectBuild}

@@ -9,6 +9,7 @@ import type {
   ConfigAndPreflight,
   LauncherConfig,
   LauncherUpdateInfo,
+  LauncherUpdateProgress,
   LaunchSettings,
   LogAnalysis,
   LogFileSummary,
@@ -28,6 +29,8 @@ export const api = {
   getBootstrapState: () => invoke<BootstrapState>("get_bootstrap_state"),
   listSaveFolders: () => invoke<SaveFolderInfo[]>("list_save_folders"),
   checkSelfUpdate: () => invoke<LauncherUpdateInfo | null>("check_self_update"),
+  installSelfUpdate: (update: LauncherUpdateInfo) =>
+    invoke<void>("install_self_update", { update }),
   refreshPreflight: () => invoke<PreflightReport>("refresh_preflight"),
   getToolchainStatus: () => invoke<BuildToolchainStatus>("get_toolchain_status"),
   setTitleDir: (dir: string) => invoke<ConfigAndPreflight>("set_title_dir", { dir }),
@@ -96,4 +99,7 @@ export const api = {
 
   onSourceBuildProgress: (cb: (ev: SourceBuildProgress) => void): Promise<UnlistenFn> =>
     listen<SourceBuildProgress>("source-build-progress", (e) => cb(e.payload)),
+
+  onLauncherUpdateProgress: (cb: (ev: LauncherUpdateProgress) => void): Promise<UnlistenFn> =>
+    listen<LauncherUpdateProgress>("launcher-update-progress", (e) => cb(e.payload)),
 };

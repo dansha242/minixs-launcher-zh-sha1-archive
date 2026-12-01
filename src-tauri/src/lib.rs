@@ -37,8 +37,9 @@ use crate::runner::{
 use crate::sanitizer::SanitizeContext;
 use crate::updater::{
     check_build_toolchain, check_launcher_update, fetch_minivi_releases, fetch_recent_commits,
-    install_minivi_release, register_local_build, sync_and_build_from_source, BuildToolchainStatus,
-    LauncherUpdateInfo, MiniViReleaseInfo, SourceCommitInfo,
+    install_launcher_update, install_minivi_release, register_local_build,
+    sync_and_build_from_source, BuildToolchainStatus, LauncherUpdateInfo, MiniViReleaseInfo,
+    SourceCommitInfo,
 };
 
 pub struct AppState {
@@ -160,6 +161,16 @@ async fn list_save_folders(state: State<'_, AppState>) -> Result<Vec<SaveFolderI
 #[tauri::command]
 async fn check_self_update() -> Result<Option<LauncherUpdateInfo>, String> {
     check_launcher_update().await.map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn install_self_update(
+    update: LauncherUpdateInfo,
+    app: AppHandle,
+) -> Result<(), String> {
+    install_launcher_update(&app, &update)
+        .await
+        .map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
@@ -701,6 +712,7 @@ pub fn run() {
             get_bootstrap_state,
             list_save_folders,
             check_self_update,
+            install_self_update,
             refresh_preflight,
             get_toolchain_status,
             set_title_dir,

@@ -28,6 +28,12 @@ pub const PRIMARY_SHA256_ASSET: &str = "MiniVI.exe.sha256";
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(windows)]
+const DETACHED_PROCESS: u32 = 0x0000_0008;
+
+pub const LAUNCHER_SETUP_ASSET: &str = "MiniVI-Launcher-setup.exe";
+pub const LAUNCHER_PORTABLE_ASSET: &str = "MiniVI-Launcher-portable.exe";
+pub const LAUNCHER_SHA256SUMS_ASSET: &str = "SHA256SUMS.txt";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReleaseAssetInfo {
@@ -66,6 +72,19 @@ pub struct LauncherUpdateInfo {
     pub update_available: bool,
     pub release_url: String,
     pub notes: String,
+    pub install_mode: String, // "installed" | "portable"
+    pub setup_download_url: Option<String>,
+    pub portable_download_url: Option<String>,
+    pub checksums_url: Option<String>,
+    pub asset_size_bytes: Option<u64>,
+    pub can_auto_update: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LauncherUpdateProgress {
+    pub stage: String, // "downloading" | "verifying" | "installing" | "error"
+    pub percent: f64,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -133,6 +152,8 @@ struct GhLatestRelease {
     tag_name: String,
     html_url: String,
     body: Option<String>,
+    #[serde(default)]
+    assets: Vec<GhAsset>,
 }
 
 pub fn managed_source_dir() -> PathBuf {
@@ -204,6 +225,66 @@ pub fn parse_sha256_checksum(checksum_text: &str, expected_filename: &str) -> Op
         }
     }
     fallback
+}
+
+/// Parses a multi-entry `SHA256SUMS.txt` and extracts the checksum strictly matching `expected_filename`.
+pub fn parse_sha256_for_exact_file(checksum_text: &str, expected_filename: &str) -> Option<String> {
+    for raw in checksum_text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let Some(first) = parts.next() else {
+            continue;
+        };
+        if first.len() == 64 && first.chars().all(|c| c.is_ascii_hexdigit()) {
+            let rest = parts.next().unwrap_or_default().trim_start_matches('*');
+            if rest.eq_ignore_ascii_case(expected_filename) {
+                return Some(first.to_ascii_lowercase());
+            }
+        }
+    }
+    None
+}
+
+/// Parses a `major.minor.patch` semver string (ignoring optional leading `v` or `-prerelease`).
+pub fn parse_semver(version: &str) -> Option<(u64, u64, u64)> {
+    let clean = version
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .split(['-', '+'])
+        .next()?;
+    let mut parts = clean.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    Some((major, minor, patch))
+}
+
+/// Returns true iff `latest` is strictly newer than `current`.
+pub fn is_newer_version(current: &str, latest: &str) -> bool {
+    match (parse_semver(current), parse_semver(latest)) {
+        (Some(c), Some(l)) => l > c,
+        _ => {
+            let c = current.trim().trim_start_matches(['v', 'V']);
+            let l = latest.trim().trim_start_matches(['v', 'V']);
+            !l.is_empty() && l != c
+        }
+    }
+}
+
+/// Detects whether the launcher is running from a Windows NSIS installation (`uninstall.exe`
+/// beside the executable) or as a standalone portable executable.
+pub fn detect_launcher_install_mode(current_exe: &Path) -> &'static str {
+    if current_exe
+        .parent()
+        .is_some_and(|dir| dir.join("uninstall.exe").is_file())
+    {
+        "installed"
+    } else {
+        "portable"
+    }
 }
 
 /// Verifies `actual_sha256` against `expected_sha256` (case-insensitive).
@@ -568,15 +649,259 @@ pub async fn check_launcher_update() -> Result<Option<LauncherUpdateInfo>> {
     }
 
     let rel: GhLatestRelease = resp.json().await?;
-    let latest_clean = rel.tag_name.trim_start_matches('v').to_owned();
-    let update_available = latest_clean != LAUNCHER_VERSION;
+    let latest_clean = rel.tag_name.trim_start_matches(['v', 'V']).to_owned();
+    let update_available = is_newer_version(LAUNCHER_VERSION, &latest_clean);
+
+    let current_exe = std::env::current_exe().unwrap_or_default();
+    let install_mode = detect_launcher_install_mode(&current_exe).to_owned();
+
+    let setup_asset = rel
+        .assets
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case(LAUNCHER_SETUP_ASSET));
+    let portable_asset = rel
+        .assets
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case(LAUNCHER_PORTABLE_ASSET));
+    let checksums_asset = rel
+        .assets
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case(LAUNCHER_SHA256SUMS_ASSET));
+
+    let chosen_asset = if install_mode == "installed" {
+        setup_asset.or(portable_asset)
+    } else {
+        portable_asset.or(setup_asset)
+    };
+
     Ok(Some(LauncherUpdateInfo {
         current_version: LAUNCHER_VERSION.to_owned(),
         latest_version: latest_clean,
         update_available,
         release_url: rel.html_url,
         notes: rel.body.unwrap_or_default(),
+        install_mode,
+        setup_download_url: setup_asset.map(|a| a.browser_download_url.clone()),
+        portable_download_url: portable_asset.map(|a| a.browser_download_url.clone()),
+        checksums_url: checksums_asset.map(|a| a.browser_download_url.clone()),
+        asset_size_bytes: chosen_asset.map(|a| a.size),
+        can_auto_update: chosen_asset.is_some(),
     }))
+}
+
+/// Generates a self-cleaning Windows `.cmd` helper that waits for the current launcher PID to exit,
+/// installs the verified update (NSIS silent upgrade or portable in-place replacement), and relaunches.
+pub fn build_apply_update_script(
+    pid: u32,
+    install_mode: &str,
+    downloaded_file: &Path,
+    current_exe: &Path,
+) -> String {
+    let dl = downloaded_file.to_string_lossy().replace('%', "%%");
+    let exe = current_exe.to_string_lossy().replace('%', "%%");
+    let mut s = String::new();
+    s.push_str("@echo off\r\n");
+    s.push_str("setlocal\r\n");
+    s.push_str("set \"RETRIES=0\"\r\n");
+    s.push_str(":wait_exit\r\n");
+    s.push_str(&format!(
+        "tasklist /FI \"PID eq {pid}\" 2>nul | find \"{pid}\" >nul\r\n"
+    ));
+    s.push_str("if errorlevel 1 goto :apply\r\n");
+    s.push_str("set /a RETRIES+=1\r\n");
+    s.push_str("if %RETRIES% GEQ 30 goto :apply\r\n");
+    s.push_str("ping -n 2 127.0.0.1 >nul\r\n");
+    s.push_str("goto :wait_exit\r\n");
+    s.push_str(":apply\r\n");
+
+    if install_mode == "installed" {
+        s.push_str(&format!("\"{dl}\" /S\r\n"));
+        s.push_str("ping -n 2 127.0.0.1 >nul\r\n");
+        s.push_str(&format!("start \"\" \"{exe}\"\r\n"));
+    } else {
+        s.push_str("set \"CP_TRIES=0\"\r\n");
+        s.push_str(":copy_loop\r\n");
+        s.push_str(&format!("copy /Y \"{dl}\" \"{exe}\" >nul 2>&1\r\n"));
+        s.push_str("if not errorlevel 1 goto :launch\r\n");
+        s.push_str("set /a CP_TRIES+=1\r\n");
+        s.push_str("if %CP_TRIES% GEQ 12 goto :launch\r\n");
+        s.push_str("ping -n 2 127.0.0.1 >nul\r\n");
+        s.push_str("goto :copy_loop\r\n");
+        s.push_str(":launch\r\n");
+        s.push_str(&format!("start \"\" \"{exe}\"\r\n"));
+    }
+
+    s.push_str(&format!("del /F /Q \"{dl}\" >nul 2>&1\r\n"));
+    s.push_str("del /F /Q \"%~f0\" >nul 2>&1\r\n");
+    s
+}
+
+/// Downloads the latest MiniVI Launcher release asset, verifies its SHA-256 against `SHA256SUMS.txt`,
+/// spawns the detached updater helper, and exits so the updated version relaunches automatically.
+pub async fn install_launcher_update(
+    app: &AppHandle,
+    update: &LauncherUpdateInfo,
+) -> Result<()> {
+    let emit = |stage: &str, percent: f64, message: String| {
+        let _ = app.emit(
+            "launcher-update-progress",
+            LauncherUpdateProgress {
+                stage: stage.to_owned(),
+                percent,
+                message,
+            },
+        );
+    };
+
+    let current_exe = std::env::current_exe().context("locating current launcher executable")?;
+    let detected_mode = detect_launcher_install_mode(&current_exe);
+
+    let (asset_name, download_url, effective_mode) =
+        if detected_mode == "installed" && update.setup_download_url.is_some() {
+            (
+                LAUNCHER_SETUP_ASSET,
+                update.setup_download_url.as_deref().unwrap(),
+                "installed",
+            )
+        } else if let Some(url) = update.portable_download_url.as_deref() {
+            (LAUNCHER_PORTABLE_ASSET, url, "portable")
+        } else if let Some(url) = update.setup_download_url.as_deref() {
+            (LAUNCHER_SETUP_ASSET, url, "installed")
+        } else {
+            anyhow::bail!("No downloadable Windows asset was found on this release.");
+        };
+
+    let updates_dir = launcher_data_dir()
+        .join("updates")
+        .join(sanitize_tag_for_folder(&format!("v{}", update.latest_version)));
+    std::fs::create_dir_all(&updates_dir)
+        .with_context(|| format!("creating {}", updates_dir.display()))?;
+
+    let final_path = updates_dir.join(asset_name);
+    let part_path = updates_dir.join(format!("{asset_name}.part"));
+
+    let client = reqwest::Client::builder()
+        .user_agent(USER_AGENT)
+        .timeout(std::time::Duration::from_secs(300))
+        .build()?;
+
+    emit(
+        "downloading",
+        4.0,
+        format!("Downloading MiniVI Launcher v{}...", update.latest_version),
+    );
+
+    let resp = client
+        .get(download_url)
+        .send()
+        .await
+        .with_context(|| format!("downloading {asset_name}"))?;
+    if !resp.status().is_success() {
+        anyhow::bail!("Download failed with HTTP {}", resp.status());
+    }
+
+    let total_bytes = resp
+        .content_length()
+        .or(update.asset_size_bytes)
+        .unwrap_or(0);
+    let mut downloaded: u64 = 0;
+    let mut hasher = Sha256::new();
+    let mut file = std::fs::File::create(&part_path)
+        .with_context(|| format!("creating {}", part_path.display()))?;
+
+    let mut stream = resp.bytes_stream();
+    let mut last_pct_emit = 0.0_f64;
+    while let Some(chunk) = stream.next().await {
+        let bytes = chunk.context("reading launcher update download stream")?;
+        file.write_all(&bytes)?;
+        hasher.update(&bytes);
+        downloaded += bytes.len() as u64;
+        if total_bytes > 0 {
+            let pct = 5.0 + (downloaded as f64 / total_bytes as f64) * 75.0;
+            if pct - last_pct_emit >= 2.0 {
+                last_pct_emit = pct;
+                emit(
+                    "downloading",
+                    pct,
+                    format!(
+                        "Downloading v{} ({:.1} / {:.1} MB)...",
+                        update.latest_version,
+                        downloaded as f64 / (1024.0 * 1024.0),
+                        total_bytes as f64 / (1024.0 * 1024.0),
+                    ),
+                );
+            }
+        }
+    }
+    file.flush()?;
+    drop(file);
+
+    let actual_sha: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+
+    emit(
+        "verifying",
+        85.0,
+        format!("Verifying SHA-256 checksum for {asset_name}..."),
+    );
+
+    if let Some(sums_url) = update.checksums_url.as_deref() {
+        let sums_resp = client
+            .get(sums_url)
+            .send()
+            .await
+            .context("downloading SHA256SUMS.txt")?;
+        if !sums_resp.status().is_success() {
+            let _ = std::fs::remove_file(&part_path);
+            anyhow::bail!("Could not fetch SHA256SUMS.txt (HTTP {})", sums_resp.status());
+        }
+        let sums_text = sums_resp.text().await.context("reading SHA256SUMS.txt")?;
+        let expected_sha = parse_sha256_for_exact_file(&sums_text, asset_name).ok_or_else(|| {
+            let _ = std::fs::remove_file(&part_path);
+            anyhow::anyhow!("SHA256SUMS.txt did not contain an entry for {asset_name}")
+        })?;
+        if let Err(e) = verify_sha256(&actual_sha, &expected_sha) {
+            let _ = std::fs::remove_file(&part_path);
+            return Err(e);
+        }
+    }
+
+    if final_path.exists() {
+        let _ = std::fs::remove_file(&final_path);
+    }
+    std::fs::rename(&part_path, &final_path)
+        .with_context(|| format!("moving verified update to {}", final_path.display()))?;
+
+    emit(
+        "installing",
+        95.0,
+        format!("Installing v{} and restarting...", update.latest_version),
+    );
+
+    let script_path = updates_dir.join("apply-update.cmd");
+    let script = build_apply_update_script(
+        std::process::id(),
+        effective_mode,
+        &final_path,
+        &current_exe,
+    );
+    std::fs::write(&script_path, script)
+        .with_context(|| format!("writing {}", script_path.display()))?;
+
+    let mut cmd = std::process::Command::new("cmd.exe");
+    cmd.args(["/C", &script_path.to_string_lossy()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
+    }
+    cmd.spawn().context("launching detached updater script")?;
+
+    // Exit cleanly so the detached helper can swap/upgrade and relaunch MiniVI Launcher.
+    app.exit(0);
+    Ok(())
 }
 
 fn quick_version_probe(program: &str, args: &[&str]) -> Option<String> {
@@ -1164,5 +1489,58 @@ mod tests {
             status.linker_kind.as_str(),
             "msvc" | "mingw" | "missing"
         ));
+    }
+
+    #[test]
+    fn semver_comparison_and_sha256sums_exact_match() {
+        assert!(is_newer_version("0.1.2", "0.1.3"));
+        assert!(is_newer_version("0.1.9", "0.1.10"));
+        assert!(is_newer_version("0.1.2", "v0.2.0"));
+        assert!(!is_newer_version("0.1.3", "0.1.2"));
+        assert!(!is_newer_version("0.1.3", "0.1.3"));
+
+        let h_portable = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let h_setup = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let sums = format!(
+            "{h_portable}  MiniVI-Launcher-portable.exe\r\n{h_setup}  MiniVI-Launcher-setup.exe\r\n"
+        );
+        assert_eq!(
+            parse_sha256_for_exact_file(&sums, LAUNCHER_SETUP_ASSET).as_deref(),
+            Some(h_setup)
+        );
+        assert_eq!(
+            parse_sha256_for_exact_file(&sums, LAUNCHER_PORTABLE_ASSET).as_deref(),
+            Some(h_portable)
+        );
+        assert_eq!(parse_sha256_for_exact_file(&sums, "other.exe"), None);
+    }
+
+    #[test]
+    fn detects_installed_vs_portable_and_builds_updater_script() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("minivi-launcher.exe");
+        std::fs::write(&exe, b"MZ").unwrap();
+        assert_eq!(detect_launcher_install_mode(&exe), "portable");
+
+        let portable_script = build_apply_update_script(
+            4242,
+            "portable",
+            Path::new(r"C:\tmp\MiniVI-Launcher-portable.exe"),
+            &exe,
+        );
+        assert!(portable_script.contains("copy /Y"));
+        assert!(portable_script.contains("PID eq 4242"));
+
+        std::fs::write(dir.path().join("uninstall.exe"), b"MZ").unwrap();
+        assert_eq!(detect_launcher_install_mode(&exe), "installed");
+
+        let setup_script = build_apply_update_script(
+            4242,
+            "installed",
+            Path::new(r"C:\tmp\MiniVI-Launcher-setup.exe"),
+            &exe,
+        );
+        assert!(setup_script.contains("/S"));
+        assert!(setup_script.contains("start \"\""));
     }
 }

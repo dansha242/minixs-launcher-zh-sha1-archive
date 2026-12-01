@@ -1,12 +1,20 @@
 import {
+  Download,
   FileText,
   Moon,
   Play,
+  RefreshCw,
   SlidersHorizontal,
   Sun,
   Wrench,
 } from "lucide-react";
-import type { NavTab, PreflightReport, ProcessStatusPayload } from "../types/launcher";
+import type {
+  LauncherUpdateInfo,
+  LauncherUpdateProgress,
+  NavTab,
+  PreflightReport,
+  ProcessStatusPayload,
+} from "../types/launcher";
 
 interface SidebarProps {
   activeTab: NavTab;
@@ -16,6 +24,11 @@ interface SidebarProps {
   preflight: PreflightReport;
   processStatus: ProcessStatusPayload;
   launcherVersion: string;
+  launcherUpdate: LauncherUpdateInfo | null;
+  launcherUpdateProgress: LauncherUpdateProgress | null;
+  checkingUpdate: boolean;
+  onCheckSelfUpdate: () => void;
+  onInstallSelfUpdate: () => void;
 }
 
 export function Sidebar({
@@ -26,6 +39,11 @@ export function Sidebar({
   preflight,
   processStatus,
   launcherVersion,
+  launcherUpdate,
+  launcherUpdateProgress,
+  checkingUpdate,
+  onCheckSelfUpdate,
+  onInstallSelfUpdate,
 }: SidebarProps) {
   const missingCount = preflight.items.filter(
     (i) => i.status === "missing" || i.status === "corrupt"
@@ -71,7 +89,26 @@ export function Sidebar({
         </div>
         <div>
           <div className="rail-name">MiniVI</div>
-          <div className="rail-ver mono">v{launcherVersion}</div>
+          <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+            <span className="rail-ver mono">v{launcherVersion}</span>
+            <button
+              type="button"
+              onClick={onCheckSelfUpdate}
+              disabled={checkingUpdate || launcherUpdateProgress != null}
+              title="Check for MiniVI Launcher updates"
+              style={{
+                border: "none",
+                background: "transparent",
+                color: "var(--text-muted)",
+                cursor: "pointer",
+                padding: 2,
+                display: "inline-flex",
+                alignItems: "center",
+              }}
+            >
+              <RefreshCw size={11} />
+            </button>
+          </div>
         </div>
       </div>
 
@@ -98,6 +135,38 @@ export function Sidebar({
           );
         })}
       </nav>
+
+      {launcherUpdate?.update_available && (
+        <div style={{ padding: "0 10px 8px" }}>
+          <button
+            type="button"
+            className="btn btn-primary"
+            style={{
+              width: "100%",
+              justifyContent: "center",
+              gap: 6,
+              fontSize: 12,
+              padding: "6px 8px",
+            }}
+            disabled={launcherUpdateProgress != null}
+            onClick={onInstallSelfUpdate}
+            title={`Download, verify SHA-256, and restart into v${launcherUpdate.latest_version}`}
+          >
+            <Download size={13} />
+            <span>
+              {launcherUpdateProgress
+                ? `${Math.round(launcherUpdateProgress.percent)}% · ${
+                    launcherUpdateProgress.stage === "verifying"
+                      ? "Verifying"
+                      : launcherUpdateProgress.stage === "installing"
+                      ? "Restarting"
+                      : "Updating"
+                  }`
+                : `Update v${launcherUpdate.latest_version}`}
+            </span>
+          </button>
+        </div>
+      )}
 
       <div className="rail-bottom">
         <span className="rail-hint mono">F1 Menu · F3 Stats</span>

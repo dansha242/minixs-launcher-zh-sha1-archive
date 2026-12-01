@@ -6,6 +6,7 @@ import type {
   HardwareInfo,
   LauncherConfig,
   LauncherUpdateInfo,
+  LauncherUpdateProgress,
   MiniViReleaseInfo,
   NavTab,
   PreflightReport,
@@ -28,6 +29,8 @@ interface PlayViewProps {
   commitsError: string | null;
   buildProgress: SourceBuildProgress | null;
   launcherUpdate: LauncherUpdateInfo | null;
+  launcherUpdateProgress: LauncherUpdateProgress | null;
+  onInstallSelfUpdate: () => void;
   onLaunchPlay: () => void;
   onStopProcess: () => void;
   onSelectBuild: (buildId: string) => void;
@@ -77,6 +80,8 @@ export function PlayView({
   commitsError,
   buildProgress,
   launcherUpdate,
+  launcherUpdateProgress,
+  onInstallSelfUpdate,
   onLaunchPlay,
   onStopProcess,
   onSelectBuild,
@@ -163,10 +168,18 @@ export function PlayView({
           {launcherUpdate?.update_available ? (
             <button
               type="button"
-              className="btn"
-              onClick={() => onOpenExternalUrl(launcherUpdate.release_url)}
+              className="btn btn-primary"
+              disabled={launcherUpdateProgress != null}
+              onClick={onInstallSelfUpdate}
+              title={
+                launcherUpdate.can_auto_update
+                  ? `Download, verify SHA-256, and restart into v${launcherUpdate.latest_version}`
+                  : `Open release page for v${launcherUpdate.latest_version}`
+              }
             >
-              Launcher v{launcherUpdate.latest_version} available
+              {launcherUpdateProgress
+                ? launcherUpdateProgress.message
+                : `Update Launcher to v${launcherUpdate.latest_version}`}
             </button>
           ) : (
             <span className="cover-tag mono">
