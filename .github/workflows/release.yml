@@ -19,8 +19,13 @@ jobs:
     name: Build & Publish Windows Release
     runs-on: windows-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - name: Checkout repository (SHA-256 compatible)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ref = "${{ github.ref_name }}"
+          git clone --depth 1 --branch $ref "https://x-access-token:${env:GH_TOKEN}@github.com/${{ github.repository }}.git" .
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -74,8 +79,6 @@ jobs:
 
             - **Portable (No Install):** Download `MiniVI-Launcher-portable.exe` and double-click.
             - **Installer:** Download `MiniVI-Launcher-setup.exe` for Start Menu shortcuts.
-
-            > **Note:** MiniVI Launcher compiles `Androtim/MiniVI` locally on your PC from source and never distributes prebuilt runtime binaries or title files.
           files: |
             release-assets/MiniVI-Launcher-portable.exe
             release-assets/MiniVI-Launcher-setup.exe
