@@ -20,7 +20,7 @@ pub const GITHUB_COMMITS_API: &str =
 pub const LAUNCHER_LATEST_RELEASE_API: &str =
     "https://api.github.com/repos/Androtim/MiniVI-Launcher/releases/latest";
 pub const LAUNCHER_VERSION: &str = env!("CARGO_PKG_VERSION");
-const USER_AGENT: &str = "MiniVI-Launcher/0.1.0";
+const USER_AGENT: &str = concat!("MiniVI-Launcher/", env!("CARGO_PKG_VERSION"));
 
 pub const PRIMARY_EXE_NAME: &str = "MiniVI.exe";
 pub const LEGACY_EXE_NAME: &str = "victory.exe";
