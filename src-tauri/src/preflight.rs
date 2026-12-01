@@ -190,21 +190,33 @@ pub fn run_preflight_with_home(
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned();
-            let is_legacy = bin_name.eq_ignore_ascii_case("victory.exe");
-            items.push(PreflightItem {
-                id: "victory_build".to_owned(),
-                label: "MiniVI.exe Build".to_owned(),
-                status: CheckStatus::Ok,
-                summary: format!("Active build is ready ({bin_name})"),
-                detail: if is_legacy {
-                    "Legacy victory.exe fallback detected; newer releases use MiniVI.exe."
-                        .to_owned()
-                } else {
-                    "Ready to run MiniVI.exe play, preload, and SDK helpers.".to_owned()
-                },
-                helper_action: None,
-            });
-            true
+            if bin_name.eq_ignore_ascii_case(TITLE_EXE_NAME) {
+                items.push(PreflightItem {
+                    id: "victory_build".to_owned(),
+                    label: "MiniVI.exe Build".to_owned(),
+                    status: CheckStatus::Corrupt,
+                    summary: "Wrong executable selected (game_scarlett_master.exe is not MiniVI.exe)".to_owned(),
+                    detail: "game_scarlett_master.exe belongs in Setup -> Title Directory. Download MiniVI.exe from Play -> Releases or pick your local MiniVI.exe build.".to_owned(),
+                    helper_action: None,
+                });
+                false
+            } else {
+                let is_legacy = bin_name.eq_ignore_ascii_case("victory.exe");
+                items.push(PreflightItem {
+                    id: "victory_build".to_owned(),
+                    label: "MiniVI.exe Build".to_owned(),
+                    status: CheckStatus::Ok,
+                    summary: format!("Active build is ready ({bin_name})"),
+                    detail: if is_legacy {
+                        "Legacy victory.exe fallback detected; newer releases use MiniVI.exe."
+                            .to_owned()
+                    } else {
+                        "Ready to run MiniVI.exe play, preload, and SDK helpers.".to_owned()
+                    },
+                    helper_action: None,
+                });
+                true
+            }
         }
         Some(_) => {
             items.push(PreflightItem {
@@ -481,5 +493,28 @@ mod tests {
         assert!(report.ready_to_play);
         let dlss = report.items.iter().find(|i| i.id == "dlss_sdk").unwrap();
         assert_eq!(dlss.status, CheckStatus::Ok);
+    }
+
+    #[test]
+    fn rejects_title_exe_selected_as_active_build() {
+        let temp = tempfile::tempdir().unwrap();
+        let title_exe = temp.path().join("game_scarlett_master.exe");
+        std::fs::write(&title_exe, b"MZ").unwrap();
+        let victory_home = temp.path().join("victory");
+
+        let report = run_preflight_with_home(
+            Some(temp.path().to_str().unwrap()),
+            Some(title_exe.to_str().unwrap()),
+            &sample_hw(false),
+            &victory_home,
+        );
+        assert!(!report.build_valid);
+        assert!(!report.ready_to_play);
+        let build_item = report
+            .items
+            .iter()
+            .find(|i| i.id == "victory_build")
+            .unwrap();
+        assert_eq!(build_item.status, CheckStatus::Corrupt);
     }
 }

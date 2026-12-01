@@ -215,6 +215,12 @@ fn is_no_room_line(line: &str, lower: &str) -> bool {
             && !lower.contains("no_room: 0"))
 }
 
+fn is_dll_not_found_exit_line(lower: &str) -> bool {
+    lower.contains("-1073741515")
+        || lower.contains("0xc0000135")
+        || lower.contains("status_dll_not_found")
+}
+
 fn is_crash_line(lower: &str) -> bool {
     lower.contains("0xc0000005")
         || lower.contains("0xc0000094")
@@ -505,6 +511,7 @@ pub fn analyze_log(text: &str) -> LogAnalysis {
         let lower = line.to_ascii_lowercase();
         let is_oom_or_removed = is_oom_or_device_removed_line(&lower);
         let is_no_room = is_no_room_line(line, &lower);
+        let is_dll_not_found_exit = is_dll_not_found_exit_line(&lower);
         let is_crash = is_crash_line(&lower);
 
         if lower.contains("error")
@@ -512,6 +519,7 @@ pub fn analyze_log(text: &str) -> LogAnalysis {
             || lower.contains("panic")
             || is_oom_or_removed
             || is_no_room
+            || is_dll_not_found_exit
             || is_crash
         {
             error_count += 1;
@@ -634,6 +642,17 @@ pub fn analyze_log(text: &str) -> LogAnalysis {
                 "Title executable not found",
                 "MiniVI could not find game_scarlett_master.exe in the selected folder.",
                 "Open Setup and pick the exact folder containing game_scarlett_master.exe.",
+                line,
+            );
+        }
+
+        if is_dll_not_found_exit {
+            push_once(
+                "dll_not_found_exit",
+                DiagnosticSeverity::Error,
+                "Executable failed to start: missing DLL (0xC0000135 / -1073741515)",
+                "Windows exited immediately with STATUS_DLL_NOT_FOUND (-1073741515). This commonly happens if game_scarlett_master.exe was selected as the build instead of MiniVI.exe, or if required VC++ runtime DLLs are missing.",
+                "Verify your active build on the Play tab is MiniVI.exe (not game_scarlett_master.exe), or install the Microsoft Visual C++ Redistributable.",
                 line,
             );
         }
@@ -850,6 +869,15 @@ INFO victory_loader: wrote fault details to crashes.log
         assert!(a.diagnostics.iter().any(|d| d.id == "vram_no_room"));
         assert!(a.diagnostics.iter().any(|d| d.id == "vram_or_device_removed"));
         assert!(a.diagnostics.iter().any(|d| d.id == "crash_exception"));
+
+        let dll_exit = analyze_log(
+            "[launcher] MiniVI.exe get-d3d12 exited with code -1073741515. Open Logs & Report for diagnosis.\n",
+        );
+        assert!(dll_exit.error_count >= 1);
+        assert!(dll_exit
+            .diagnostics
+            .iter()
+            .any(|d| d.id == "dll_not_found_exit"));
     }
 
     #[test]

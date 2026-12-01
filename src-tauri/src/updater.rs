@@ -1373,12 +1373,16 @@ pub fn register_local_build(exe_path: &Path, label: Option<String>) -> Result<In
         "Selected file does not exist: {}",
         exe_path.display()
     );
-    let sha = file_sha256(exe_path)?;
-    let short_sha = &sha[..12.min(sha.len())];
     let file_name = exe_path
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| PRIMARY_EXE_NAME.to_owned());
+    anyhow::ensure!(
+        !file_name.eq_ignore_ascii_case("game_scarlett_master.exe"),
+        "game_scarlett_master.exe is the console title binary, not MiniVI.exe. Select its folder under Setup -> Title Directory instead, and download MiniVI.exe from Releases (or pick a local MiniVI.exe build)."
+    );
+    let sha = file_sha256(exe_path)?;
+    let short_sha = &sha[..12.min(sha.len())];
     let name = label
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| format!("Local ({file_name})"));
@@ -1480,6 +1484,11 @@ mod tests {
         assert_eq!(build.source, "local");
         assert_eq!(build.name, "My Local Build");
         assert_eq!(build.sha256.len(), 64);
+
+        let wrong_exe = dir.path().join("game_scarlett_master.exe");
+        std::fs::write(&wrong_exe, b"MZ-title-binary").unwrap();
+        let err = register_local_build(&wrong_exe, None).unwrap_err();
+        assert!(err.to_string().contains("Title Directory"));
     }
 
     #[test]

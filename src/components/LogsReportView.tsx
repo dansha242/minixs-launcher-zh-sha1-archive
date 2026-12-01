@@ -48,6 +48,7 @@ export function LogsReportView({
   const [filterKind, setFilterKind] = useState<LogFilterKind>("all");
   const [autoScroll, setAutoScroll] = useState(true);
   const [copied, setCopied] = useState(false);
+  const [copiedLog, setCopiedLog] = useState(false);
   const [showSummary, setShowSummary] = useState(false);
   const [redactInput, setRedactInput] = useState(customRedactions.join(", "));
   const boxRef = useRef<HTMLDivElement | null>(null);
@@ -125,6 +126,20 @@ export function LogsReportView({
     setTimeout(() => setCopied(false), 2000);
   };
 
+  const handleCopyVisibleLog = async () => {
+    const text = displayLines
+      .map((l) => (l.timestamp ? `[${l.timestamp}] ${l.text}` : l.text))
+      .join("\n");
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedLog(true);
+      setTimeout(() => setCopiedLog(false), 2000);
+    } catch {
+      // Clipboard unavailable
+    }
+  };
+
   return (
     <div className="logs-shell">
       {/* Compact Top Console Toolbar */}
@@ -193,6 +208,15 @@ export function LogsReportView({
             />
             <span>Follow</span>
           </label>
+          <button
+            type="button"
+            className="btn"
+            disabled={displayLines.length === 0}
+            onClick={handleCopyVisibleLog}
+            title="Copy the visible lines from the current log view"
+          >
+            {copiedLog ? "Copied Log" : "Copy Log"}
+          </button>
           <button type="button" className="btn" onClick={onRefreshLogs}>
             Refresh
           </button>
