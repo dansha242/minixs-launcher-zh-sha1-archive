@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
@@ -38,6 +38,8 @@ interface LogsReportViewProps {
   onUpdateCustomRedactions: (terms: string[]) => void;
 }
 
+type LogFilterKind = "all" | "errors" | "warnings" | "perf";
+
 export function LogsReportView({
   sessionLogs,
   victoryLogs,
@@ -56,10 +58,12 @@ export function LogsReportView({
   onUpdateCustomRedactions,
 }: LogsReportViewProps) {
   const [search, setSearch] = useState("");
-  const [errorsOnly, setErrorsOnly] = useState(false);
+  const [filterKind, setFilterKind] = useState<LogFilterKind>("all");
+  const [autoScroll, setAutoScroll] = useState(true);
   const [copied, setCopied] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
   const [redactInput, setRedactInput] = useState(customRedactions.join(", "));
+  const logBoxRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setRedactInput(customRedactions.join(", "));
@@ -73,48 +77,65 @@ export function LogsReportView({
 
   const displayLines = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (selectedLogPath === "") {
-      return sessionLogs.filter((l) => {
-        const lower = l.text.toLowerCase();
-        if (
-          errorsOnly &&
-          l.stream !== "stderr" &&
-          !lower.includes("error") &&
-          !lower.includes("warn") &&
-          !lower.includes("fatal") &&
-          !lower.includes("panic")
-        ) {
-          return false;
-        }
-        return q === "" || lower.includes(q);
-      });
-    }
+    const rawItems =
+      selectedLogPath === ""
+        ? sessionLogs.map((l, idx) => ({
+            num: idx + 1,
+            timestamp: l.timestamp,
+            stream:
+              l.stream === "stderr" || l.text.toLowerCase().includes("error")
+                ? "stderr"
+                : l.stream === "launcher"
+                ? "launcher"
+                : l.text.toLowerCase().includes("warn")
+                ? "warn-line"
+                : /\d+(?:\.\d+)?\s*fps/i.test(l.text)
+                ? "perf-line"
+                : "stdout",
+            text: l.text,
+          }))
+        : selectedLogContent.split(/\r?\n/).map((line, idx) => {
+            const lower = line.toLowerCase();
+            return {
+              num: idx + 1,
+              timestamp: "",
+              stream: lower.includes("error") || lower.includes("fatal")
+                ? "stderr"
+                : lower.includes("warn")
+                ? "warn-line"
+                : /\d+(?:\.\d+)?\s*fps/i.test(line)
+                ? "perf-line"
+                : "stdout",
+              text: line,
+            };
+          });
 
-    return selectedLogContent
-      .split(/\r?\n/)
-      .filter((line) => {
-        const lower = line.toLowerCase();
-        if (
-          errorsOnly &&
-          !lower.includes("error") &&
-          !lower.includes("warn") &&
-          !lower.includes("fatal") &&
-          !lower.includes("panic")
-        ) {
-          return false;
-        }
-        return q === "" || lower.includes(q);
-      })
-      .map((line) => ({
-        timestamp: "",
-        stream: line.toLowerCase().includes("error")
-          ? "stderr"
-          : line.toLowerCase().includes("warn")
-          ? "warn-line"
-          : "stdout",
-        text: line,
-      }));
-  }, [selectedLogPath, sessionLogs, selectedLogContent, search, errorsOnly]);
+    return rawItems.filter((l) => {
+      const lower = l.text.toLowerCase();
+      if (
+        filterKind === "errors" &&
+        l.stream !== "stderr" &&
+        !lower.includes("error") &&
+        !lower.includes("fatal") &&
+        !lower.includes("panic")
+      ) {
+        return false;
+      }
+      if (filterKind === "warnings" && l.stream !== "warn-line" && !lower.includes("warn")) {
+        return false;
+      }
+      if (filterKind === "perf" && !/\d+(?:\.\d+)?\s*fps/i.test(l.text)) {
+        return false;
+      }
+      return q === "" || lower.includes(q);
+    });
+  }, [selectedLogPath, sessionLogs, selectedLogContent, search, filterKind]);
+
+  useEffect(() => {
+    if (autoScroll && logBoxRef.current) {
+      logBoxRef.current.scrollTop = logBoxRef.current.scrollHeight;
+    }
+  }, [displayLines.length, autoScroll]);
 
   return (
     <>
@@ -122,7 +143,7 @@ export function LogsReportView({
         <div>
           <h1 className="page-title">Logs & One-Click Report</h1>
           <p className="page-subtitle">
-            Inspect live output or %LOCALAPPDATA%\victory logs and export privacy-sanitized bug reports in one click.
+            Inspect live output or runtime logs and share privacy-sanitized bug reports in one click.
           </p>
         </div>
         <button type="button" className="btn btn-sm" onClick={onOpenLogsFolder}>
@@ -197,7 +218,7 @@ export function LogsReportView({
         </div>
 
         {showPreview && reportPreview && (
-          <div className="release-notes mono" style={{ marginTop: 12, maxHeight: 210 }}>
+          <div className="release-notes mono" style={{ marginTop: 12, maxHeight: 220 }}>
             {reportPreview.markdown_summary}
           </div>
         )}
@@ -207,10 +228,10 @@ export function LogsReportView({
       {analysis && (analysis.diagnostics.length > 0 || analysis.detected_fps_avg != null) && (
         <section className="card">
           <div className="card-header" style={{ marginBottom: 10 }}>
-            <h2 className="card-title">Plain-English Diagnosis</h2>
+            <h2 className="card-title">Plain-English Diagnosis & Telemetry</h2>
             <div className="pill-row">
               {analysis.detected_fps_avg != null && (
-                <span className="info-chip mono">
+                <span className="info-chip accent-chip mono">
                   Avg {analysis.detected_fps_avg.toFixed(1)} FPS (min{" "}
                   {analysis.detected_fps_min?.toFixed(1)} / max{" "}
                   {analysis.detected_fps_max?.toFixed(1)})
@@ -270,7 +291,7 @@ export function LogsReportView({
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <select
               className="select mono"
-              style={{ maxWidth: 320 }}
+              style={{ maxWidth: 310 }}
               value={selectedLogPath}
               onChange={(e) => onSelectLogSource(e.target.value)}
             >
@@ -299,7 +320,28 @@ export function LogsReportView({
             )}
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <div className="segmented">
+              {(
+                [
+                  ["all", "All"],
+                  ["errors", "Errors"],
+                  ["warnings", "Warnings"],
+                  ["perf", "FPS"],
+                ] as [LogFilterKind, string][]
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  className={`segmented-btn ${filterKind === id ? "active" : ""}`}
+                  style={{ padding: "3px 9px", fontSize: 12 }}
+                  onClick={() => setFilterKind(id)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
             <div style={{ position: "relative" }}>
               <Search
                 size={13}
@@ -314,8 +356,8 @@ export function LogsReportView({
               <input
                 type="text"
                 className="input"
-                style={{ paddingLeft: 28, width: 210, height: 30, fontSize: 12.5 }}
-                placeholder="Filter log lines..."
+                style={{ paddingLeft: 28, width: 190, height: 30, fontSize: 12.5 }}
+                placeholder="Search log lines..."
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
               />
@@ -325,34 +367,37 @@ export function LogsReportView({
               style={{
                 display: "inline-flex",
                 alignItems: "center",
-                gap: 6,
-                fontSize: 12.5,
+                gap: 5,
+                fontSize: 12,
                 color: "var(--text-secondary)",
                 cursor: "pointer",
               }}
             >
               <input
                 type="checkbox"
-                checked={errorsOnly}
-                onChange={(e) => setErrorsOnly(e.target.checked)}
+                checked={autoScroll}
+                onChange={(e) => setAutoScroll(e.target.checked)}
               />
-              <span>Errors & warnings</span>
+              <span>Auto-scroll</span>
             </label>
           </div>
         </div>
 
-        <div className="log-viewer">
+        <div className="log-viewer" ref={logBoxRef}>
           {displayLines.length === 0 ? (
-            <div style={{ color: "#8a94a6" }}>
+            <div style={{ color: "#8a94a6", padding: "4px 6px" }}>
               {selectedLogPath === ""
                 ? "No captured launcher output yet. Run Play or a Setup helper to stream live logs here."
                 : "No lines match the current filter."}
             </div>
           ) : (
-            displayLines.map((line, i) => (
-              <div key={i} className={`log-line ${line.stream}`}>
-                {line.timestamp && <span className="log-ts">{line.timestamp}</span>}
-                {line.text}
+            displayLines.map((line) => (
+              <div key={line.num} className={`log-line ${line.stream}`}>
+                <span className="log-num">{line.num}</span>
+                <span>
+                  {line.timestamp && <span className="log-ts">{line.timestamp}</span>}
+                  {line.text}
+                </span>
               </div>
             ))
           )}

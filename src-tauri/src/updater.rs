@@ -13,6 +13,9 @@ use crate::runner::{ProcessLogLine, ProcessPhase, ProcessStatusPayload, SharedRu
 pub const GITHUB_REPO_URL: &str = "https://github.com/Androtim/MiniVI.git";
 pub const GITHUB_COMMITS_API: &str =
     "https://api.github.com/repos/Androtim/MiniVI/commits?per_page=10";
+pub const LAUNCHER_LATEST_RELEASE_API: &str =
+    "https://api.github.com/repos/Androtim/MiniVI-Launcher/releases/latest";
+pub const LAUNCHER_VERSION: &str = env!("CARGO_PKG_VERSION");
 const USER_AGENT: &str = "MiniVI-Launcher/0.1.0";
 
 #[cfg(windows)]
@@ -29,6 +32,15 @@ pub struct SourceCommitInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LauncherUpdateInfo {
+    pub current_version: String,
+    pub latest_version: String,
+    pub update_available: bool,
+    pub release_url: String,
+    pub notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BuildToolchainStatus {
     pub git_available: bool,
     pub git_version: Option<String>,
@@ -39,6 +51,7 @@ pub struct BuildToolchainStatus {
     pub ready_to_build: bool,
     pub source_cloned: bool,
     pub local_head_sha: Option<String>,
+    pub detected_binary_target: String, // e.g. "minivi" or "victory"
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -67,11 +80,113 @@ struct GhCommitAuthor {
     date: String,
 }
 
+#[derive(Debug, Deserialize)]
+struct GhLatestRelease {
+    tag_name: String,
+    html_url: String,
+    body: Option<String>,
+}
+
 pub fn managed_source_dir() -> PathBuf {
     launcher_data_dir().join("source").join("MiniVI")
 }
 
-/// Queries the latest source commits on `Androtim/MiniVI` (source-only; no binary downloads).
+/// Inspects `apps/*/Cargo.toml` in a MiniVI source tree to auto-detect whether the
+/// CLI package & binary are named `minivi`, `MiniVI`, or `victory` — ensuring zero breakage
+/// across the upcoming MiniVI rename.
+pub fn detect_workspace_binary_target(src_dir: &Path) -> (String, String) {
+    let apps_dir = src_dir.join("apps");
+    let preferred_dirs = [
+        apps_dir.join("minivi"),
+        apps_dir.join("MiniVI"),
+        apps_dir.join("victory"),
+    ];
+
+    let mut manifest_paths: Vec<PathBuf> = preferred_dirs
+        .into_iter()
+        .map(|d| d.join("Cargo.toml"))
+        .filter(|p| p.is_file())
+        .collect();
+
+    if manifest_paths.is_empty() {
+        if let Ok(entries) = std::fs::read_dir(&apps_dir) {
+            for e in entries.flatten() {
+                let p = e.path().join("Cargo.toml");
+                if p.is_file() {
+                    manifest_paths.push(p);
+                }
+            }
+        }
+    }
+
+    for manifest in manifest_paths {
+        if let Ok(text) = std::fs::read_to_string(&manifest) {
+            let (pkg, bin) = parse_cargo_pkg_and_bin(&text);
+            if let Some(pkg_name) = pkg {
+                let bin_name = bin.unwrap_or_else(|| pkg_name.clone());
+                return (pkg_name, bin_name);
+            }
+        }
+    }
+
+    ("victory".to_owned(), "victory".to_owned())
+}
+
+fn parse_cargo_pkg_and_bin(cargo_toml: &str) -> (Option<String>, Option<String>) {
+    let mut section = "";
+    let mut pkg_name = None;
+    let mut bin_name = None;
+
+    for raw_line in cargo_toml.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            section = line;
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            if k.trim() == "name" {
+                let val = v.trim().trim_matches('"').trim_matches('\'').to_owned();
+                if section == "[package]" && pkg_name.is_none() {
+                    pkg_name = Some(val);
+                } else if section == "[[bin]]" && bin_name.is_none() {
+                    bin_name = Some(val);
+                }
+            }
+        }
+    }
+    (pkg_name, bin_name)
+}
+
+/// Locates the freshly built runtime executable inside `target/<profile>/`, checking
+/// `<detected_bin>.exe`, `minivi.exe`, `MiniVI.exe`, and `victory.exe` while preserving actual disk casing.
+pub fn find_built_runtime_exe(target_profile_dir: &Path, expected_bin: &str) -> Option<PathBuf> {
+    let preferred = [
+        format!("{expected_bin}.exe"),
+        "minivi.exe".to_owned(),
+        "victory.exe".to_owned(),
+    ];
+    let entries: Vec<PathBuf> = std::fs::read_dir(target_profile_dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file())
+        .collect();
+    for want in preferred {
+        if let Some(found) = entries.iter().find(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case(&want))
+        }) {
+            return Some(found.clone());
+        }
+    }
+    None
+}
+
+/// Queries the latest source commits on `Androtim/MiniVI` (source-only; no MiniVI binary downloads).
 pub async fn fetch_recent_commits() -> Result<Vec<SourceCommitInfo>> {
     let client = reqwest::Client::builder()
         .user_agent(USER_AGENT)
@@ -107,6 +222,38 @@ pub async fn fetch_recent_commits() -> Result<Vec<SourceCommitInfo>> {
         .collect())
 }
 
+/// Checks `Androtim/MiniVI-Launcher` GitHub Releases for a newer version of the Launcher app itself.
+pub async fn check_launcher_update() -> Result<Option<LauncherUpdateInfo>> {
+    let client = reqwest::Client::builder()
+        .user_agent(USER_AGENT)
+        .timeout(std::time::Duration::from_secs(12))
+        .build()?;
+
+    let resp = client
+        .get(LAUNCHER_LATEST_RELEASE_API)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await?;
+
+    if resp.status().as_u16() == 404 {
+        return Ok(None);
+    }
+    if !resp.status().is_success() {
+        return Ok(None);
+    }
+
+    let rel: GhLatestRelease = resp.json().await?;
+    let latest_clean = rel.tag_name.trim_start_matches('v').to_owned();
+    let update_available = latest_clean != LAUNCHER_VERSION;
+    Ok(Some(LauncherUpdateInfo {
+        current_version: LAUNCHER_VERSION.to_owned(),
+        latest_version: latest_clean,
+        update_available,
+        release_url: rel.html_url,
+        notes: rel.body.unwrap_or_default(),
+    }))
+}
+
 fn quick_version_probe(program: &str, args: &[&str]) -> Option<String> {
     let mut cmd = std::process::Command::new(program);
     cmd.args(args)
@@ -126,12 +273,12 @@ fn quick_version_probe(program: &str, args: &[&str]) -> Option<String> {
     text.lines().next().map(|l| l.trim().to_owned())
 }
 
-/// Locates Visual Studio `vcvars64.bat` if MSVC Build Tools are installed.
 pub fn find_vcvars64() -> Option<PathBuf> {
     if !cfg!(windows) {
         return None;
     }
-    let vswhere = PathBuf::from(r"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe");
+    let vswhere =
+        PathBuf::from(r"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe");
     if vswhere.is_file() {
         let mut cmd = std::process::Command::new(&vswhere);
         cmd.args([
@@ -187,7 +334,6 @@ pub fn find_vcvars64() -> Option<PathBuf> {
     None
 }
 
-/// Checks if MSYS2 MinGW64 (`gcc.exe`) + a GNU Rust toolchain is available as an alternate linker.
 pub fn find_mingw_bin() -> Option<PathBuf> {
     let candidates = [
         PathBuf::from(r"C:\msys64\mingw64\bin"),
@@ -230,17 +376,27 @@ pub fn check_build_toolchain() -> BuildToolchainStatus {
     } else if let (Some(mingw), Some(tc)) = (find_mingw_bin(), find_gnu_rust_toolchain()) {
         (
             "mingw".to_owned(),
-            format!("MSYS2 MinGW ({}) with Rust toolchain {}", mingw.display(), tc),
+            format!(
+                "MSYS2 MinGW ({}) with Rust toolchain {}",
+                mingw.display(),
+                tc
+            ),
         )
     } else {
         (
             "missing".to_owned(),
-            "No C/C++ linker found. Install Visual Studio Build Tools (Desktop development with C++).".to_owned(),
+            "No C/C++ linker found. Install Visual Studio Build Tools (Desktop development with C++)."
+                .to_owned(),
         )
     };
 
     let src_dir = managed_source_dir();
     let source_cloned = src_dir.join(".git").exists();
+    let (_, bin_name) = if source_cloned {
+        detect_workspace_binary_target(&src_dir)
+    } else {
+        ("auto".to_owned(), "auto".to_owned())
+    };
     let local_head_sha = if source_cloned {
         let mut cmd = std::process::Command::new("git");
         cmd.args(["-C"])
@@ -276,6 +432,7 @@ pub fn check_build_toolchain() -> BuildToolchainStatus {
         ready_to_build,
         source_cloned,
         local_head_sha,
+        detected_binary_target: bin_name,
     }
 }
 
@@ -344,8 +501,8 @@ async fn run_logged_step(
     Ok(())
 }
 
-/// Clones or pulls `Androtim/MiniVI` into the launcher's isolated `%LOCALAPPDATA%\minivi-launcher\source\MiniVI`
-/// folder and compiles `victory.exe` locally on the user's PC (no prebuilt binaries are ever downloaded).
+/// Clones or pulls `Androtim/MiniVI` into `%LOCALAPPDATA%\minivi-launcher\source\MiniVI`,
+/// auto-detects the Cargo binary/package target (`minivi` or `victory`), and compiles locally.
 pub async fn sync_and_build_from_source(
     app: &AppHandle,
     runner: &SharedRunner,
@@ -387,7 +544,7 @@ pub async fn sync_and_build_from_source(
             phase: ProcessPhase::HelperRunning,
             task_label: "Building MiniVI from source".to_owned(),
             exit_code: None,
-            message: "Syncing source and compiling victory.exe locally...".to_owned(),
+            message: "Syncing source and compiling MiniVI locally...".to_owned(),
         };
         let _ = app.emit("process-status", &guard.status);
     }
@@ -420,7 +577,8 @@ pub async fn sync_and_build_from_source(
             run_logged_step(app, runner, clone, "git clone").await?;
         }
 
-        // Read short commit SHA
+        let (pkg_name, bin_name) = detect_workspace_binary_target(&src_dir);
+
         let mut rev = std::process::Command::new("git");
         rev.args(["-C"])
             .arg(&src_dir)
@@ -441,15 +599,18 @@ pub async fn sync_and_build_from_source(
         emit_progress(
             "compiling",
             45.0,
-            format!("Compiling MiniVI ({cargo_profile}) for commit {commit_sha} on this PC..."),
+            format!(
+                "Compiling package `{pkg_name}` ({cargo_profile}) for commit {commit_sha}..."
+            ),
         );
 
         let build_cmd = if let Some(vcvars) = find_vcvars64() {
             let mut c = Command::new("cmd.exe");
             let script = format!(
-                "call \"{}\" >nul && cargo build --locked --profile {} -p victory",
+                "call \"{}\" >nul && cargo build --locked --profile {} -p {}",
                 vcvars.display(),
-                cargo_profile
+                cargo_profile,
+                pkg_name
             );
             c.args(["/C", &script]).current_dir(&src_dir);
             c
@@ -458,8 +619,15 @@ pub async fn sync_and_build_from_source(
             if let Some(gnu_tc) = find_gnu_rust_toolchain() {
                 c.arg(format!("+{gnu_tc}"));
             }
-            c.args(["build", "--locked", "--profile", cargo_profile, "-p", "victory"])
-                .current_dir(&src_dir);
+            c.args([
+                "build",
+                "--locked",
+                "--profile",
+                cargo_profile,
+                "-p",
+                &pkg_name,
+            ])
+            .current_dir(&src_dir);
             if let Some(mingw) = find_mingw_bin() {
                 let current_path = std::env::var("PATH").unwrap_or_default();
                 c.env("PATH", format!("{};{current_path}", mingw.display()));
@@ -467,8 +635,15 @@ pub async fn sync_and_build_from_source(
             c
         } else {
             let mut c = Command::new("cargo");
-            c.args(["build", "--locked", "--profile", cargo_profile, "-p", "victory"])
-                .current_dir(&src_dir);
+            c.args([
+                "build",
+                "--locked",
+                "--profile",
+                cargo_profile,
+                "-p",
+                &pkg_name,
+            ])
+            .current_dir(&src_dir);
             c
         };
 
@@ -477,24 +652,26 @@ pub async fn sync_and_build_from_source(
         emit_progress(
             "packaging",
             90.0,
-            "Registering newly built victory.exe...".to_owned(),
+            format!("Registering newly built {bin_name}.exe..."),
         );
 
-        let built_exe = src_dir
-            .join("target")
-            .join(cargo_profile)
-            .join("victory.exe");
-        anyhow::ensure!(
-            built_exe.is_file(),
-            "Build finished, but {} was not found",
-            built_exe.display()
-        );
+        let target_dir = src_dir.join("target").join(cargo_profile);
+        let built_exe = find_built_runtime_exe(&target_dir, &bin_name).with_context(|| {
+            format!(
+                "Build finished, but no runtime executable ({bin_name}.exe / minivi.exe / victory.exe) was found in {}",
+                target_dir.display()
+            )
+        })?;
+        let built_file_name = built_exe
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("minivi.exe");
 
         let dest_dir = launcher_data_dir()
             .join("builds")
             .join(format!("src-{commit_sha}-{cargo_profile}"));
         std::fs::create_dir_all(&dest_dir)?;
-        let dest_exe = dest_dir.join("victory.exe");
+        let dest_exe = dest_dir.join(built_file_name);
         std::fs::copy(&built_exe, &dest_exe)
             .with_context(|| format!("copying built executable to {}", dest_exe.display()))?;
 
@@ -502,7 +679,7 @@ pub async fn sync_and_build_from_source(
         emit_progress(
             "complete",
             100.0,
-            format!("Built commit {commit_sha} ({cargo_profile}) cleanly on this PC."),
+            format!("Built {built_file_name} ({commit_sha} · {cargo_profile}) cleanly on this PC."),
         );
 
         Ok(InstalledBuild {
@@ -553,7 +730,7 @@ pub fn register_local_build(exe_path: &Path, label: Option<String>) -> Result<In
     let file_name = exe_path
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "victory.exe".to_owned());
+        .unwrap_or_else(|| "minivi.exe".to_owned());
     let name = label
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| format!("Local ({file_name})"));
@@ -574,9 +751,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn detects_minivi_or_victory_workspace_target_automatically() {
+        let dir = tempfile::tempdir().unwrap();
+        let v_app = dir.path().join("apps").join("victory");
+        std::fs::create_dir_all(&v_app).unwrap();
+        std::fs::write(v_app.join("Cargo.toml"), "[package]\nname = \"victory\"\n").unwrap();
+        assert_eq!(
+            detect_workspace_binary_target(dir.path()),
+            ("victory".to_owned(), "victory".to_owned())
+        );
+
+        // Once MiniVI renames apps/minivi with [[bin]] name = "MiniVI", it takes precedence cleanly
+        let m_app = dir.path().join("apps").join("minivi");
+        std::fs::create_dir_all(&m_app).unwrap();
+        std::fs::write(
+            m_app.join("Cargo.toml"),
+            "[package]\nname = \"minivi\"\n\n[[bin]]\nname = \"MiniVI\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            detect_workspace_binary_target(dir.path()),
+            ("minivi".to_owned(), "MiniVI".to_owned())
+        );
+    }
+
+    #[test]
+    fn finds_built_exe_across_minivi_and_victory_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("MiniVI.exe");
+        std::fs::write(&exe, b"MZ").unwrap();
+        assert_eq!(find_built_runtime_exe(dir.path(), "minivi"), Some(exe));
+    }
+
+    #[test]
     fn registers_local_build_with_sha256() {
         let dir = tempfile::tempdir().unwrap();
-        let fake_exe = dir.path().join("victory.exe");
+        let fake_exe = dir.path().join("minivi.exe");
         std::fs::write(&fake_exe, b"MZ-test-binary").unwrap();
         let build = register_local_build(&fake_exe, Some("My Local Build".to_owned())).unwrap();
         assert_eq!(build.source, "local");

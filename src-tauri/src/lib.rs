@@ -15,15 +15,16 @@ use tauri::{AppHandle, State};
 use tokio::sync::Mutex;
 
 use crate::config::{
-    build_play_args, config_file_path, load_config_from, save_config_to, sync_victory_menu_file,
-    victory_home_dir, LaunchSettings, LauncherConfig,
+    build_play_args_with_prefix, config_file_path, effective_env_prefix, load_config_from,
+    primary_runtime_home, save_config_to, sync_victory_menu_file, LaunchProfile, LaunchSettings,
+    LauncherConfig,
 };
 use crate::hardware::{detect_hardware, recommend_settings, HardwareInfo, HardwareRecommendation};
 use crate::logs::{analyze_log, list_victory_logs, read_log_tail, LogAnalysis, LogFileSummary};
 use crate::preflight::{run_preflight, PreflightReport};
 use crate::report::{
-    build_github_issue_url, default_victory_home, export_report_zip, generate_markdown_summary,
-    ReportBundleResult, ReportInput,
+    build_github_issue_url, export_report_zip, generate_markdown_summary, ReportBundleResult,
+    ReportInput,
 };
 use crate::runner::{
     spawn_managed_process, stop_active_process, ProcessLogLine, ProcessPhase, ProcessStatusPayload,
@@ -31,8 +32,8 @@ use crate::runner::{
 };
 use crate::sanitizer::SanitizeContext;
 use crate::updater::{
-    check_build_toolchain, fetch_recent_commits, register_local_build, sync_and_build_from_source,
-    BuildToolchainStatus, SourceCommitInfo,
+    check_build_toolchain, check_launcher_update, fetch_recent_commits, register_local_build,
+    sync_and_build_from_source, BuildToolchainStatus, LauncherUpdateInfo, SourceCommitInfo,
 };
 
 pub struct AppState {
@@ -53,6 +54,7 @@ pub struct BootstrapState {
     pub session_logs: Vec<ProcessLogLine>,
     pub victory_logs: Vec<LogFileSummary>,
     pub victory_home_path: String,
+    pub launcher_version: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -86,6 +88,7 @@ fn build_sanitize_context(cfg: &LauncherConfig) -> SanitizeContext {
 #[tauri::command]
 async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapState, String> {
     let cfg = state.config.lock().await.clone();
+    let active_exe = cfg.active_build().map(|b| PathBuf::from(&b.exe_path));
     let preflight = run_preflight(
         cfg.title_dir.as_deref(),
         cfg.active_build().map(|b| b.exe_path.as_str()),
@@ -97,6 +100,7 @@ async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapStat
         (r.status.clone(), r.session_logs.clone())
     };
     let victory_logs = list_victory_logs();
+    let runtime_home = primary_runtime_home(active_exe.as_deref());
     Ok(BootstrapState {
         hardware: state.hardware.clone(),
         recommendation: state.recommendation.clone(),
@@ -106,8 +110,14 @@ async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapStat
         process_status: status,
         session_logs,
         victory_logs,
-        victory_home_path: victory_home_dir().to_string_lossy().into_owned(),
+        victory_home_path: runtime_home.to_string_lossy().into_owned(),
+        launcher_version: env!("CARGO_PKG_VERSION").to_owned(),
     })
+}
+
+#[tauri::command]
+async fn check_self_update() -> Result<Option<LauncherUpdateInfo>, String> {
+    check_launcher_update().await.map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
@@ -155,8 +165,77 @@ async fn save_launch_settings(
     state: State<'_, AppState>,
 ) -> Result<LauncherConfig, String> {
     let mut cfg = state.config.lock().await;
-    cfg.launch_settings = settings;
+    cfg.launch_settings = settings.clone();
     cfg.auto_settings_applied = true;
+    let active_pid = cfg.active_profile_id.clone();
+    if let Some(p) = cfg.profiles.iter_mut().find(|p| p.id == active_pid) {
+        p.settings = settings;
+    }
+    save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+    Ok(cfg.clone())
+}
+
+#[tauri::command]
+async fn select_profile(
+    profile_id: String,
+    state: State<'_, AppState>,
+) -> Result<LauncherConfig, String> {
+    let mut cfg = state.config.lock().await;
+    let found = cfg
+        .profiles
+        .iter()
+        .find(|p| p.id == profile_id)
+        .cloned()
+        .ok_or_else(|| "Profile not found".to_owned())?;
+    cfg.active_profile_id = found.id;
+    cfg.launch_settings = found.settings;
+    save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+    Ok(cfg.clone())
+}
+
+#[tauri::command]
+async fn create_profile(
+    name: String,
+    description: String,
+    state: State<'_, AppState>,
+) -> Result<LauncherConfig, String> {
+    let clean_name = name.trim().to_owned();
+    if clean_name.is_empty() {
+        return Err("Profile name cannot be empty.".to_owned());
+    }
+    let mut cfg = state.config.lock().await;
+    let id = format!(
+        "profile-{}",
+        chrono::Utc::now().timestamp_millis()
+    );
+    let profile = LaunchProfile {
+        id: id.clone(),
+        name: clean_name,
+        description: description.trim().to_owned(),
+        settings: cfg.launch_settings.clone(),
+    };
+    cfg.profiles.push(profile);
+    cfg.active_profile_id = id;
+    save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+    Ok(cfg.clone())
+}
+
+#[tauri::command]
+async fn delete_profile(
+    profile_id: String,
+    state: State<'_, AppState>,
+) -> Result<LauncherConfig, String> {
+    let mut cfg = state.config.lock().await;
+    if cfg.profiles.len() <= 1 || profile_id == "default" {
+        return Err("Cannot delete the default profile.".to_owned());
+    }
+    cfg.profiles.retain(|p| p.id != profile_id);
+    if cfg.active_profile_id == profile_id {
+        if let Some(first) = cfg.profiles.first().cloned() {
+            cfg.active_profile_id = first.id;
+            cfg.launch_settings = first.settings;
+        }
+    }
     save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
     Ok(cfg.clone())
 }
@@ -164,8 +243,13 @@ async fn save_launch_settings(
 #[tauri::command]
 async fn reset_to_recommended(state: State<'_, AppState>) -> Result<LauncherConfig, String> {
     let mut cfg = state.config.lock().await;
-    cfg.launch_settings = state.recommendation.settings.clone();
+    let rec = state.recommendation.settings.clone();
+    cfg.launch_settings = rec.clone();
     cfg.auto_settings_applied = true;
+    let active_pid = cfg.active_profile_id.clone();
+    if let Some(p) = cfg.profiles.iter_mut().find(|p| p.id == active_pid) {
+        p.settings = rec;
+    }
     save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
     Ok(cfg.clone())
 }
@@ -305,7 +389,7 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
     let cfg = state.config.lock().await.clone();
     let build = cfg
         .active_build()
-        .ok_or_else(|| "Build from source or select a local victory.exe first.".to_owned())?;
+        .ok_or_else(|| "Build from source or select a local runtime executable first.".to_owned())?;
     let build_exe = PathBuf::from(&build.exe_path);
     if !build_exe.is_file() {
         return Err("The selected build executable is missing on disk.".to_owned());
@@ -319,9 +403,11 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
         );
     }
 
-    let _ = sync_victory_menu_file(&victory_home_dir(), &cfg.launch_settings);
+    let runtime_home = primary_runtime_home(Some(&build_exe));
+    let _ = sync_victory_menu_file(&runtime_home, &cfg.launch_settings);
+    let prefix = effective_env_prefix(&cfg.launch_settings, &runtime_home);
 
-    let args = build_play_args(&title_exe, &cfg.launch_settings);
+    let args = build_play_args_with_prefix(&title_exe, &cfg.launch_settings, prefix);
     let phase = if cfg.launch_settings.preload_before_launch {
         ProcessPhase::Preloading
     } else {
@@ -350,7 +436,7 @@ async fn run_helper(
     let cfg = state.config.lock().await.clone();
     let build = cfg
         .active_build()
-        .ok_or_else(|| "Build from source or select a local victory.exe first.".to_owned())?;
+        .ok_or_else(|| "Build from source or select a local runtime executable first.".to_owned())?;
     let build_exe = PathBuf::from(&build.exe_path);
     if !build_exe.is_file() {
         return Err("The selected build executable is missing on disk.".to_owned());
@@ -437,16 +523,17 @@ async fn analyze_current_logs(log_text: String) -> Result<LogAnalysis, String> {
 #[tauri::command]
 async fn get_report_preview(state: State<'_, AppState>) -> Result<ReportPreview, String> {
     let cfg = state.config.lock().await.clone();
+    let active_exe = cfg.active_build().map(|b| PathBuf::from(&b.exe_path));
     let preflight = run_preflight(
         cfg.title_dir.as_deref(),
         cfg.active_build().map(|b| b.exe_path.as_str()),
         &state.hardware,
     );
     let session_logs = state.runner.lock().await.session_logs.clone();
-    let v_home = default_victory_home();
-    let newest_log = crate::logs::newest_victory_log_path(&v_home)
-        .as_deref()
-        .and_then(|p| read_log_tail(p, 256 * 1024).ok());
+    let runtime_home = primary_runtime_home(active_exe.as_deref());
+    let newest_log = list_victory_logs()
+        .first()
+        .and_then(|f| read_log_tail(Path::new(&f.path), 256 * 1024).ok());
 
     let input = ReportInput {
         hardware: &state.hardware,
@@ -454,7 +541,7 @@ async fn get_report_preview(state: State<'_, AppState>) -> Result<ReportPreview,
         active_build: cfg.active_build(),
         preflight: &preflight,
         session_logs: &session_logs,
-        victory_home: v_home,
+        victory_home: runtime_home,
         sanitize_ctx: build_sanitize_context(&cfg),
     };
     let markdown_summary = generate_markdown_summary(&input, newest_log.as_deref());
@@ -468,19 +555,21 @@ async fn get_report_preview(state: State<'_, AppState>) -> Result<ReportPreview,
 #[tauri::command]
 async fn export_report_bundle(state: State<'_, AppState>) -> Result<ReportBundleResult, String> {
     let cfg = state.config.lock().await.clone();
+    let active_exe = cfg.active_build().map(|b| PathBuf::from(&b.exe_path));
     let preflight = run_preflight(
         cfg.title_dir.as_deref(),
         cfg.active_build().map(|b| b.exe_path.as_str()),
         &state.hardware,
     );
     let session_logs = state.runner.lock().await.session_logs.clone();
+    let runtime_home = primary_runtime_home(active_exe.as_deref());
     let input = ReportInput {
         hardware: &state.hardware,
         settings: &cfg.launch_settings,
         active_build: cfg.active_build(),
         preflight: &preflight,
         session_logs: &session_logs,
-        victory_home: default_victory_home(),
+        victory_home: runtime_home,
         sanitize_ctx: build_sanitize_context(&cfg),
     };
     let result = export_report_zip(&input, None).map_err(|e| format!("{e:#}"))?;
@@ -496,8 +585,10 @@ async fn export_report_bundle(state: State<'_, AppState>) -> Result<ReportBundle
 }
 
 #[tauri::command]
-async fn open_victory_logs_folder() -> Result<(), String> {
-    let dir = victory_home_dir().join("logs");
+async fn open_victory_logs_folder(state: State<'_, AppState>) -> Result<(), String> {
+    let cfg = state.config.lock().await;
+    let active_exe = cfg.active_build().map(|b| PathBuf::from(&b.exe_path));
+    let dir = primary_runtime_home(active_exe.as_deref()).join("logs");
     let _ = std::fs::create_dir_all(&dir);
     #[cfg(windows)]
     {
@@ -514,6 +605,9 @@ pub fn run() {
     if !cfg.auto_settings_applied {
         cfg.launch_settings = recommendation.settings.clone();
         cfg.auto_settings_applied = true;
+        if let Some(default_p) = cfg.profiles.iter_mut().find(|p| p.id == "default") {
+            default_p.settings = recommendation.settings.clone();
+        }
         let _ = save_config_to(&config_file_path(), &cfg);
     }
 
@@ -530,10 +624,14 @@ pub fn run() {
         .manage(state)
         .invoke_handler(tauri::generate_handler![
             get_bootstrap_state,
+            check_self_update,
             refresh_preflight,
             get_toolchain_status,
             set_title_dir,
             save_launch_settings,
+            select_profile,
+            create_profile,
+            delete_profile,
             reset_to_recommended,
             set_theme,
             set_custom_redactions,

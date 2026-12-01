@@ -1,5 +1,6 @@
 import { useState } from "react";
 import {
+  ArrowUpCircle,
   CheckCircle2,
   Cpu,
   ExternalLink,
@@ -20,6 +21,7 @@ import type {
   BuildToolchainStatus,
   HardwareInfo,
   LauncherConfig,
+  LauncherUpdateInfo,
   NavTab,
   PreflightReport,
   ProcessStatusPayload,
@@ -37,9 +39,11 @@ interface PlayViewProps {
   commitsLoading: boolean;
   commitsError: string | null;
   buildProgress: SourceBuildProgress | null;
+  launcherUpdate: LauncherUpdateInfo | null;
   onLaunchPlay: () => void;
   onStopProcess: () => void;
   onSelectBuild: (buildId: string) => void;
+  onSelectProfile: (profileId: string) => void;
   onAddLocalBuild: () => void;
   onRemoveBuild: (buildId: string) => void;
   onFetchCommits: () => void;
@@ -71,16 +75,16 @@ function statusPillMeta(
   }
 }
 
-function tierDisplay(tier: string): string {
+function tierMeta(tier: string): { label: string; filled: number; tone: string } {
   switch (tier) {
     case "low8_gb":
-      return "8 GB Tier";
+      return { label: "8 GB Headroom Tier", filled: 1, tone: "filled" };
     case "mid10_to12_gb":
-      return "10-12 GB Tier";
+      return { label: "10-12 GB Tier", filled: 2, tone: "filled" };
     case "high16_gb_plus":
-      return "16 GB+ Tier";
+      return { label: "16 GB+ Unrestricted", filled: 3, tone: "filled-ok" };
     default:
-      return tier;
+      return { label: tier, filled: 1, tone: "filled" };
   }
 }
 
@@ -94,9 +98,11 @@ export function PlayView({
   commitsLoading,
   commitsError,
   buildProgress,
+  launcherUpdate,
   onLaunchPlay,
   onStopProcess,
   onSelectBuild,
+  onSelectProfile,
   onAddLocalBuild,
   onRemoveBuild,
   onFetchCommits,
@@ -115,6 +121,7 @@ export function PlayView({
   const pill = statusPillMeta(processStatus, preflight.ready_to_play);
   const activeBuild = config.builds.find((b) => b.id === config.active_build_id) ?? null;
   const latestCommit = commits[0] ?? null;
+  const tier = tierMeta(hardware.gpu.vram_tier);
 
   const isUpToDate =
     latestCommit != null &&
@@ -124,14 +131,14 @@ export function PlayView({
   const s = config.launch_settings;
   const profileChip =
     s.console_profile === "series-s"
-      ? `Series S (${s.series_s_res}p)`
-      : `Series X (${
+      ? `Series S · ${s.series_s_res}p`
+      : `Series X · ${
           s.resolution === "1080to1440"
             ? "1080p -> 1440p"
             : s.resolution === "4k"
-            ? "4K"
-            : "1440p"
-        })`;
+            ? "4K 2160p"
+            : "1440p Native"
+        }`;
 
   const upscalerChip =
     s.upscaler === "dlss"
@@ -148,7 +155,7 @@ export function PlayView({
         <div>
           <h1 className="page-title">Play</h1>
           <p className="page-subtitle">
-            Build MiniVI directly from source on your PC, switch local builds, and launch with smart auto-settings.
+            Build MiniVI locally from source, switch saved tester profiles, and launch in one click.
           </p>
         </div>
         <div className={`status-pill ${pill.cls}`}>
@@ -157,7 +164,29 @@ export function PlayView({
         </div>
       </div>
 
-      {/* Hero Play Card */}
+      {launcherUpdate?.update_available && (
+        <div className="banner accent">
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <ArrowUpCircle size={17} color="var(--accent)" />
+            <div>
+              <strong>MiniVI Launcher v{launcherUpdate.latest_version} is available</strong>
+              <span style={{ color: "var(--text-secondary)", marginLeft: 8, fontSize: 12.5 }}>
+                You are running v{launcherUpdate.current_version}.
+              </span>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => onOpenExternalUrl(launcherUpdate.release_url)}
+          >
+            <ExternalLink size={12} />
+            <span>Get Launcher Update</span>
+          </button>
+        </div>
+      )}
+
+      {/* Hero Launch Deck */}
       <section className="card hero-card">
         <div className="hero-top">
           <div className="hero-actions">
@@ -178,18 +207,15 @@ export function PlayView({
               </button>
             )}
 
-            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-              <label
-                htmlFor="build-select"
-                style={{ fontSize: 11.5, color: "var(--text-muted)", fontWeight: 600 }}
-              >
-                ACTIVE BUILD
+            <div className="field-group">
+              <label htmlFor="build-select" className="field-caption">
+                Active Build
               </label>
               <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                 <select
                   id="build-select"
                   className="select mono"
-                  style={{ minWidth: 240 }}
+                  style={{ minWidth: 230 }}
                   value={config.active_build_id ?? ""}
                   onChange={(e) => onSelectBuild(e.target.value)}
                   disabled={config.builds.length === 0 || isBusy}
@@ -199,7 +225,7 @@ export function PlayView({
                   ) : (
                     config.builds.map((b) => (
                       <option key={b.id} value={b.id}>
-                        {b.name} ({b.version})
+                        {b.name}
                       </option>
                     ))
                   )}
@@ -209,12 +235,32 @@ export function PlayView({
                   className="btn"
                   onClick={onAddLocalBuild}
                   disabled={isBusy}
-                  title="Pick an already-compiled local victory.exe or test stub"
+                  title="Pick an existing local minivi.exe, victory.exe, or test stub"
                 >
                   <FolderOpen size={14} />
-                  <span>Add Local Exe</span>
+                  <span>Local Exe</span>
                 </button>
               </div>
+            </div>
+
+            <div className="field-group">
+              <label htmlFor="profile-select" className="field-caption">
+                Launch Profile
+              </label>
+              <select
+                id="profile-select"
+                className="select"
+                style={{ minWidth: 180 }}
+                value={config.active_profile_id}
+                onChange={(e) => onSelectProfile(e.target.value)}
+                disabled={isBusy}
+              >
+                {config.profiles.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
             </div>
           </div>
 
@@ -231,10 +277,16 @@ export function PlayView({
         </div>
 
         <div className="pill-row">
-          <span className="info-chip">{profileChip}</span>
+          <span className="info-chip accent-chip">{profileChip}</span>
           <span className="info-chip">{upscalerChip}</span>
           <span className="info-chip">{fgChip}</span>
           <span className="info-chip">Ray Tracing {s.ray_tracing ? "On" : "Off"}</span>
+          {s.dred_mode !== "off" && (
+            <span className="info-chip mono">DRED {s.dred_mode}</span>
+          )}
+          {s.log_level !== "info" && (
+            <span className="info-chip mono">LOG={s.log_level}</span>
+          )}
           <span className="info-chip">
             {s.fps_limit >= 1000 ? "FPS Uncapped" : `Max ${s.fps_limit} FPS`}
           </span>
@@ -244,7 +296,7 @@ export function PlayView({
             style={{ marginLeft: "auto" }}
             onClick={() => onNavigate("settings")}
           >
-            Adjust Settings
+            Customize Profile
           </button>
         </div>
 
@@ -256,7 +308,7 @@ export function PlayView({
                 {!preflight.title_dir_valid &&
                   "Select your title folder containing game_scarlett_master.exe. "}
                 {!preflight.build_valid &&
-                  "Click Pull & Build on This PC below, or pick an existing local victory.exe."}
+                  "Click Build on This PC below, or pick an existing local executable."}
               </div>
             </div>
             <button type="button" className="btn btn-sm" onClick={() => onNavigate("setup")}>
@@ -289,7 +341,8 @@ export function PlayView({
             <span>Detected Rig</span>
           </h2>
           <span className="mono" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
-            DXGI Hardware Probe
+            DXGI Adapter Probe · {hardware.all_gpus.length} GPU
+            {hardware.all_gpus.length === 1 ? "" : "s"}
           </span>
         </div>
 
@@ -301,19 +354,25 @@ export function PlayView({
             </span>
             <span className="rig-sub">
               {hardware.gpu.supports_dlss_fg
-                ? "DLSS + Native FG"
+                ? "DLSS + Native Frame Gen"
                 : hardware.gpu.supports_dlss
                 ? "DLSS Supported"
-                : `${hardware.gpu.vendor.toUpperCase()} GPU`}
+                : `${hardware.gpu.vendor.toUpperCase()} Graphics`}
             </span>
           </div>
 
           <div className="rig-tile">
             <span className="rig-label">Dedicated VRAM</span>
             <span className="rig-value mono">{hardware.gpu.vram_gb_label}</span>
-            <span className="rig-sub mono">
-              {hardware.gpu.vram_mb} MiB · {tierDisplay(hardware.gpu.vram_tier)}
-            </span>
+            <span className="rig-sub">{tier.label}</span>
+            <div className="tier-bar" aria-label={tier.label}>
+              {[1, 2, 3].map((step) => (
+                <span
+                  key={step}
+                  className={`tier-seg ${step <= tier.filled ? tier.tone : ""}`}
+                />
+              ))}
+            </div>
           </div>
 
           <div className="rig-tile">
@@ -330,14 +389,14 @@ export function PlayView({
             <span className="rig-value">{hardware.os_name}</span>
             <span className="rig-sub">
               {hardware.is_windows_10
-                ? "Agility SDK recommended"
-                : "Built-in D3D12 SM 6.6+"}
+                ? "Agility SDK required for SM 6.6"
+                : "Native D3D12 Shader Model 6.6+"}
             </span>
           </div>
         </div>
       </section>
 
-      {/* Source Updater & Local PC Builder (No GitHub Binary Downloads) */}
+      {/* Source Updater & Local PC Builder */}
       <section className="card">
         <div className="card-header">
           <div>
@@ -346,8 +405,9 @@ export function PlayView({
               <span>Source Updates & Local PC Builder — Androtim/MiniVI</span>
             </h2>
             <p className="card-desc">
-              Pulls source code from GitHub and compiles <span className="mono">victory.exe</span> locally
-              on your PC (no prebuilt binaries are hosted on GitHub).
+              Pulls latest source from GitHub and compiles locally on your PC — auto-detecting{" "}
+              <span className="mono">minivi.exe</span> or <span className="mono">victory.exe</span>{" "}
+              targets automatically.
             </p>
           </div>
           <div style={{ display: "flex", gap: 6 }}>
@@ -403,7 +463,9 @@ export function PlayView({
             </span>
           </span>
           {toolchain.local_head_sha && (
-            <span className="info-chip mono">Local Source: {toolchain.local_head_sha}</span>
+            <span className="info-chip mono">
+              Source: {toolchain.local_head_sha} ({toolchain.detected_binary_target})
+            </span>
           )}
         </div>
 
@@ -517,20 +579,41 @@ export function PlayView({
 
         {commitsError && (
           <div style={{ marginTop: 10, fontSize: 12.5, color: "var(--status-warn)" }}>
-            Could not fetch recent commits ({commitsError}). You can still build if Git is connected, or pick an existing local executable.
+            Could not fetch recent commits ({commitsError}). You can still build locally if Git is connected, or pick an existing local executable.
           </div>
         )}
 
         {commits.length > 0 && (
-          <div className="release-notes" style={{ marginTop: 12, maxHeight: 130 }}>
-            {commits.slice(0, 6).map((c) => (
-              <div key={c.sha} style={{ marginBottom: 4 }}>
-                <span className="mono" style={{ color: "var(--accent)", marginRight: 8 }}>
-                  {c.short_sha}
-                </span>
-                <span style={{ color: "var(--text-primary)" }}>{c.message}</span>
-                <span style={{ color: "var(--text-muted)", marginLeft: 8, fontSize: 11.5 }}>
-                  ({c.date.slice(0, 10)})
+          <div className="commit-list" style={{ marginTop: 12 }}>
+            {commits.slice(0, 4).map((c) => (
+              <div key={c.sha} className="commit-row">
+                <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+                  <span
+                    className="mono"
+                    style={{
+                      fontSize: 11.5,
+                      padding: "1px 6px",
+                      borderRadius: 4,
+                      background: "var(--accent-soft)",
+                      color: "var(--accent)",
+                      flexShrink: 0,
+                    }}
+                  >
+                    {c.short_sha}
+                  </span>
+                  <span
+                    style={{
+                      color: "var(--text-primary)",
+                      whiteSpace: "nowrap",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                    }}
+                  >
+                    {c.message}
+                  </span>
+                </div>
+                <span className="mono" style={{ fontSize: 11.5, color: "var(--text-muted)", flexShrink: 0 }}>
+                  {c.date.slice(0, 10)}
                 </span>
               </div>
             ))}
@@ -541,13 +624,14 @@ export function PlayView({
           <div style={{ marginTop: 14, paddingTop: 12, borderTop: "1px solid var(--border-subtle)" }}>
             <div
               style={{
-                fontSize: 11.5,
+                fontSize: 11,
                 fontWeight: 600,
                 color: "var(--text-muted)",
                 marginBottom: 8,
                 display: "flex",
                 alignItems: "center",
                 gap: 6,
+                letterSpacing: "0.04em",
               }}
             >
               <HardDrive size={12} />
@@ -564,7 +648,7 @@ export function PlayView({
                       alignItems: "center",
                       justifyContent: "space-between",
                       gap: 10,
-                      padding: "8px 10px",
+                      padding: "8px 11px",
                       borderRadius: 6,
                       border: `1px solid ${isActive ? "var(--accent-border)" : "var(--border-subtle)"}`,
                       background: isActive ? "var(--accent-soft)" : "var(--bg-surface-2)",

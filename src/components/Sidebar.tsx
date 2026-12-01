@@ -15,6 +15,7 @@ interface SidebarProps {
   onToggleTheme: () => void;
   preflight: PreflightReport;
   processStatus: ProcessStatusPayload;
+  launcherVersion: string;
 }
 
 export function Sidebar({
@@ -24,6 +25,7 @@ export function Sidebar({
   onToggleTheme,
   preflight,
   processStatus,
+  launcherVersion,
 }: SidebarProps) {
   const setupIssues = preflight.items.filter(
     (i) => i.status === "missing" || i.status === "corrupt" || i.status === "warning"
@@ -50,7 +52,7 @@ export function Sidebar({
             }
           : undefined,
     },
-    { id: "settings", label: "Settings", icon: SlidersHorizontal },
+    { id: "settings", label: "Settings & Profiles", icon: SlidersHorizontal },
     {
       id: "logs",
       label: "Logs & Report",
@@ -62,13 +64,22 @@ export function Sidebar({
   return (
     <aside className="sidebar">
       <div className="brand-header">
-        <div className="brand-mark">MV</div>
+        <div className="brand-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+            <path
+              d="M4.5 5.5L10.8 19H13.2L19.5 5.5H16.4L12 15.3L7.6 5.5H4.5Z"
+              fill="var(--accent)"
+            />
+            <rect x="4.5" y="5.5" width="3.1" height="2.2" fill="var(--text-primary)" />
+          </svg>
+        </div>
         <div>
           <div className="brand-title">MiniVI Launcher</div>
-          <div className="brand-sub mono">v0.1.0</div>
+          <div className="brand-sub mono">v{launcherVersion} · Windows</div>
         </div>
       </div>
 
+      <div className="nav-section-label">Launcher</div>
       <nav className="nav-list" aria-label="Main navigation">
         {navItems.map((item) => {
           const Icon = item.icon;
@@ -93,8 +104,11 @@ export function Sidebar({
 
       <div className="sidebar-footer">
         <div className="hotkey-card">
+          <div style={{ fontSize: 10.5, fontWeight: 600, letterSpacing: "0.04em", color: "var(--text-muted)", textTransform: "uppercase" }}>
+            In-Game Hotkeys
+          </div>
           <div className="hotkey-row">
-            <span>In-game Settings</span>
+            <span>Settings Menu</span>
             <kbd>F1</kbd>
           </div>
           <div className="hotkey-row">
@@ -110,7 +124,7 @@ export function Sidebar({
           onClick={onToggleTheme}
         >
           {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
-          <span>{theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"}</span>
+          <span>{theme === "dark" ? "Light Appearance" : "Dark Appearance"}</span>
         </button>
       </div>
     </aside>

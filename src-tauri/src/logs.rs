@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-use crate::config::victory_home_dir;
+use crate::config::runtime_home_candidates;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LogFileSummary {
@@ -47,9 +47,23 @@ fn fps_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"(?i)\b(\d{1,3}(?:\.\d{1,2})?)\s*fps\b").expect("valid fps regex"))
 }
 
-/// Lists log files under `%LOCALAPPDATA%\victory\logs` sorted newest-first.
+/// Lists log files across both `%LOCALAPPDATA%\minivi\logs` and `%LOCALAPPDATA%\victory\logs`,
+/// deduplicated and sorted newest-first.
 pub fn list_victory_logs() -> Vec<LogFileSummary> {
-    list_victory_logs_in(&victory_home_dir().join("logs"))
+    let mut all = Vec::new();
+    for home in runtime_home_candidates(None) {
+        for item in list_victory_logs_in(&home.join("logs")) {
+            if !all.iter().any(|existing: &LogFileSummary| existing.path == item.path) {
+                all.push(item);
+            }
+        }
+    }
+    all.sort_by(|a, b| {
+        b.modified_epoch_secs
+            .cmp(&a.modified_epoch_secs)
+            .then_with(|| b.name.cmp(&a.name))
+    });
+    all
 }
 
 pub fn list_victory_logs_in(logs_dir: &Path) -> Vec<LogFileSummary> {
@@ -105,7 +119,6 @@ pub fn read_log_tail(path: &Path, max_bytes: usize) -> anyhow::Result<String> {
     }
     let slice = &bytes[bytes.len() - max_bytes..];
     let text = String::from_utf8_lossy(slice);
-    // Align to the next newline so we don't start mid-line.
     let aligned = text
         .find('\n')
         .map(|idx| &text[idx + 1..])
@@ -117,7 +130,7 @@ pub fn read_log_tail(path: &Path, max_bytes: usize) -> anyhow::Result<String> {
     ))
 }
 
-/// Returns the newest `%LOCALAPPDATA%\victory\logs` file path if one exists.
+/// Returns the newest runtime log file path under the given home directory.
 pub fn newest_victory_log_path(victory_home: &Path) -> Option<PathBuf> {
     list_victory_logs_in(&victory_home.join("logs"))
         .into_iter()
@@ -162,7 +175,6 @@ pub fn analyze_log(text: &str) -> LogAnalysis {
             warning_count += 1;
         }
 
-        // FPS extraction (filter implausible values like 0 or > 999)
         for cap in fps_re().captures_iter(line) {
             if let Ok(val) = cap[1].parse::<f64>() {
                 if (1.0..=500.0).contains(&val) {
@@ -171,7 +183,6 @@ pub fn analyze_log(text: &str) -> LogAnalysis {
             }
         }
 
-        // 1. Out of VRAM / DXGI device removed / hung
         if lower.contains("dxgi_error_device_removed")
             || lower.contains("dxgi_error_device_hung")
             || lower.contains("e_outofmemory")
@@ -190,19 +201,17 @@ pub fn analyze_log(text: &str) -> LogAnalysis {
             );
         }
 
-        // 2. Invalid D3D12 Agility SDK version (0x887E0003)
         if lower.contains("0x887e0003") || lower.contains("d3d12 sdk version") {
             push_once(
                 "d3d12_sdk_mismatch",
                 DiagnosticSeverity::Error,
                 "D3D12 Agility SDK version mismatch (0x887E0003)",
-                "Windows rejected the D3D12Core.dll placed beside victory.exe.",
+                "Windows rejected the D3D12Core.dll placed beside the MiniVI executable.",
                 "Open Setup and click Install / Repair D3D12 SDK to fetch the matching runtime.",
                 line,
             );
         }
 
-        // 3. Shader Model 6.6 / Windows 10 Direct3D 12 refusal
         if lower.contains("shader model") && (lower.contains("6.6") || lower.contains("refused")) {
             push_once(
                 "shader_model_66",
@@ -214,8 +223,11 @@ pub fn analyze_log(text: &str) -> LogAnalysis {
             );
         }
 
-        // 4. Missing or failed DLL load (Streamline / FSR / generic)
-        if (lower.contains(".dll") && (lower.contains("not found") || lower.contains("missing") || lower.contains("failed to load") || lower.contains("did not arrive")))
+        if (lower.contains(".dll")
+            && (lower.contains("not found")
+                || lower.contains("missing")
+                || lower.contains("failed to load")
+                || lower.contains("did not arrive")))
             || lower.contains("no nvidia files")
             || lower.contains("no amd fsr 3 files")
         {
@@ -229,8 +241,9 @@ pub fn analyze_log(text: &str) -> LogAnalysis {
             );
         }
 
-        // 5. Title executable not found
-        if lower.contains("game_scarlett_master.exe") && (lower.contains("no ") || lower.contains("not found")) {
+        if lower.contains("game_scarlett_master.exe")
+            && (lower.contains("no ") || lower.contains("not found"))
+        {
             push_once(
                 "missing_title_exe",
                 DiagnosticSeverity::Error,
@@ -241,7 +254,6 @@ pub fn analyze_log(text: &str) -> LogAnalysis {
             );
         }
 
-        // 6. Access violation / crash exception
         if lower.contains("0xc0000005")
             || lower.contains("0xc0000094")
             || lower.contains("access violation")

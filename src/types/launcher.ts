@@ -46,7 +46,20 @@ export interface LaunchSettings {
   stats_overlay: boolean;
   fps_limit: number;
   preload_before_launch: boolean;
+  dred_mode: "off" | "light" | "full" | string;
+  log_level: "info" | "debug" | "trace" | string;
+  gpu_adapter: string | null;
+  skip_intro: boolean;
+  mouse_keyboard: boolean;
+  env_prefix: "auto" | "VICTORY_" | "MINIVI_" | string;
   extra_vars: EnvOverride[];
+}
+
+export interface LaunchProfile {
+  id: string;
+  name: string;
+  description: string;
+  settings: LaunchSettings;
 }
 
 export interface HardwareRecommendation {
@@ -70,6 +83,8 @@ export interface LauncherConfig {
   active_build_id: string | null;
   builds: InstalledBuild[];
   launch_settings: LaunchSettings;
+  active_profile_id: string;
+  profiles: LaunchProfile[];
   auto_settings_applied: boolean;
   theme: "dark" | "light" | string;
   custom_redactions: string[];
@@ -150,6 +165,14 @@ export interface SourceCommitInfo {
   html_url: string;
 }
 
+export interface LauncherUpdateInfo {
+  current_version: string;
+  latest_version: string;
+  update_available: boolean;
+  release_url: string;
+  notes: string;
+}
+
 export interface BuildToolchainStatus {
   git_available: boolean;
   git_version: string | null;
@@ -160,6 +183,7 @@ export interface BuildToolchainStatus {
   ready_to_build: boolean;
   source_cloned: boolean;
   local_head_sha: string | null;
+  detected_binary_target: string;
 }
 
 export interface SourceBuildProgress {
@@ -178,6 +202,7 @@ export interface BootstrapState {
   session_logs: ProcessLogLine[];
   victory_logs: LogFileSummary[];
   victory_home_path: string;
+  launcher_version: string;
 }
 
 export interface ConfigAndPreflight {

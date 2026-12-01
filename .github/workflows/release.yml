@@ -1,0 +1,82 @@
+name: Release MiniVI Launcher
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build & Publish Windows Release
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Verify frontend build
+        run: npm run build
+
+      - name: Run Rust backend unit tests
+        working-directory: src-tauri
+        run: cargo test --locked
+
+      - name: Build Tauri Windows executable & NSIS installer
+        run: npx tauri build
+
+      - name: Prepare release artifacts & SHA-256 checksums
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          Copy-Item "src-tauri/target/release/minivi-launcher.exe" "release-assets/MiniVI-Launcher-portable.exe"
+          Get-ChildItem "src-tauri/target/release/bundle/nsis/*.exe" | ForEach-Object {
+            Copy-Item $_.FullName "release-assets/MiniVI-Launcher-setup.exe"
+          }
+          $hashes = Get-ChildItem "release-assets/*.exe" | ForEach-Object {
+            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$h  $($_.Name)"
+          }
+          $hashes | Out-File -FilePath "release-assets/SHA256SUMS.txt" -Encoding ascii
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          name: MiniVI Launcher ${{ inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          body: |
+            ### MiniVI Launcher for Windows
+
+            - **Portable (No Install):** Download `MiniVI-Launcher-portable.exe` and double-click.
+            - **Installer:** Download `MiniVI-Launcher-setup.exe` for Start Menu shortcuts.
+
+            > **Note:** MiniVI Launcher compiles `Androtim/MiniVI` locally on your PC from source and never distributes prebuilt runtime binaries or title files.
+          files: |
+            release-assets/MiniVI-Launcher-portable.exe
+            release-assets/MiniVI-Launcher-setup.exe
+            release-assets/SHA256SUMS.txt

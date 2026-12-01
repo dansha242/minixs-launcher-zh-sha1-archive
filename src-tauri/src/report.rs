@@ -122,6 +122,17 @@ pub fn generate_markdown_summary(input: &ReportInput<'_>, latest_victory_log: Op
             input.settings.fps_limit.to_string()
         }
     ));
+    if input.settings.dred_mode != "off"
+        || input.settings.log_level != "info"
+        || input.settings.gpu_adapter.is_some()
+    {
+        md.push_str(&format!(
+            "- **Debug Diagnostics:** DRED `{}` | Log Level `{}` | Adapter `{}`\n",
+            input.settings.dred_mode,
+            input.settings.log_level,
+            input.settings.gpu_adapter.as_deref().unwrap_or("auto")
+        ));
+    }
 
     let enabled_overrides: Vec<String> = input
         .settings

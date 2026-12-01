@@ -8,6 +8,7 @@ import { SetupView } from "./components/SetupView";
 import { Sidebar } from "./components/Sidebar";
 import type {
   BootstrapState,
+  LauncherUpdateInfo,
   LaunchSettings,
   LogAnalysis,
   NavTab,
@@ -25,6 +26,7 @@ export default function App() {
   const [commitsLoading, setCommitsLoading] = useState(false);
   const [commitsError, setCommitsError] = useState<string | null>(null);
   const [buildProgress, setBuildProgress] = useState<SourceBuildProgress | null>(null);
+  const [launcherUpdate, setLauncherUpdate] = useState<LauncherUpdateInfo | null>(null);
 
   const [selectedLogPath, setSelectedLogPath] = useState<string>("");
   const [selectedLogContent, setSelectedLogContent] = useState<string>("");
@@ -78,6 +80,13 @@ export default function App() {
       } catch (e) {
         if (active) setLoadError(String(e));
       }
+
+      api
+        .checkSelfUpdate()
+        .then((u) => {
+          if (active && u?.update_available) setLauncherUpdate(u);
+        })
+        .catch(() => {});
 
       unlisteners.push(
         await api.onProcessLog((line) => {
@@ -228,6 +237,37 @@ export default function App() {
     }
   };
 
+  const handleSelectProfile = async (profileId: string) => {
+    try {
+      const config = await api.selectProfile(profileId);
+      setState((prev) => (prev ? { ...prev, config } : prev));
+      const p = config.profiles.find((x) => x.id === profileId);
+      if (p) showToast(`Switched profile to "${p.name}".`);
+    } catch (e) {
+      showToast(`Could not switch profile: ${e}`);
+    }
+  };
+
+  const handleCreateProfile = async (name: string, description: string) => {
+    try {
+      const config = await api.createProfile(name, description);
+      setState((prev) => (prev ? { ...prev, config } : prev));
+      showToast(`Saved profile "${name}".`);
+    } catch (e) {
+      showToast(`Could not save profile: ${e}`);
+    }
+  };
+
+  const handleDeleteProfile = async (profileId: string) => {
+    try {
+      const config = await api.deleteProfile(profileId);
+      setState((prev) => (prev ? { ...prev, config } : prev));
+      showToast("Deleted profile.");
+    } catch (e) {
+      showToast(`Could not delete profile: ${e}`);
+    }
+  };
+
   const handleBuildFromSource = async (profile: "release" | "diag") => {
     try {
       const res = await api.buildFromSource(profile);
@@ -374,6 +414,7 @@ export default function App() {
         onToggleTheme={handleToggleTheme}
         preflight={state.preflight}
         processStatus={state.process_status}
+        launcherVersion={state.launcher_version}
       />
 
       <main className="main-content">
@@ -388,9 +429,11 @@ export default function App() {
             commitsLoading={commitsLoading}
             commitsError={commitsError}
             buildProgress={buildProgress}
+            launcherUpdate={launcherUpdate}
             onLaunchPlay={handleLaunchPlay}
             onStopProcess={handleStopProcess}
             onSelectBuild={handleSelectBuild}
+            onSelectProfile={handleSelectProfile}
             onAddLocalBuild={handleAddLocalBuild}
             onRemoveBuild={handleRemoveBuild}
             onFetchCommits={refreshCommits}
@@ -425,8 +468,17 @@ export default function App() {
             hardware={state.hardware}
             recommendation={state.recommendation}
             settings={state.config.launch_settings}
+            profiles={state.config.profiles}
+            activeProfileId={state.config.active_profile_id}
             onUpdateSettings={handleUpdateSettings}
+            onSelectProfile={handleSelectProfile}
+            onCreateProfile={handleCreateProfile}
+            onDeleteProfile={handleDeleteProfile}
             onResetRecommended={handleResetRecommended}
+            onCopyCommand={(cmd) => {
+              navigator.clipboard.writeText(cmd).catch(() => {});
+              showToast("Launch command copied to clipboard.");
+            }}
           />
         )}
 
