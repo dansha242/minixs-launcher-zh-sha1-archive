@@ -132,6 +132,8 @@ pub struct LauncherConfig {
     pub auto_settings_applied: bool,
     pub theme: String,
     pub auto_update_launcher: bool,
+    pub auto_send_reports: bool,
+    pub report_endpoint_url: Option<String>,
     pub custom_redactions: Vec<String>,
 }
 
@@ -152,6 +154,8 @@ impl Default for LauncherConfig {
             auto_settings_applied: false,
             theme: "dark".to_owned(),
             auto_update_launcher: false,
+            auto_send_reports: false,
+            report_endpoint_url: None,
             custom_redactions: Vec::new(),
         }
     }

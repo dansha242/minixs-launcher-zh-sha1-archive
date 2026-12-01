@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
+use tauri_plugin_opener::OpenerExt;
 use tokio::sync::Mutex;
 
 use crate::config::{
@@ -27,8 +28,9 @@ use crate::logs::{
 };
 use crate::preflight::{run_preflight, PreflightReport};
 use crate::report::{
-    build_github_issue_url, export_report_zip, generate_markdown_summary, ReportBundleResult,
-    ReportInput,
+    build_github_issue_url, build_sanitized_report_payload, export_report_zip,
+    post_sanitized_report, resolve_report_endpoint, ReportBundleResult, ReportInput,
+    SendReportResult, REPORT_ENDPOINT_URL,
 };
 use crate::runner::{
     spawn_managed_process, stop_active_process, PreloadProgressPayload, ProcessLogLine,
@@ -84,6 +86,9 @@ pub struct LogReadResult {
 pub struct ReportPreview {
     pub markdown_summary: String,
     pub github_issue_url: String,
+    pub sanitized_json_preview: String,
+    pub report_endpoint: Option<String>,
+    pub default_report_endpoint: String,
 }
 
 fn build_sanitize_context(cfg: &LauncherConfig) -> SanitizeContext {
@@ -331,6 +336,32 @@ async fn set_auto_update_launcher(
     cfg.auto_update_launcher = enabled;
     save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
     Ok(cfg.clone())
+}
+
+#[tauri::command]
+async fn set_report_preferences(
+    auto_send_reports: bool,
+    report_endpoint_url: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<LauncherConfig, String> {
+    let mut cfg = state.config.lock().await;
+    cfg.auto_send_reports = auto_send_reports;
+    cfg.report_endpoint_url = report_endpoint_url
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+    Ok(cfg.clone())
+}
+
+#[tauri::command]
+async fn open_external_url(url: String, app: AppHandle) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("https://") {
+        return Err("Only https:// URLs can be opened externally.".to_owned());
+    }
+    app.opener()
+        .open_url(trimmed, None::<&str>)
+        .map_err(|e| format!("Failed to open browser URL: {e}"))
 }
 
 #[tauri::command]
@@ -650,12 +681,56 @@ async fn get_report_preview(state: State<'_, AppState>) -> Result<ReportPreview,
         victory_home: runtime_home,
         sanitize_ctx: build_sanitize_context(&cfg),
     };
-    let markdown_summary = generate_markdown_summary(&input, newest_log.as_deref());
+    let payload = build_sanitized_report_payload(&input, newest_log.as_deref(), "manual");
+    let markdown_summary = payload.markdown_summary.clone();
     let github_issue_url = build_github_issue_url(&input, &markdown_summary);
+    let sanitized_json_preview =
+        serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_owned());
+    let report_endpoint = resolve_report_endpoint(cfg.report_endpoint_url.as_deref());
     Ok(ReportPreview {
         markdown_summary,
         github_issue_url,
+        sanitized_json_preview,
+        report_endpoint,
+        default_report_endpoint: REPORT_ENDPOINT_URL.to_owned(),
     })
+}
+
+#[tauri::command]
+async fn send_report(
+    trigger: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<SendReportResult, String> {
+    let cfg = state.config.lock().await.clone();
+    let endpoint = resolve_report_endpoint(cfg.report_endpoint_url.as_deref()).ok_or_else(|| {
+        "No report endpoint configured yet. Set a Report Endpoint URL in Settings -> Diagnostics & Testing, or use Open GitHub Issue."
+            .to_owned()
+    })?;
+    let preflight = run_preflight(
+        cfg.title_dir.as_deref(),
+        cfg.active_build().map(|b| b.exe_path.as_str()),
+        &state.hardware,
+    );
+    let session_logs = state.runner.lock().await.session_logs.clone();
+    let runtime_home = victory_home_dir();
+    let newest_log = list_victory_logs()
+        .first()
+        .and_then(|f| read_log_for_analysis(Path::new(&f.path)).ok());
+
+    let input = ReportInput {
+        hardware: &state.hardware,
+        settings: &cfg.launch_settings,
+        active_build: cfg.active_build(),
+        preflight: &preflight,
+        session_logs: &session_logs,
+        victory_home: runtime_home,
+        sanitize_ctx: build_sanitize_context(&cfg),
+    };
+    let trig = trigger.unwrap_or_else(|| "manual".to_owned());
+    let payload = build_sanitized_report_payload(&input, newest_log.as_deref(), &trig);
+    post_sanitized_report(&endpoint, &payload)
+        .await
+        .map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
@@ -740,6 +815,8 @@ pub fn run() {
             reset_to_recommended,
             set_theme,
             set_auto_update_launcher,
+            set_report_preferences,
+            open_external_url,
             set_custom_redactions,
             fetch_releases,
             install_release,
@@ -756,6 +833,7 @@ pub fn run() {
             read_victory_log,
             analyze_current_logs,
             get_report_preview,
+            send_report,
             export_report_bundle,
             open_victory_logs_folder,
         ])

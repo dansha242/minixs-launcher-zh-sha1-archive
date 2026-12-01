@@ -42,6 +42,10 @@ export default function App() {
   const [splashState, setSplashState] = useState<"visible" | "fading" | "gone">("visible");
 
   useEffect(() => {
+    autoSendReportsRef.current = Boolean(state?.config.auto_send_reports);
+  }, [state?.config.auto_send_reports]);
+
+  useEffect(() => {
     const fadeTimer = setTimeout(() => setSplashState("fading"), 650);
     const doneTimer = setTimeout(() => setSplashState("gone"), 1150);
     return () => {
@@ -54,6 +58,8 @@ export default function App() {
   const [selectedLogContent, setSelectedLogContent] = useState<string>("");
   const [logAnalysis, setLogAnalysis] = useState<LogAnalysis | null>(null);
   const [reportPreview, setReportPreview] = useState<ReportPreview | null>(null);
+  const [sendingReport, setSendingReport] = useState(false);
+  const autoSendReportsRef = useRef(false);
 
   const [toast, setToast] = useState<string | null>(null);
 
@@ -189,6 +195,22 @@ export default function App() {
                 setState((prev) => (prev ? { ...prev, victory_logs } : prev))
               )
               .catch(() => {});
+
+            // Opt-in automatic sanitized report submission after gameplay runs exit
+            const isHelper =
+              status.task_label.includes("get-") || status.task_label.includes("preload");
+            if (autoSendReportsRef.current && !isHelper) {
+              const trigger =
+                status.phase === "exited_with_error" ? "auto_crash" : "auto_exit";
+              api
+                .sendReport(trigger)
+                .then((res) => {
+                  showToast(res.message || "Sanitized report sent automatically.");
+                })
+                .catch((e) => {
+                  showToast(`Auto-send report skipped: ${e}`);
+                });
+            }
           }
         })
       );
@@ -504,13 +526,26 @@ export default function App() {
   const handleExportZip = async () => {
     try {
       const res = await api.exportReportBundle();
-      setReportPreview({
-        markdown_summary: res.markdown_summary,
-        github_issue_url: res.github_issue_url,
-      });
+      refreshReportPreview();
       showToast(`Exported report (${res.included_files.length} files) and revealed in Explorer.`);
     } catch (e) {
       showToast(`Export failed: ${e}`);
+    }
+  };
+
+  const handleSendReport = async () => {
+    if (sendingReport) return;
+    setSendingReport(true);
+    try {
+      const res = await api.sendReport("manual");
+      showToast(res.message || "Sanitized report sent.");
+      if (res.report_url) {
+        await api.openExternalUrl(res.report_url).catch(() => {});
+      }
+    } catch (e) {
+      showToast(`Could not send report: ${e}`);
+    } finally {
+      setSendingReport(false);
     }
   };
 
@@ -670,6 +705,14 @@ export default function App() {
                     : "Launcher will notify you when updates are available."
                 );
               }}
+              autoSendReports={state.config.auto_send_reports}
+              reportEndpointUrl={state.config.report_endpoint_url}
+              onUpdateReportPreferences={async (autoSend, endpointUrl) => {
+                const config = await api.setReportPreferences(autoSend, endpointUrl);
+                setState((prev) => (prev ? { ...prev, config } : prev));
+                refreshReportPreview();
+                showToast("Report submission settings saved.");
+              }}
               onUpdateSettings={async (next) => {
                 await handleUpdateSettings(next);
                 const save_folders = await api.listSaveFolders().catch(() => null);
@@ -728,12 +771,14 @@ export default function App() {
               analysis={logAnalysis}
               reportPreview={reportPreview}
               customRedactions={state.config.custom_redactions}
+              sendingReport={sendingReport}
               onSelectLogSource={handleSelectLogSource}
               onRefreshLogs={handleRefreshLogs}
               onClearSessionLogs={async () => {
                 await api.clearSessionLogs();
                 setState((prev) => (prev ? { ...prev, session_logs: [] } : prev));
               }}
+              onSendReport={handleSendReport}
               onExportZip={handleExportZip}
               onCopySummary={handleCopySummary}
               onSubmitGithubIssue={handleSubmitGithubIssue}

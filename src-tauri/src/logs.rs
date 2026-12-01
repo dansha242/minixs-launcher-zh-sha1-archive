@@ -119,7 +119,7 @@ fn vram_slash_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
-            r"(?i)\bvram\s*[:=]?\s*(\d+(?:\.\d+)?)\s*(mib|mb|gib|gb)?\s*/\s*(\d+(?:\.\d+)?)\s*(mib|mb|gib|gb)?",
+            r"(?i)\bvram\s*[:=]?\s*(\d+(?:\.\d+)?)\s*(mib|mb|gib|gb)?\s*/\s*(\d+(?:\.\d+)?)\s*(mib|mb|gib|gb)\b",
         )
         .expect("valid vram slash regex")
     })
@@ -139,7 +139,7 @@ fn vram_budget_word_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
-            r"(?i)\bvram\s*[:=]?\s*(\d+(?:\.\d+)?)\s*(mib|mb|gib|gb)?[^,\n;]{0,24}\bbudget\s*[:=]?\s*(\d+(?:\.\d+)?)\s*(mib|mb|gib|gb)?",
+            r"(?i)\bvram\s*[:=]?\s*(\d+(?:\.\d+)?)\s*(mib|mb|gib|gb)\b[^,\n;]{0,24}\bbudget\s*[:=]?\s*(\d+(?:\.\d+)?)\s*(mib|mb|gib|gb)\b",
         )
         .expect("valid vram budget word regex")
     })
@@ -241,13 +241,36 @@ fn extract_draws(line: &str) -> Option<u64> {
     None
 }
 
-fn to_mb(val: f64, unit: Option<&str>, fallback_unit: Option<&str>) -> u64 {
-    let u = unit.or(fallback_unit).unwrap_or("mb").to_ascii_lowercase();
-    if u == "gb" || u == "gib" {
-        (val * 1024.0).round() as u64
-    } else {
-        val.round() as u64
+/// Plausibility bounds for GPU VRAM usage & DXGI budget (MiB).
+/// Rejects corrupted/unitless counters or mis-scaled numbers (e.g. `205840 / 6688 MiB`).
+const MIN_PLAUSIBLE_VRAM_USED_MB: u64 = 64;
+const MIN_PLAUSIBLE_VRAM_BUDGET_MB: u64 = 512;
+const MAX_PLAUSIBLE_VRAM_MB: u64 = 131_072; // 128 GiB
+
+fn to_mb(val: f64, unit: Option<&str>, fallback_unit: Option<&str>) -> Option<u64> {
+    if !val.is_finite() || val < 0.0 {
+        return None;
     }
+    let effective = unit.or(fallback_unit).unwrap_or("mb").to_ascii_lowercase();
+    let mb = if effective == "gb" || effective == "gib" {
+        // Never inherit GB onto a bare 3+ digit number (e.g. `201 / 6.5 GB` -> 205824 MiB).
+        if unit.is_none() && val > 128.0 {
+            return None;
+        }
+        (val * 1024.0).round()
+    } else {
+        val.round()
+    };
+    if !mb.is_finite() || mb < 0.0 || mb > MAX_PLAUSIBLE_VRAM_MB as f64 {
+        return None;
+    }
+    Some(mb as u64)
+}
+
+fn is_plausible_vram_pair(used_mb: u64, bud_mb: u64) -> bool {
+    (MIN_PLAUSIBLE_VRAM_BUDGET_MB..=MAX_PLAUSIBLE_VRAM_MB).contains(&bud_mb)
+        && (MIN_PLAUSIBLE_VRAM_USED_MB..=MAX_PLAUSIBLE_VRAM_MB).contains(&used_mb)
+        && used_mb <= bud_mb.saturating_mul(2)
 }
 
 fn extract_vram_pair(line: &str) -> Option<(u64, u64)> {
@@ -263,9 +286,9 @@ fn extract_vram_pair(line: &str) -> Option<(u64, u64)> {
             let used_u = c.get(2).map(|m| m.as_str());
             let bud_f = c.get(3)?.as_str().parse::<f64>().ok()?;
             let bud_u = c.get(4).map(|m| m.as_str());
-            let used_mb = to_mb(used_f, used_u, bud_u);
-            let bud_mb = to_mb(bud_f, bud_u, used_u);
-            if used_mb > 0 && bud_mb >= 512 {
+            let used_mb = to_mb(used_f, used_u, bud_u)?;
+            let bud_mb = to_mb(bud_f, bud_u, used_u)?;
+            if is_plausible_vram_pair(used_mb, bud_mb) {
                 return Some((used_mb, bud_mb));
             }
         }
@@ -277,9 +300,9 @@ fn extract_vram_pair(line: &str) -> Option<(u64, u64)> {
             let bud_u = c.get(2).map(|m| m.as_str());
             let used_f = c.get(3)?.as_str().parse::<f64>().ok()?;
             let used_u = c.get(4).map(|m| m.as_str());
-            let used_mb = to_mb(used_f, used_u, bud_u);
-            let bud_mb = to_mb(bud_f, bud_u, used_u);
-            if used_mb > 0 && bud_mb >= 512 {
+            let used_mb = to_mb(used_f, used_u, bud_u)?;
+            let bud_mb = to_mb(bud_f, bud_u, used_u)?;
+            if is_plausible_vram_pair(used_mb, bud_mb) {
                 return Some((used_mb, bud_mb));
             }
         }
@@ -891,5 +914,18 @@ INFO victory_loader: wrote fault details to crashes.log
 
         let found = find_latest_crashes_log(&home, None).expect("should find crashes.log");
         assert_eq!(found, crash_path);
+    }
+
+    #[test]
+    fn rejects_implausible_vram_readings_like_205840_over_6688() {
+        let log = "\
+INFO victory_gpu::copystat: the card: 205840 MB in use of a budget of 6688 MB
+INFO debug: VRAM 201 / 6.5 GB
+INFO debug: VRAM 12000 / 6688
+INFO victory_gpu::copystat: the card: 5120 MB in use of a budget of 6688 MB
+";
+        let a = analyze_log(log);
+        assert_eq!(a.peak_vram_mb, Some(5120));
+        assert_eq!(a.vram_budget_mb, Some(6688));
     }
 }

@@ -1,7 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { openUrl } from "@tauri-apps/plugin-opener";
 
 import type {
   BootstrapState,
@@ -22,6 +21,7 @@ import type {
   ReportBundleResult,
   ReportPreview,
   SaveFolderInfo,
+  SendReportResult,
   SourceBuildProgress,
   SourceCommitInfo,
 } from "../types/launcher";
@@ -47,6 +47,11 @@ export const api = {
   setTheme: (theme: "dark" | "light") => invoke<LauncherConfig>("set_theme", { theme }),
   setAutoUpdateLauncher: (enabled: boolean) =>
     invoke<LauncherConfig>("set_auto_update_launcher", { enabled }),
+  setReportPreferences: (autoSendReports: boolean, reportEndpointUrl: string | null) =>
+    invoke<LauncherConfig>("set_report_preferences", {
+      autoSendReports,
+      reportEndpointUrl,
+    }),
   setCustomRedactions: (terms: string[]) =>
     invoke<LauncherConfig>("set_custom_redactions", { terms }),
 
@@ -74,6 +79,8 @@ export const api = {
     invoke<LogAnalysis>("analyze_current_logs", { logText }),
 
   getReportPreview: () => invoke<ReportPreview>("get_report_preview"),
+  sendReport: (trigger?: string) =>
+    invoke<SendReportResult>("send_report", { trigger: trigger ?? "manual" }),
   exportReportBundle: () => invoke<ReportBundleResult>("export_report_bundle"),
   openVictoryLogsFolder: () => invoke<void>("open_victory_logs_folder"),
 
@@ -92,7 +99,7 @@ export const api = {
     return typeof selected === "string" ? selected : null;
   },
 
-  openExternalUrl: (url: string) => openUrl(url),
+  openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
 
   onProcessLog: (cb: (line: ProcessLogLine) => void): Promise<UnlistenFn> =>
     listen<ProcessLogLine>("process-log", (e) => cb(e.payload)),

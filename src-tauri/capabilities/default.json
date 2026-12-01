@@ -7,7 +7,15 @@
     "core:default",
     "dialog:allow-open",
     "dialog:allow-save",
-    "opener:allow-open-url",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        { "url": "https://github.com/Androtim/*" },
+        { "url": "https://git-scm.com/*" },
+        { "url": "https://rustup.rs/*" },
+        { "url": "https://visualstudio.microsoft.com/*" }
+      ]
+    },
     "opener:allow-open-path",
     "opener:allow-reveal-item-in-dir"
   ]

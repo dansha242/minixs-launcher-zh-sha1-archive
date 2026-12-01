@@ -12,7 +12,7 @@ use crate::config::{
 use crate::hardware::HardwareInfo;
 use crate::logs::{
     analyze_log, find_latest_crashes_log, newest_victory_log_path, read_log_for_analysis,
-    read_log_tail, DiagnosticSeverity, LogDiagnostic,
+    read_log_tail, DiagnosticSeverity, LogAnalysis, LogDiagnostic,
 };
 use crate::preflight::PreflightReport;
 use crate::runner::ProcessLogLine;
@@ -20,12 +20,99 @@ use crate::sanitizer::{sanitize_text, SanitizeContext};
 
 pub const GITHUB_NEW_ISSUE_URL: &str = "https://github.com/Androtim/MiniVI/issues/new";
 
+/// Configurable public HTTPS report intake endpoint (e.g. a Cloudflare Worker / relay).
+/// Never embed webhook secrets or GitHub tokens in the launcher; overrideable in Settings.
+pub const REPORT_ENDPOINT_URL: &str = "";
+
+/// Maximum byte length of `sanitized_log_tail` included in submitted JSON reports (200 KiB).
+pub const MAX_REPORT_LOG_TAIL_BYTES: usize = 200 * 1024;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReportBundleResult {
     pub zip_path: String,
     pub included_files: Vec<String>,
     pub markdown_summary: String,
     pub github_issue_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReportHardwareSnapshot {
+    pub gpu_name: String,
+    pub gpu_vram_mb: u64,
+    pub gpu_vram_label: String,
+    pub vram_tier: String,
+    pub system_ram_gb: String,
+    pub cpu_logical_cores: usize,
+    pub os_name: String,
+    pub os_build: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReportBuildSnapshot {
+    pub version: String,
+    pub source: String,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReportSettingsSnapshot {
+    pub console_profile: String,
+    pub resolution: String,
+    pub series_s_res: String,
+    pub upscaler: String,
+    pub dlss_mode: String,
+    pub frame_gen: String,
+    pub frame_gen_type: String,
+    pub ray_tracing: bool,
+    pub fullscreen: bool,
+    pub stats_overlay: bool,
+    pub fps_limit: u32,
+    pub dred_mode: String,
+    pub log_level: String,
+    pub mouse_keyboard: bool,
+    pub skip_intro: bool,
+    pub custom_cache_dir: bool,
+    pub custom_data_dir: bool,
+    pub extra_overrides: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReportTelemetrySummary {
+    pub in_world_fps_median: Option<f64>,
+    pub in_world_fps_min: Option<f64>,
+    pub in_world_fps_max: Option<f64>,
+    pub fps_window_count: usize,
+    pub peak_vram_mb: Option<u64>,
+    pub vram_budget_mb: Option<u64>,
+    pub median_preparing_ms: Option<f64>,
+    pub median_gpu_ms: Option<f64>,
+    pub median_copyback_ms: Option<f64>,
+    pub error_count: usize,
+    pub warning_count: usize,
+    pub crash_line: Option<String>,
+    pub diagnostics: Vec<LogDiagnostic>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SanitizedReportPayload {
+    pub schema_version: u32,
+    pub launcher_version: String,
+    pub submitted_at: String,
+    pub trigger: String, // "manual" | "auto_crash" | "auto_exit"
+    pub hardware: ReportHardwareSnapshot,
+    pub build: Option<ReportBuildSnapshot>,
+    pub settings: ReportSettingsSnapshot,
+    pub summary: ReportTelemetrySummary,
+    pub markdown_summary: String,
+    pub sanitized_log_tail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SendReportResult {
+    pub endpoint: String,
+    pub status_code: u16,
+    pub message: String,
+    pub report_url: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -413,6 +500,318 @@ pub fn default_victory_home() -> PathBuf {
     victory_home_dir()
 }
 
+/// Resolves the active report submission endpoint (Settings override takes precedence over `REPORT_ENDPOINT_URL`).
+pub fn resolve_report_endpoint(override_url: Option<&str>) -> Option<String> {
+    let candidate = override_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let d = REPORT_ENDPOINT_URL.trim();
+            (!d.is_empty()).then_some(d)
+        })?;
+    Some(candidate.to_owned())
+}
+
+/// Validates that a report intake endpoint is HTTPS (or localhost for local development).
+pub fn validate_report_endpoint(url: &str) -> Result<()> {
+    let lower = url.trim().to_ascii_lowercase();
+    let allowed = lower.starts_with("https://")
+        || lower.starts_with("http://localhost")
+        || lower.starts_with("http://127.0.0.1");
+    anyhow::ensure!(
+        allowed,
+        "Report endpoint URL must use https:// (or http://localhost for local testing)."
+    );
+    Ok(())
+}
+
+/// Keeps the trailing `<= max_bytes` bytes of `text` aligned on a valid UTF-8 and line boundary.
+pub fn cap_tail_utf8(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    let mut start = text.len() - max_bytes;
+    while start < text.len() && !text.is_char_boundary(start) {
+        start += 1;
+    }
+    let slice = &text[start..];
+    match slice.find('\n') {
+        Some(idx) if idx + 1 < slice.len() => slice[idx + 1..].to_owned(),
+        _ => slice.to_owned(),
+    }
+}
+
+fn analyze_report_sources(
+    input: &ReportInput<'_>,
+    latest_victory_log: Option<&str>,
+) -> (LogAnalysis, Option<String>) {
+    let raw_session = format_session_logs(input.session_logs);
+    let session_analysis = analyze_log(&raw_session);
+    let mut analysis = match latest_victory_log {
+        Some(v) if !v.trim().is_empty() => {
+            let mut file_analysis = analyze_log(v);
+            let file_has_telemetry = file_analysis.fps_window_count > 0
+                || file_analysis.skipped_low_draw_windows > 0
+                || file_analysis.peak_vram_mb.is_some();
+            if file_has_telemetry {
+                file_analysis.error_count =
+                    file_analysis.error_count.max(session_analysis.error_count);
+                for diag in session_analysis.diagnostics {
+                    if !file_analysis.diagnostics.iter().any(|d| d.id == diag.id) {
+                        file_analysis.diagnostics.push(diag);
+                    }
+                }
+                file_analysis
+            } else {
+                let mut merged = session_analysis;
+                merged.error_count = merged.error_count.max(file_analysis.error_count);
+                for diag in file_analysis.diagnostics {
+                    if !merged.diagnostics.iter().any(|d| d.id == diag.id) {
+                        merged.diagnostics.push(diag);
+                    }
+                }
+                merged
+            }
+        }
+        _ => session_analysis,
+    };
+
+    let resolved_data = resolve_data_dir(&input.victory_home, input.settings);
+    let mut crashes_tail_opt: Option<String> = None;
+    if let Some(crashes_path) = find_latest_crashes_log(&input.victory_home, Some(&resolved_data)) {
+        if let Ok(crashes_text) = read_log_tail(&crashes_path, 64 * 1024) {
+            if !crashes_text.trim().is_empty() {
+                let crash_analysis = analyze_log(&crashes_text);
+                analysis.error_count += crash_analysis.error_count.max(1);
+                let mut added_any = false;
+                for diag in crash_analysis.diagnostics {
+                    if !analysis.diagnostics.iter().any(|d| d.id == diag.id) {
+                        analysis.diagnostics.push(diag);
+                        added_any = true;
+                    }
+                }
+                if !added_any
+                    && !analysis
+                        .diagnostics
+                        .iter()
+                        .any(|d| d.id == "crashes_log_present" || d.id == "crash_exception")
+                {
+                    let last_line = crashes_text
+                        .lines()
+                        .rev()
+                        .find(|l| !l.trim().is_empty())
+                        .unwrap_or("crashes.log contains crash entries")
+                        .trim()
+                        .chars()
+                        .take(240)
+                        .collect();
+                    analysis.diagnostics.push(LogDiagnostic {
+                        id: "crashes_log_present".to_owned(),
+                        severity: DiagnosticSeverity::Error,
+                        title: "Runtime crash recorded in crashes.log".to_owned(),
+                        explanation: "MiniVI wrote a fault entry to crashes.log in the active save/data folder.".to_owned(),
+                        suggestion: "Attach the exported report .zip (which includes sanitized crashes.log) to your bug report.".to_owned(),
+                        sample_line: last_line,
+                    });
+                }
+                crashes_tail_opt = Some(crashes_text);
+            }
+        }
+    }
+
+    (analysis, crashes_tail_opt)
+}
+
+/// Builds the privacy-sanitized, title-neutral JSON payload ready for one-click submission
+/// (or JSON preview). Caps `sanitized_log_tail` strictly at 200 KiB.
+pub fn build_sanitized_report_payload(
+    input: &ReportInput<'_>,
+    latest_victory_log: Option<&str>,
+    trigger: &str,
+) -> SanitizedReportPayload {
+    let (analysis, crashes_tail_opt) = analyze_report_sources(input, latest_victory_log);
+    let markdown_summary = generate_markdown_summary(input, latest_victory_log);
+
+    let sanitized_diagnostics: Vec<LogDiagnostic> = analysis
+        .diagnostics
+        .iter()
+        .map(|d| LogDiagnostic {
+            id: d.id.clone(),
+            severity: d.severity,
+            title: d.title.clone(),
+            explanation: d.explanation.clone(),
+            suggestion: d.suggestion.clone(),
+            sample_line: sanitize_text(&d.sample_line, &input.sanitize_ctx),
+        })
+        .collect();
+
+    let crash_line = sanitized_diagnostics
+        .iter()
+        .find(|d| {
+            matches!(
+                d.id.as_str(),
+                "crash_exception"
+                    | "crashes_log_present"
+                    | "vram_or_device_removed"
+                    | "vram_no_room"
+                    | "dll_not_found_exit"
+            )
+        })
+        .map(|d| d.sample_line.clone());
+
+    let mut raw_tail = String::new();
+    let session_text = format_session_logs(input.session_logs);
+    if let Some(v_log) = latest_victory_log.filter(|s| !s.trim().is_empty()) {
+        raw_tail.push_str(v_log);
+    } else if !session_text.trim().is_empty() {
+        raw_tail.push_str(&session_text);
+    }
+    if let Some(crashes) = crashes_tail_opt {
+        if !raw_tail.is_empty() {
+            raw_tail.push_str("\n\n--- crashes.log ---\n");
+        }
+        raw_tail.push_str(&crashes);
+    }
+    // Pre-slice before sanitizing huge logs, then enforce strict 200 KiB cap after sanitization.
+    let pre_capped = cap_tail_utf8(&raw_tail, MAX_REPORT_LOG_TAIL_BYTES * 2);
+    let sanitized_full = sanitize_text(&pre_capped, &input.sanitize_ctx);
+    let sanitized_log_tail = cap_tail_utf8(&sanitized_full, MAX_REPORT_LOG_TAIL_BYTES);
+
+    let extra_overrides: Vec<String> = input
+        .settings
+        .extra_vars
+        .iter()
+        .filter(|v| v.enabled && !v.key.trim().is_empty())
+        .map(|v| sanitize_text(&format!("{}={}", v.key.trim(), v.value.trim()), &input.sanitize_ctx))
+        .collect();
+
+    SanitizedReportPayload {
+        schema_version: 1,
+        launcher_version: env!("CARGO_PKG_VERSION").to_owned(),
+        submitted_at: chrono::Utc::now().to_rfc3339(),
+        trigger: trigger.to_owned(),
+        hardware: ReportHardwareSnapshot {
+            gpu_name: sanitize_text(&input.hardware.gpu.name, &input.sanitize_ctx),
+            gpu_vram_mb: input.hardware.gpu.vram_mb,
+            gpu_vram_label: input.hardware.gpu.vram_gb_label.clone(),
+            vram_tier: input.hardware.gpu.vram_tier.label().to_owned(),
+            system_ram_gb: input.hardware.system_ram_gb_label.clone(),
+            cpu_logical_cores: input.hardware.cpu_logical_cores,
+            os_name: input.hardware.os_name.clone(),
+            os_build: input.hardware.os_build,
+        },
+        build: input.active_build.map(|b| ReportBuildSnapshot {
+            version: b.version.clone(),
+            source: b.source.clone(),
+            sha256: b.sha256.clone(),
+        }),
+        settings: ReportSettingsSnapshot {
+            console_profile: input.settings.console_profile.clone(),
+            resolution: input.settings.resolution.clone(),
+            series_s_res: input.settings.series_s_res.clone(),
+            upscaler: input.settings.upscaler.clone(),
+            dlss_mode: input.settings.dlss_mode.clone(),
+            frame_gen: input.settings.frame_gen.clone(),
+            frame_gen_type: input.settings.frame_gen_type.clone(),
+            ray_tracing: input.settings.ray_tracing,
+            fullscreen: input.settings.fullscreen,
+            stats_overlay: input.settings.stats_overlay,
+            fps_limit: input.settings.fps_limit,
+            dred_mode: input.settings.dred_mode.clone(),
+            log_level: input.settings.log_level.clone(),
+            mouse_keyboard: input.settings.mouse_keyboard,
+            skip_intro: input.settings.skip_intro,
+            custom_cache_dir: input
+                .settings
+                .cache_dir
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty()),
+            custom_data_dir: input
+                .settings
+                .data_dir
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty()),
+            extra_overrides,
+        },
+        summary: ReportTelemetrySummary {
+            in_world_fps_median: analysis.detected_fps_median,
+            in_world_fps_min: analysis.detected_fps_min,
+            in_world_fps_max: analysis.detected_fps_max,
+            fps_window_count: analysis.fps_window_count,
+            peak_vram_mb: analysis.peak_vram_mb,
+            vram_budget_mb: analysis.vram_budget_mb,
+            median_preparing_ms: analysis.median_preparing_ms,
+            median_gpu_ms: analysis.median_gpu_ms,
+            median_copyback_ms: analysis.median_copyback_ms,
+            error_count: analysis.error_count,
+            warning_count: analysis.warning_count,
+            crash_line,
+            diagnostics: sanitized_diagnostics,
+        },
+        markdown_summary,
+        sanitized_log_tail,
+    }
+}
+
+/// POSTs the sanitized JSON report directly to the configured public intake endpoint
+/// (zero embedded secrets or GitHub tokens).
+pub async fn post_sanitized_report(
+    endpoint: &str,
+    payload: &SanitizedReportPayload,
+) -> Result<SendReportResult> {
+    let trimmed = endpoint.trim();
+    validate_report_endpoint(trimmed)?;
+
+    let client = reqwest::Client::builder()
+        .user_agent(concat!("MiniVI-Launcher/", env!("CARGO_PKG_VERSION")))
+        .timeout(std::time::Duration::from_secs(20))
+        .build()?;
+
+    let resp = client
+        .post(trimmed)
+        .header("Accept", "application/json")
+        .json(payload)
+        .send()
+        .await
+        .with_context(|| format!("sending sanitized report to {trimmed}"))?;
+
+    let status = resp.status();
+    let body_text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        let snippet: String = body_text.trim().chars().take(180).collect();
+        anyhow::bail!(
+            "Report endpoint returned HTTP {}{}",
+            status.as_u16(),
+            if snippet.is_empty() {
+                String::new()
+            } else {
+                format!(": {snippet}")
+            }
+        );
+    }
+
+    let parsed = serde_json::from_str::<serde_json::Value>(&body_text).ok();
+    let report_url = parsed.as_ref().and_then(|v| {
+        v.get("issue_url")
+            .or_else(|| v.get("url"))
+            .and_then(|u| u.as_str())
+            .filter(|u| u.starts_with("https://"))
+            .map(str::to_owned)
+    });
+    let message = parsed
+        .as_ref()
+        .and_then(|v| v.get("message").and_then(|m| m.as_str()))
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("Sanitized report sent (HTTP {}).", status.as_u16()));
+
+    Ok(SendReportResult {
+        endpoint: trimmed.to_owned(),
+        status_code: status.as_u16(),
+        message,
+        report_url,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -569,5 +968,16 @@ mod tests {
         assert!(result.markdown_summary.contains("no_room"));
         assert!(result.markdown_summary.contains("OUTOFMEMORY"));
         assert!(!result.markdown_summary.contains("PrivateUser"));
+
+        // Verify sanitized JSON payload caps log tail <= 200 KiB and redacts private strings
+        let huge_log = format!(
+            "{}INFO victory_gpu::host: 14.0 fps, 71.4 ms/frame (18.0 preparing: copies 3.2 ms 42.0 MB, textures 6.1 ms 12.5 MB; 50.0 on the GPU; 3.2 copying back 10.5 MB), 1680 draws/frame\n",
+            "INFO pad line C:\\Users\\PrivateUser\\secret.txt\n".repeat(6000)
+        );
+        let payload = build_sanitized_report_payload(&input, Some(&huge_log), "manual");
+        assert!(payload.sanitized_log_tail.len() <= MAX_REPORT_LOG_TAIL_BYTES);
+        assert!(!payload.sanitized_log_tail.contains("PrivateUser"));
+        assert!(payload.summary.crash_line.is_some());
+        assert_eq!(payload.summary.in_world_fps_median, Some(14.0));
     }
 }

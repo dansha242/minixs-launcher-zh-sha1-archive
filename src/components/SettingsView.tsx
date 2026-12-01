@@ -21,6 +21,9 @@ interface SettingsViewProps {
   defaultDataDir: string;
   autoUpdateLauncher: boolean;
   onToggleAutoUpdateLauncher: (enabled: boolean) => void;
+  autoSendReports: boolean;
+  reportEndpointUrl: string | null;
+  onUpdateReportPreferences: (autoSend: boolean, endpointUrl: string | null) => void;
   onUpdateSettings: (next: LaunchSettings) => void;
   onPickCacheDir: () => void;
   onPickDataDir: () => void;
@@ -64,6 +67,9 @@ export function SettingsView({
   defaultDataDir,
   autoUpdateLauncher,
   onToggleAutoUpdateLauncher,
+  autoSendReports,
+  reportEndpointUrl,
+  onUpdateReportPreferences,
   onUpdateSettings,
   onPickCacheDir,
   onPickDataDir,
@@ -79,6 +85,7 @@ export function SettingsView({
   const [newVal, setNewVal] = useState("1");
   const [addingProfile, setAddingProfile] = useState(false);
   const [profileName, setProfileName] = useState("");
+  const [endpointDraft, setEndpointDraft] = useState(reportEndpointUrl ?? "");
 
   const patch = (partial: Partial<LaunchSettings>) => {
     onUpdateSettings({ ...settings, ...partial });
@@ -644,6 +651,68 @@ export function SettingsView({
               />
               <span className="switch-track"><span className="switch-thumb" /></span>
             </label>
+          </div>
+
+          <div className="flat-row">
+            <div className="flat-row-main">
+              <span className="flat-row-title">Auto-Send Sanitized Reports After Runs (Opt-In)</span>
+              <span className="flat-row-sub">
+                Off by default. Automatically POSTs the sanitized JSON report (hardware, build SHA, settings, FPS/VRAM/timings, crash line, and 200 KiB log tail) right after a run exits. Preview exact JSON in Console &amp; Logs anytime.
+              </span>
+            </div>
+            <label className="switch">
+              <input
+                type="checkbox"
+                checked={autoSendReports}
+                onChange={(e) =>
+                  onUpdateReportPreferences(e.target.checked, reportEndpointUrl)
+                }
+              />
+              <span className="switch-track"><span className="switch-thumb" /></span>
+            </label>
+          </div>
+
+          <div className="flat-row" style={{ alignItems: "flex-start" }}>
+            <div className="flat-row-main">
+              <span className="flat-row-title">Report Endpoint URL (Optional Override)</span>
+              <span className="flat-row-sub">
+                HTTPS intake URL for one-click Send Report and opt-in auto-send (no secrets or GitHub tokens are ever stored in the launcher).
+              </span>
+            </div>
+            <div style={{ display: "flex", gap: 6, alignItems: "center", flexShrink: 0 }}>
+              <input
+                type="url"
+                className="input mono"
+                style={{ width: 260 }}
+                placeholder="https://reports.example.workers.dev/submit"
+                value={endpointDraft}
+                onChange={(e) => setEndpointDraft(e.target.value)}
+              />
+              <button
+                type="button"
+                className="btn"
+                onClick={() =>
+                  onUpdateReportPreferences(
+                    autoSendReports,
+                    endpointDraft.trim() || null
+                  )
+                }
+              >
+                Save
+              </button>
+              {reportEndpointUrl && (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    setEndpointDraft("");
+                    onUpdateReportPreferences(autoSendReports, null);
+                  }}
+                >
+                  Clear
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </section>

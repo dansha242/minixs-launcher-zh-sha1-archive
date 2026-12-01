@@ -100,6 +100,8 @@ export interface LauncherConfig {
   auto_settings_applied: boolean;
   theme: "dark" | "light" | string;
   auto_update_launcher: boolean;
+  auto_send_reports: boolean;
+  report_endpoint_url: string | null;
   custom_redactions: string[];
 }
 
@@ -288,6 +290,16 @@ export interface LogReadResult {
 export interface ReportPreview {
   markdown_summary: string;
   github_issue_url: string;
+  sanitized_json_preview: string;
+  report_endpoint: string | null;
+  default_report_endpoint: string;
+}
+
+export interface SendReportResult {
+  endpoint: string;
+  status_code: number;
+  message: string;
+  report_url: string | null;
 }
 
 export interface ReportBundleResult {

@@ -15,9 +15,11 @@ interface LogsReportViewProps {
   analysis: LogAnalysis | null;
   reportPreview: ReportPreview | null;
   customRedactions: string[];
+  sendingReport: boolean;
   onSelectLogSource: (path: string) => void;
   onRefreshLogs: () => void;
   onClearSessionLogs: () => void;
+  onSendReport: () => void;
   onExportZip: () => void;
   onCopySummary: () => Promise<void>;
   onSubmitGithubIssue: () => void;
@@ -26,6 +28,7 @@ interface LogsReportViewProps {
 }
 
 type LogFilterKind = "all" | "errors" | "warnings" | "perf";
+type PreviewMode = "none" | "markdown" | "json";
 
 export function LogsReportView({
   sessionLogs,
@@ -35,9 +38,11 @@ export function LogsReportView({
   analysis,
   reportPreview,
   customRedactions,
+  sendingReport,
   onSelectLogSource,
   onRefreshLogs,
   onClearSessionLogs,
+  onSendReport,
   onExportZip,
   onCopySummary,
   onSubmitGithubIssue,
@@ -49,7 +54,7 @@ export function LogsReportView({
   const [autoScroll, setAutoScroll] = useState(true);
   const [copied, setCopied] = useState(false);
   const [copiedLog, setCopiedLog] = useState(false);
-  const [showSummary, setShowSummary] = useState(false);
+  const [previewMode, setPreviewMode] = useState<PreviewMode>("none");
   const [redactInput, setRedactInput] = useState(customRedactions.join(", "));
   const boxRef = useRef<HTMLDivElement | null>(null);
 
@@ -298,18 +303,46 @@ export function LogsReportView({
           </div>
         )}
 
-      {/* Optional Sanitized Summary Preview Drawer */}
-      {showSummary && reportPreview && (
+      {/* Optional Sanitized Summary / JSON Payload Preview Drawer */}
+      {previewMode !== "none" && reportPreview && (
         <div
           className="console-canvas"
           style={{
-            flex: "0 0 185px",
+            flex: "0 0 205px",
             borderBottom: "1px solid var(--border)",
             color: "#cbd5e1",
           }}
         >
+          <div
+            className="mono"
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              gap: 12,
+              fontSize: 11,
+              color: "#94a3b8",
+              paddingBottom: 6,
+              marginBottom: 6,
+              borderBottom: "1px solid rgba(148,163,184,0.18)",
+            }}
+          >
+            <span>
+              {previewMode === "json"
+                ? `Sanitized JSON Payload (${Math.max(
+                    1,
+                    Math.round(reportPreview.sanitized_json_preview.length / 1024)
+                  )} KiB, log tail capped at 200 KiB)`
+                : "Sanitized Markdown Summary"}
+            </span>
+            <span>
+              Endpoint:{" "}
+              {reportPreview.report_endpoint ?? "Not configured (set in Settings)"}
+            </span>
+          </div>
           <pre style={{ margin: 0, whiteSpace: "pre-wrap", fontFamily: "inherit" }}>
-            {reportPreview.markdown_summary}
+            {previewMode === "json"
+              ? reportPreview.sanitized_json_preview
+              : reportPreview.markdown_summary}
           </pre>
         </div>
       )}
@@ -338,8 +371,21 @@ export function LogsReportView({
       {/* Bottom Report & Sanitizer Action Strip */}
       <div className="logs-footer">
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-          <button type="button" className="btn btn-primary" onClick={onExportZip}>
-            Export Report .zip
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={sendingReport}
+            onClick={onSendReport}
+            title={
+              reportPreview?.report_endpoint
+                ? `POST sanitized JSON report to ${reportPreview.report_endpoint}`
+                : "Configure a Report Endpoint URL in Settings -> Diagnostics & Testing"
+            }
+          >
+            {sendingReport ? "Sending..." : "Send Report"}
+          </button>
+          <button type="button" className="btn" onClick={onExportZip}>
+            Export .zip
           </button>
           <button type="button" className="btn" onClick={handleCopy}>
             {copied ? "Copied Summary" : "Copy Summary"}
@@ -350,9 +396,18 @@ export function LogsReportView({
           <button
             type="button"
             className="btn btn-ghost"
-            onClick={() => setShowSummary((v) => !v)}
+            onClick={() =>
+              setPreviewMode((m) => (m === "markdown" ? "none" : "markdown"))
+            }
           >
-            {showSummary ? "Hide Preview" : "Preview Sanitized"}
+            {previewMode === "markdown" ? "Hide Summary" : "Preview Summary"}
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={() => setPreviewMode((m) => (m === "json" ? "none" : "json"))}
+          >
+            {previewMode === "json" ? "Hide JSON" : "Preview JSON"}
           </button>
         </div>
 
