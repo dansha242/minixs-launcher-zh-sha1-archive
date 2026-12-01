@@ -164,7 +164,7 @@ export default function App() {
 
   if (loadError) {
     return (
-      <div style={{ padding: 32 }}>
+      <div style={{ padding: 28 }}>
         <h2>MiniVI Launcher failed to initialize</h2>
         <p className="mono">{loadError}</p>
       </div>
@@ -182,7 +182,7 @@ export default function App() {
           color: "var(--text-secondary)",
         }}
       >
-        Detecting hardware and loading configuration...
+        Initializing hardware probe...
       </div>
     );
   }
@@ -222,7 +222,7 @@ export default function App() {
       setState((prev) =>
         prev ? { ...prev, config: res.config, preflight: res.preflight } : prev
       );
-      showToast("Added local build and set it as active.");
+      showToast("Added local build.");
     } catch (e) {
       showToast(`Could not register build: ${e}`);
     }
@@ -254,8 +254,6 @@ export default function App() {
     try {
       const config = await api.selectProfile(profileId);
       setState((prev) => (prev ? { ...prev, config } : prev));
-      const p = config.profiles.find((x) => x.id === profileId);
-      if (p) showToast(`Switched profile to "${p.name}".`);
     } catch (e) {
       showToast(`Could not switch profile: ${e}`);
     }
@@ -288,10 +286,10 @@ export default function App() {
       setState((prev) =>
         prev ? { ...prev, config: res.config, preflight: res.preflight, toolchain } : prev
       );
-      showToast("Built MiniVI from source and set it as active.");
+      showToast("Built MiniVI from source.");
     } catch (e) {
       setBuildProgress(null);
-      showToast(`Source build failed: ${e}`);
+      showToast(`Build failed: ${e}`);
     }
   };
 
@@ -299,11 +297,7 @@ export default function App() {
     try {
       const toolchain = await api.getToolchainStatus();
       setState((prev) => (prev ? { ...prev, toolchain } : prev));
-      showToast(
-        toolchain.ready_to_build
-          ? "Local build toolchain is ready."
-          : "Some build tools are still missing."
-      );
+      showToast(toolchain.ready_to_build ? "Toolchain ready." : "Missing build tools.");
     } catch (e) {
       showToast(`Toolchain check failed: ${e}`);
     }
@@ -320,7 +314,7 @@ export default function App() {
   const handleRunHelper = async (action: string) => {
     try {
       await api.runHelper(action);
-      showToast(`Started ${action}...`);
+      showToast(`Running ${action}...`);
     } catch (e) {
       showToast(`Could not start ${action}: ${e}`);
     }
@@ -350,7 +344,7 @@ export default function App() {
     try {
       const config = await api.resetToRecommended();
       setState((prev) => (prev ? { ...prev, config } : prev));
-      showToast("Settings reset to hardware-recommended defaults.");
+      showToast("Reset to auto-detected settings.");
     } catch (e) {
       showToast(`Reset failed: ${e}`);
     }
@@ -393,9 +387,7 @@ export default function App() {
         markdown_summary: res.markdown_summary,
         github_issue_url: res.github_issue_url,
       });
-      showToast(
-        `Exported sanitized report (${res.included_files.length} files) and revealed in Explorer.`
-      );
+      showToast(`Exported report (${res.included_files.length} files) and revealed in Explorer.`);
     } catch (e) {
       showToast(`Export failed: ${e}`);
     }
@@ -405,7 +397,7 @@ export default function App() {
     const preview = await api.getReportPreview();
     setReportPreview(preview);
     await navigator.clipboard.writeText(preview.markdown_summary);
-    showToast("Sanitized Markdown summary copied to clipboard.");
+    showToast("Sanitized summary copied to clipboard.");
   };
 
   const handleSubmitGithubIssue = async () => {
@@ -419,109 +411,135 @@ export default function App() {
   };
 
   return (
-    <div className="app-shell">
-      <Sidebar
-        activeTab={activeTab}
-        onSelectTab={setActiveTab}
-        theme={theme}
-        onToggleTheme={handleToggleTheme}
-        preflight={state.preflight}
-        processStatus={state.process_status}
-        launcherVersion={state.launcher_version}
-      />
+    <div className="desktop-shell">
+      <div className="desktop-body">
+        <Sidebar
+          activeTab={activeTab}
+          onSelectTab={setActiveTab}
+          theme={theme}
+          onToggleTheme={handleToggleTheme}
+          preflight={state.preflight}
+          processStatus={state.process_status}
+          launcherVersion={state.launcher_version}
+        />
 
-      <main className="main-content">
-        {activeTab === "play" && (
-          <PlayView
-            hardware={state.hardware}
-            config={state.config}
-            preflight={state.preflight}
-            toolchain={state.toolchain}
-            processStatus={state.process_status}
-            commits={commits}
-            commitsLoading={commitsLoading}
-            commitsError={commitsError}
-            buildProgress={buildProgress}
-            launcherUpdate={launcherUpdate}
-            onLaunchPlay={handleLaunchPlay}
-            onStopProcess={handleStopProcess}
-            onSelectBuild={handleSelectBuild}
-            onSelectProfile={handleSelectProfile}
-            onAddLocalBuild={handleAddLocalBuild}
-            onRemoveBuild={handleRemoveBuild}
-            onFetchCommits={refreshCommits}
-            onBuildFromSource={handleBuildFromSource}
-            onRefreshToolchain={handleRefreshToolchain}
-            onOpenExternalUrl={(url) => api.openExternalUrl(url).catch(() => {})}
-            onNavigate={setActiveTab}
-          />
-        )}
+        <main className="viewport">
+          {activeTab === "play" && (
+            <PlayView
+              hardware={state.hardware}
+              config={state.config}
+              preflight={state.preflight}
+              toolchain={state.toolchain}
+              processStatus={state.process_status}
+              commits={commits}
+              commitsLoading={commitsLoading}
+              commitsError={commitsError}
+              buildProgress={buildProgress}
+              launcherUpdate={launcherUpdate}
+              onLaunchPlay={handleLaunchPlay}
+              onStopProcess={handleStopProcess}
+              onSelectBuild={handleSelectBuild}
+              onSelectProfile={handleSelectProfile}
+              onAddLocalBuild={handleAddLocalBuild}
+              onRemoveBuild={handleRemoveBuild}
+              onFetchCommits={refreshCommits}
+              onBuildFromSource={handleBuildFromSource}
+              onRefreshToolchain={handleRefreshToolchain}
+              onOpenExternalUrl={(url) => api.openExternalUrl(url).catch(() => {})}
+              onNavigate={setActiveTab}
+            />
+          )}
 
-        {activeTab === "setup" && (
-          <SetupView
-            hardware={state.hardware}
-            config={state.config}
-            preflight={state.preflight}
-            processStatus={state.process_status}
-            sessionLogs={state.session_logs}
-            victoryHomePath={state.victory_home_path}
-            onPickTitleDir={handlePickTitleDir}
-            onRefreshPreflight={async () => {
-              const preflight = await api.refreshPreflight();
-              setState((prev) => (prev ? { ...prev, preflight } : prev));
-              showToast("Preflight checks updated.");
-            }}
-            onRunHelper={handleRunHelper}
-            onStopProcess={handleStopProcess}
-          />
-        )}
+          {activeTab === "setup" && (
+            <SetupView
+              hardware={state.hardware}
+              config={state.config}
+              preflight={state.preflight}
+              processStatus={state.process_status}
+              sessionLogs={state.session_logs}
+              onPickTitleDir={handlePickTitleDir}
+              onRefreshPreflight={async () => {
+                const preflight = await api.refreshPreflight();
+                setState((prev) => (prev ? { ...prev, preflight } : prev));
+                showToast("Preflight updated.");
+              }}
+              onRunHelper={handleRunHelper}
+              onStopProcess={handleStopProcess}
+            />
+          )}
 
-        {activeTab === "settings" && (
-          <SettingsView
-            hardware={state.hardware}
-            recommendation={state.recommendation}
-            settings={state.config.launch_settings}
-            profiles={state.config.profiles}
-            activeProfileId={state.config.active_profile_id}
-            onUpdateSettings={handleUpdateSettings}
-            onSelectProfile={handleSelectProfile}
-            onCreateProfile={handleCreateProfile}
-            onDeleteProfile={handleDeleteProfile}
-            onResetRecommended={handleResetRecommended}
-            onCopyCommand={(cmd) => {
-              navigator.clipboard.writeText(cmd).catch(() => {});
-              showToast("Launch command copied to clipboard.");
-            }}
-          />
-        )}
+          {activeTab === "settings" && (
+            <SettingsView
+              hardware={state.hardware}
+              recommendation={state.recommendation}
+              settings={state.config.launch_settings}
+              profiles={state.config.profiles}
+              activeProfileId={state.config.active_profile_id}
+              onUpdateSettings={handleUpdateSettings}
+              onSelectProfile={handleSelectProfile}
+              onCreateProfile={handleCreateProfile}
+              onDeleteProfile={handleDeleteProfile}
+              onResetRecommended={handleResetRecommended}
+              onCopyCommand={(cmd) => {
+                navigator.clipboard.writeText(cmd).catch(() => {});
+                showToast("CLI command copied.");
+              }}
+            />
+          )}
 
-        {activeTab === "logs" && (
-          <LogsReportView
-            sessionLogs={state.session_logs}
-            victoryLogs={state.victory_logs}
-            selectedLogPath={selectedLogPath}
-            selectedLogContent={selectedLogContent}
-            analysis={logAnalysis}
-            reportPreview={reportPreview}
-            customRedactions={state.config.custom_redactions}
-            onSelectLogSource={handleSelectLogSource}
-            onRefreshLogs={handleRefreshLogs}
-            onClearSessionLogs={async () => {
-              await api.clearSessionLogs();
-              setState((prev) => (prev ? { ...prev, session_logs: [] } : prev));
-            }}
-            onExportZip={handleExportZip}
-            onCopySummary={handleCopySummary}
-            onSubmitGithubIssue={handleSubmitGithubIssue}
-            onOpenLogsFolder={() => api.openVictoryLogsFolder().catch(() => {})}
-            onUpdateCustomRedactions={async (terms) => {
-              const config = await api.setCustomRedactions(terms);
-              setState((prev) => (prev ? { ...prev, config } : prev));
-              refreshReportPreview();
-            }}
-          />
-        )}
-      </main>
+          {activeTab === "logs" && (
+            <LogsReportView
+              sessionLogs={state.session_logs}
+              victoryLogs={state.victory_logs}
+              selectedLogPath={selectedLogPath}
+              selectedLogContent={selectedLogContent}
+              analysis={logAnalysis}
+              reportPreview={reportPreview}
+              customRedactions={state.config.custom_redactions}
+              onSelectLogSource={handleSelectLogSource}
+              onRefreshLogs={handleRefreshLogs}
+              onClearSessionLogs={async () => {
+                await api.clearSessionLogs();
+                setState((prev) => (prev ? { ...prev, session_logs: [] } : prev));
+              }}
+              onExportZip={handleExportZip}
+              onCopySummary={handleCopySummary}
+              onSubmitGithubIssue={handleSubmitGithubIssue}
+              onOpenLogsFolder={() => api.openVictoryLogsFolder().catch(() => {})}
+              onUpdateCustomRedactions={async (terms) => {
+                const config = await api.setCustomRedactions(terms);
+                setState((prev) => (prev ? { ...prev, config } : prev));
+                refreshReportPreview();
+              }}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Native Bottom Hardware & Status Bar */}
+      <footer className="statusbar mono">
+        <div className="statusbar-group">
+          <span className="statusbar-item">
+            <span className={`dot ${state.preflight.ready_to_play ? "ok" : "warn"}`} />
+            <span>{state.hardware.gpu.name}</span>
+          </span>
+          <span>{state.hardware.gpu.vram_gb_label} VRAM</span>
+          <span>
+            {state.hardware.system_ram_gb_label} RAM · {state.hardware.cpu_logical_cores}T
+          </span>
+          <span>{state.hardware.os_name}</span>
+        </div>
+        <div className="statusbar-group">
+          <span className="statusbar-item">
+            <span className={`dot ${state.toolchain.ready_to_build ? "ok" : "warn"}`} />
+            <span>
+              {state.toolchain.ready_to_build
+                ? `Toolchain: ${state.toolchain.linker_kind.toUpperCase()}`
+                : "Toolchain incomplete"}
+            </span>
+          </span>
+        </div>
+      </footer>
 
       {toast && <div className="toast">{toast}</div>}
     </div>

@@ -27,45 +27,41 @@ export function Sidebar({
   processStatus,
   launcherVersion,
 }: SidebarProps) {
-  const setupIssues = preflight.items.filter(
-    (i) => i.status === "missing" || i.status === "corrupt" || i.status === "warning"
+  const missingCount = preflight.items.filter(
+    (i) => i.status === "missing" || i.status === "corrupt"
   ).length;
-
   const hasRunError = processStatus.phase === "exited_with_error";
 
-  const navItems: {
+  const items: {
     id: NavTab;
     label: string;
     icon: typeof Play;
-    badge?: { text: string; tone: "warn" | "err" };
+    count?: string;
+    isErr?: boolean;
   }[] = [
     { id: "play", label: "Play", icon: Play },
     {
       id: "setup",
-      label: "Setup & Preflight",
+      label: "Setup",
       icon: Wrench,
-      badge:
-        setupIssues > 0
-          ? {
-              text: String(setupIssues),
-              tone: preflight.ready_to_play ? "warn" : "err",
-            }
-          : undefined,
+      count: missingCount > 0 ? String(missingCount) : undefined,
+      isErr: !preflight.ready_to_play,
     },
-    { id: "settings", label: "Settings & Profiles", icon: SlidersHorizontal },
+    { id: "settings", label: "Settings", icon: SlidersHorizontal },
     {
       id: "logs",
-      label: "Logs & Report",
+      label: "Console & Logs",
       icon: FileText,
-      badge: hasRunError ? { text: "!", tone: "err" } : undefined,
+      count: hasRunError ? "!" : undefined,
+      isErr: true,
     },
   ];
 
   return (
-    <aside className="sidebar">
-      <div className="brand-header">
-        <div className="brand-mark" aria-hidden="true">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+    <aside className="rail">
+      <div className="rail-brand">
+        <div className="rail-logo" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
             <path
               d="M4.5 5.5L10.8 19H13.2L19.5 5.5H16.4L12 15.3L7.6 5.5H4.5Z"
               fill="var(--accent)"
@@ -74,57 +70,44 @@ export function Sidebar({
           </svg>
         </div>
         <div>
-          <div className="brand-title">MiniVI Launcher</div>
-          <div className="brand-sub mono">v{launcherVersion} · Windows</div>
+          <div className="rail-name">MiniVI</div>
+          <div className="rail-ver mono">v{launcherVersion}</div>
         </div>
       </div>
 
-      <div className="nav-section-label">Launcher</div>
-      <nav className="nav-list" aria-label="Main navigation">
-        {navItems.map((item) => {
+      <nav className="rail-nav" aria-label="Main navigation">
+        {items.map((item) => {
           const Icon = item.icon;
           return (
             <button
               key={item.id}
               type="button"
-              className={`nav-item ${activeTab === item.id ? "active" : ""}`}
+              className={`rail-btn ${activeTab === item.id ? "active" : ""}`}
               onClick={() => onSelectTab(item.id)}
             >
-              <span className="nav-item-left">
-                <Icon size={16} strokeWidth={1.9} />
+              <span className="rail-btn-left">
+                <Icon size={15} strokeWidth={1.85} />
                 <span>{item.label}</span>
               </span>
-              {item.badge && (
-                <span className={`nav-badge ${item.badge.tone}`}>{item.badge.text}</span>
+              {item.count && (
+                <span className={`rail-count mono ${item.isErr ? "err" : ""}`}>
+                  {item.count}
+                </span>
               )}
             </button>
           );
         })}
       </nav>
 
-      <div className="sidebar-footer">
-        <div className="hotkey-card">
-          <div style={{ fontSize: 10.5, fontWeight: 600, letterSpacing: "0.04em", color: "var(--text-muted)", textTransform: "uppercase" }}>
-            In-Game Hotkeys
-          </div>
-          <div className="hotkey-row">
-            <span>Settings Menu</span>
-            <kbd>F1</kbd>
-          </div>
-          <div className="hotkey-row">
-            <span>Stats Overlay</span>
-            <kbd>F3</kbd>
-          </div>
-        </div>
-
+      <div className="rail-bottom">
+        <span className="rail-hint mono">F1 Menu · F3 Stats</span>
         <button
           type="button"
-          className="btn btn-subtle"
-          style={{ width: "100%", justifyContent: "flex-start" }}
+          className="icon-btn"
           onClick={onToggleTheme}
+          title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
         >
-          {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
-          <span>{theme === "dark" ? "Light Appearance" : "Dark Appearance"}</span>
+          {theme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
         </button>
       </div>
     </aside>

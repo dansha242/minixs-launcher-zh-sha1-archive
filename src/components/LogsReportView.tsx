@@ -1,17 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  AlertCircle,
-  AlertTriangle,
-  Archive,
-  Check,
-  Copy,
-  ExternalLink,
-  FolderOpen,
-  RefreshCw,
-  Search,
-  ShieldCheck,
-  Trash2,
-} from "lucide-react";
 
 import type {
   LogAnalysis,
@@ -23,7 +10,7 @@ import type {
 interface LogsReportViewProps {
   sessionLogs: ProcessLogLine[];
   victoryLogs: LogFileSummary[];
-  selectedLogPath: string; // "" means live session
+  selectedLogPath: string;
   selectedLogContent: string;
   analysis: LogAnalysis | null;
   reportPreview: ReportPreview | null;
@@ -61,19 +48,13 @@ export function LogsReportView({
   const [filterKind, setFilterKind] = useState<LogFilterKind>("all");
   const [autoScroll, setAutoScroll] = useState(true);
   const [copied, setCopied] = useState(false);
-  const [showPreview, setShowPreview] = useState(false);
+  const [showSummary, setShowSummary] = useState(false);
   const [redactInput, setRedactInput] = useState(customRedactions.join(", "));
-  const logBoxRef = useRef<HTMLDivElement | null>(null);
+  const boxRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setRedactInput(customRedactions.join(", "));
   }, [customRedactions]);
-
-  const handleCopy = async () => {
-    await onCopySummary();
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2200);
-  };
 
   const displayLines = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -99,13 +80,14 @@ export function LogsReportView({
             return {
               num: idx + 1,
               timestamp: "",
-              stream: lower.includes("error") || lower.includes("fatal")
-                ? "stderr"
-                : lower.includes("warn")
-                ? "warn-line"
-                : /\d+(?:\.\d+)?\s*fps/i.test(line)
-                ? "perf-line"
-                : "stdout",
+              stream:
+                lower.includes("error") || lower.includes("fatal")
+                  ? "stderr"
+                  : lower.includes("warn")
+                  ? "warn-line"
+                  : /\d+(?:\.\d+)?\s*fps/i.test(line)
+                  ? "perf-line"
+                  : "stdout",
               text: line,
             };
           });
@@ -132,78 +114,204 @@ export function LogsReportView({
   }, [selectedLogPath, sessionLogs, selectedLogContent, search, filterKind]);
 
   useEffect(() => {
-    if (autoScroll && logBoxRef.current) {
-      logBoxRef.current.scrollTop = logBoxRef.current.scrollHeight;
+    if (autoScroll && boxRef.current) {
+      boxRef.current.scrollTop = boxRef.current.scrollHeight;
     }
   }, [displayLines.length, autoScroll]);
 
+  const handleCopy = async () => {
+    await onCopySummary();
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
   return (
-    <>
-      <div className="page-header">
-        <div>
-          <h1 className="page-title">Logs & One-Click Report</h1>
-          <p className="page-subtitle">
-            Inspect live output or runtime logs and share privacy-sanitized bug reports in one click.
-          </p>
+    <div className="logs-shell">
+      {/* Compact Top Console Toolbar */}
+      <div className="logs-toolbar">
+        <div className="logs-toolbar-group">
+          <select
+            aria-label="Log source"
+            className="select mono"
+            style={{ maxWidth: 270 }}
+            value={selectedLogPath}
+            onChange={(e) => onSelectLogSource(e.target.value)}
+          >
+            <option value="">Live Session ({sessionLogs.length} lines)</option>
+            {victoryLogs.map((f) => (
+              <option key={f.path} value={f.path}>
+                {f.name} ({Math.max(1, Math.round(f.size_bytes / 1024))} KB)
+              </option>
+            ))}
+          </select>
+
+          <div className="seg">
+            {(
+              [
+                ["all", "All"],
+                ["errors", "Errors"],
+                ["warnings", "Warn"],
+                ["perf", "FPS"],
+              ] as [LogFilterKind, string][]
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                className={filterKind === id ? "active" : ""}
+                onClick={() => setFilterKind(id)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <input
+            type="text"
+            className="input"
+            style={{ width: 175 }}
+            placeholder="Filter text..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
         </div>
-        <button type="button" className="btn btn-sm" onClick={onOpenLogsFolder}>
-          <FolderOpen size={13} />
-          <span>Open Logs Folder</span>
-        </button>
+
+        <div className="logs-toolbar-group">
+          <label
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 5,
+              fontSize: 12,
+              color: "var(--text-secondary)",
+              cursor: "pointer",
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={autoScroll}
+              onChange={(e) => setAutoScroll(e.target.checked)}
+            />
+            <span>Follow</span>
+          </label>
+          <button type="button" className="btn" onClick={onRefreshLogs}>
+            Refresh
+          </button>
+          {selectedLogPath === "" && sessionLogs.length > 0 && (
+            <button type="button" className="btn btn-ghost" onClick={onClearSessionLogs}>
+              Clear
+            </button>
+          )}
+          <button type="button" className="btn" onClick={onOpenLogsFolder}>
+            Logs Folder
+          </button>
+        </div>
       </div>
 
-      {/* 3 One-Click Sharing Actions */}
-      <section className="card">
-        <div className="card-header">
-          <div>
-            <h2 className="card-title">
-              <ShieldCheck size={15} color="var(--status-ok)" />
-              <span>One-Click Bug & Run Sharing (Automatically Sanitized)</span>
-            </h2>
-            <p className="card-desc">
-              Strips Windows usernames (<span className="mono">&lt;USER&gt;</span>), personal paths,
-              and your title folder name (<span className="mono">&lt;TITLE_DIR&gt;</span>) before exporting.
-            </p>
+      {/* Inline Diagnostics Strip (only renders when findings or FPS telemetry exist) */}
+      {analysis && (analysis.diagnostics.length > 0 || analysis.detected_fps_avg != null) && (
+        <div className="logs-diag-strip">
+          <div
+            className="mono"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 14,
+              fontSize: 12,
+              color: "var(--text-secondary)",
+            }}
+          >
+            {analysis.detected_fps_avg != null && (
+              <span style={{ color: "var(--ok)" }}>
+                FPS avg {analysis.detected_fps_avg.toFixed(1)} (min{" "}
+                {analysis.detected_fps_min?.toFixed(1)} / max{" "}
+                {analysis.detected_fps_max?.toFixed(1)})
+              </span>
+            )}
+            <span>{analysis.error_count} errors</span>
+            <span>{analysis.warning_count} warnings</span>
           </div>
+          {analysis.diagnostics.map((d) => (
+            <div
+              key={d.id}
+              className={`notice-strip ${d.severity === "error" ? "err" : "warn"}`}
+              style={{ flexDirection: "column", alignItems: "flex-start", gap: 2 }}
+            >
+              <strong>{d.title}</strong>
+              <span style={{ color: "var(--text-secondary)" }}>
+                {d.explanation} — {d.suggestion}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Optional Sanitized Summary Preview Drawer */}
+      {showSummary && reportPreview && (
+        <div
+          className="console-canvas"
+          style={{
+            flex: "0 0 185px",
+            borderBottom: "1px solid var(--border)",
+            color: "#cbd5e1",
+          }}
+        >
+          <pre style={{ margin: 0, whiteSpace: "pre-wrap", fontFamily: "inherit" }}>
+            {reportPreview.markdown_summary}
+          </pre>
+        </div>
+      )}
+
+      {/* Full-Height Monospace Log Console */}
+      <div className="console-canvas" ref={boxRef}>
+        {displayLines.length === 0 ? (
+          <div style={{ color: "#667085", padding: "6px 4px" }}>
+            {selectedLogPath === ""
+              ? "No captured output yet. Launch Play or run a Setup helper to stream live logs."
+              : "No log lines match the active filter."}
+          </div>
+        ) : (
+          displayLines.map((line) => (
+            <div key={line.num} className={`console-line ${line.stream}`}>
+              <span className="console-num">{line.num}</span>
+              <span>
+                {line.timestamp && <span className="console-ts">{line.timestamp}</span>}
+                {line.text}
+              </span>
+            </div>
+          ))
+        )}
+      </div>
+
+      {/* Bottom Report & Sanitizer Action Strip */}
+      <div className="logs-footer">
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <button type="button" className="btn btn-primary" onClick={onExportZip}>
+            Export Report .zip
+          </button>
+          <button type="button" className="btn" onClick={handleCopy}>
+            {copied ? "Copied Summary" : "Copy Summary"}
+          </button>
+          <button type="button" className="btn" onClick={onSubmitGithubIssue}>
+            GitHub Issue
+          </button>
           <button
             type="button"
-            className="btn btn-subtle btn-sm"
-            onClick={() => setShowPreview((v) => !v)}
+            className="btn btn-ghost"
+            onClick={() => setShowSummary((v) => !v)}
           >
-            {showPreview ? "Hide Summary Preview" : "Preview Sanitized Summary"}
+            {showSummary ? "Hide Preview" : "Preview Sanitized"}
           </button>
         </div>
 
-        <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-          <button type="button" className="btn btn-primary" onClick={onExportZip}>
-            <Archive size={14} />
-            <span>Export Report .zip</span>
-          </button>
-
-          <button type="button" className="btn" onClick={handleCopy}>
-            {copied ? <Check size={14} color="var(--status-ok)" /> : <Copy size={14} />}
-            <span>{copied ? "Copied Markdown Summary" : "Copy Summary"}</span>
-          </button>
-
-          <button type="button" className="btn" onClick={onSubmitGithubIssue}>
-            <ExternalLink size={14} />
-            <span>Submit GitHub Report</span>
-          </button>
-        </div>
-
-        <div style={{ marginTop: 12, display: "flex", alignItems: "center", gap: 8 }}>
-          <label
-            htmlFor="custom-redact"
-            style={{ fontSize: 12, color: "var(--text-secondary)", whiteSpace: "nowrap" }}
-          >
-            Extra words to redact:
-          </label>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+            Auto-strips &lt;USER&gt; &amp; &lt;TITLE_DIR&gt;
+          </span>
           <input
-            id="custom-redact"
             type="text"
-            className="input input-full"
-            style={{ height: 30, fontSize: 12.5 }}
-            placeholder="Optional comma-separated terms to replace with <REDACTED>"
+            className="input"
+            style={{ width: 210, height: 28, fontSize: 12 }}
+            placeholder="Extra words to redact..."
             value={redactInput}
             onChange={(e) => setRedactInput(e.target.value)}
             onBlur={() =>
@@ -216,193 +324,7 @@ export function LogsReportView({
             }
           />
         </div>
-
-        {showPreview && reportPreview && (
-          <div className="release-notes mono" style={{ marginTop: 12, maxHeight: 220 }}>
-            {reportPreview.markdown_summary}
-          </div>
-        )}
-      </section>
-
-      {/* Automatic Plain-English Diagnostics */}
-      {analysis && (analysis.diagnostics.length > 0 || analysis.detected_fps_avg != null) && (
-        <section className="card">
-          <div className="card-header" style={{ marginBottom: 10 }}>
-            <h2 className="card-title">Plain-English Diagnosis & Telemetry</h2>
-            <div className="pill-row">
-              {analysis.detected_fps_avg != null && (
-                <span className="info-chip accent-chip mono">
-                  Avg {analysis.detected_fps_avg.toFixed(1)} FPS (min{" "}
-                  {analysis.detected_fps_min?.toFixed(1)} / max{" "}
-                  {analysis.detected_fps_max?.toFixed(1)})
-                </span>
-              )}
-              <span className="info-chip mono">{analysis.error_count} errors</span>
-              <span className="info-chip mono">{analysis.warning_count} warnings</span>
-            </div>
-          </div>
-
-          {analysis.diagnostics.length > 0 ? (
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              {analysis.diagnostics.map((d) => (
-                <div
-                  key={d.id}
-                  className={`banner ${d.severity === "error" ? "err" : "warn"}`}
-                  style={{ flexDirection: "column", gap: 4 }}
-                >
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 600 }}>
-                    {d.severity === "error" ? (
-                      <AlertCircle size={15} color="var(--status-err)" />
-                    ) : (
-                      <AlertTriangle size={15} color="var(--status-warn)" />
-                    )}
-                    <span>{d.title}</span>
-                  </div>
-                  <div style={{ fontSize: 12.5, color: "var(--text-primary)" }}>{d.explanation}</div>
-                  <div style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
-                    <strong>Suggested fix:</strong> {d.suggestion}
-                  </div>
-                  <div className="mono" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
-                    {d.sample_line}
-                  </div>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div style={{ fontSize: 13, color: "var(--text-secondary)" }}>
-              No known fatal error signatures detected in this log.
-            </div>
-          )}
-        </section>
-      )}
-
-      {/* Searchable Log Viewer */}
-      <section className="card">
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 10,
-            marginBottom: 10,
-            flexWrap: "wrap",
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <select
-              className="select mono"
-              style={{ maxWidth: 310 }}
-              value={selectedLogPath}
-              onChange={(e) => onSelectLogSource(e.target.value)}
-            >
-              <option value="">Live Launcher Session ({sessionLogs.length} lines)</option>
-              {victoryLogs.map((f) => (
-                <option key={f.path} value={f.path}>
-                  {f.name} ({Math.max(1, Math.round(f.size_bytes / 1024))} KB)
-                </option>
-              ))}
-            </select>
-
-            <button type="button" className="btn btn-sm" onClick={onRefreshLogs}>
-              <RefreshCw size={13} />
-              <span>Refresh</span>
-            </button>
-
-            {selectedLogPath === "" && sessionLogs.length > 0 && (
-              <button
-                type="button"
-                className="btn btn-subtle btn-sm"
-                onClick={onClearSessionLogs}
-              >
-                <Trash2 size={13} />
-                <span>Clear</span>
-              </button>
-            )}
-          </div>
-
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <div className="segmented">
-              {(
-                [
-                  ["all", "All"],
-                  ["errors", "Errors"],
-                  ["warnings", "Warnings"],
-                  ["perf", "FPS"],
-                ] as [LogFilterKind, string][]
-              ).map(([id, label]) => (
-                <button
-                  key={id}
-                  type="button"
-                  className={`segmented-btn ${filterKind === id ? "active" : ""}`}
-                  style={{ padding: "3px 9px", fontSize: 12 }}
-                  onClick={() => setFilterKind(id)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-
-            <div style={{ position: "relative" }}>
-              <Search
-                size={13}
-                style={{
-                  position: "absolute",
-                  left: 9,
-                  top: "50%",
-                  transform: "translateY(-50%)",
-                  color: "var(--text-muted)",
-                }}
-              />
-              <input
-                type="text"
-                className="input"
-                style={{ paddingLeft: 28, width: 190, height: 30, fontSize: 12.5 }}
-                placeholder="Search log lines..."
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-              />
-            </div>
-
-            <label
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 5,
-                fontSize: 12,
-                color: "var(--text-secondary)",
-                cursor: "pointer",
-              }}
-            >
-              <input
-                type="checkbox"
-                checked={autoScroll}
-                onChange={(e) => setAutoScroll(e.target.checked)}
-              />
-              <span>Auto-scroll</span>
-            </label>
-          </div>
-        </div>
-
-        <div className="log-viewer" ref={logBoxRef}>
-          {displayLines.length === 0 ? (
-            <div style={{ color: "#8a94a6", padding: "4px 6px" }}>
-              {selectedLogPath === ""
-                ? "No captured launcher output yet. Run Play or a Setup helper to stream live logs here."
-                : "No lines match the current filter."}
-            </div>
-          ) : (
-            displayLines.map((line) => (
-              <div key={line.num} className={`log-line ${line.stream}`}>
-                <span className="log-num">{line.num}</span>
-                <span>
-                  {line.timestamp && <span className="log-ts">{line.timestamp}</span>}
-                  {line.text}
-                </span>
-              </div>
-            ))
-          )}
-        </div>
-      </section>
-    </>
+      </div>
+    </div>
   );
 }

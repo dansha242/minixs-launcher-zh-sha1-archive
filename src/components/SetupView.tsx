@@ -1,16 +1,3 @@
-import {
-  AlertTriangle,
-  CheckCircle2,
-  Download,
-  FolderSearch,
-  Info,
-  Layers,
-  RefreshCw,
-  ShieldAlert,
-  Square,
-  XCircle,
-} from "lucide-react";
-
 import type {
   CheckStatus,
   HardwareInfo,
@@ -26,52 +13,38 @@ interface SetupViewProps {
   preflight: PreflightReport;
   processStatus: ProcessStatusPayload;
   sessionLogs: ProcessLogLine[];
-  victoryHomePath: string;
   onPickTitleDir: () => void;
   onRefreshPreflight: () => void;
   onRunHelper: (action: string) => void;
   onStopProcess: () => void;
 }
 
-function StatusIcon({ status }: { status: CheckStatus }) {
+function statusDotClass(status: CheckStatus): string {
   switch (status) {
     case "ok":
-      return <CheckCircle2 size={17} color="var(--status-ok)" />;
+      return "ok";
     case "warning":
-      return <AlertTriangle size={17} color="var(--status-warn)" />;
-    case "corrupt":
-      return <ShieldAlert size={17} color="var(--status-err)" />;
+      return "warn";
     case "missing":
-      return <XCircle size={17} color="var(--status-err)" />;
+    case "corrupt":
+      return "err";
     default:
-      return <Info size={17} color="var(--text-muted)" />;
+      return "";
   }
 }
 
-function helperButtonLabel(action: string, status: CheckStatus): string {
+function helperLabel(action: string, status: CheckStatus): string {
   switch (action) {
     case "preload":
       return "Preload Shaders";
     case "get-dlss":
-      return status === "ok"
-        ? "Reinstall DLSS"
-        : status === "corrupt"
-        ? "Repair DLSS"
-        : "Install DLSS";
+      return status === "ok" ? "Reinstall" : status === "corrupt" ? "Repair" : "Install DLSS";
     case "get-fsr":
-      return status === "ok"
-        ? "Reinstall FSR 3"
-        : status === "corrupt"
-        ? "Repair FSR 3"
-        : "Install FSR 3";
+      return status === "ok" ? "Reinstall" : status === "corrupt" ? "Repair" : "Install FSR 3";
     case "get-d3d12":
-      return status === "ok"
-        ? "Reinstall D3D12"
-        : status === "corrupt"
-        ? "Repair D3D12"
-        : "Install D3D12 SDK";
+      return status === "ok" ? "Reinstall" : status === "corrupt" ? "Repair" : "Install D3D12";
     case "get-mfg":
-      return "Install MFG Unlocker";
+      return "Install MFG";
     default:
       return action;
   }
@@ -93,100 +66,74 @@ export function SetupView({
     processStatus.phase === "preloading" ||
     processStatus.phase === "helper_running";
 
-  const recentHelperLogs = sessionLogs.slice(-40);
+  const recentLogs = sessionLogs.slice(-30);
 
   return (
-    <>
-      <div className="page-header">
+    <div className="view-pad">
+      <div className="view-head">
         <div>
-          <h1 className="page-title">Setup & Preflight Check</h1>
-          <p className="page-subtitle">
-            Point to your title folder once and let MiniVI verify or fetch optional graphics runtimes.
+          <h1 className="view-title">Setup &amp; Preflight</h1>
+          <p className="view-sub">
+            Verify your title folder read-only and install optional runtime components.
           </p>
         </div>
-        <button type="button" className="btn btn-sm" onClick={onRefreshPreflight}>
-          <RefreshCw size={13} />
-          <span>Re-check Everything</span>
-        </button>
-      </div>
-
-      {/* Step 1: Title Folder Picker */}
-      <section className="card">
-        <div className="card-header">
-          <div>
-            <h2 className="card-title">
-              <FolderSearch size={15} />
-              <span>1. Title Folder</span>
-            </h2>
-            <p className="card-desc">
-              Select the folder containing <span className="mono">game_scarlett_master.exe</span>.
-              The launcher verifies it read-only and never copies or modifies your title files.
-            </p>
-          </div>
-          <button type="button" className="btn btn-primary" onClick={onPickTitleDir}>
-            <FolderSearch size={14} />
-            <span>Browse Folder</span>
+        <div style={{ display: "flex", gap: 8 }}>
+          {isBusy && (
+            <button type="button" className="btn" onClick={onStopProcess}>
+              Stop Task
+            </button>
+          )}
+          <button type="button" className="btn" onClick={onRefreshPreflight}>
+            Recheck
           </button>
         </div>
+      </div>
 
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 12,
-            padding: "10px 12px",
-            borderRadius: 6,
-            background: "var(--bg-input)",
-            border: "1px solid var(--border-subtle)",
-          }}
-        >
-          <span className="mono" style={{ fontSize: 12.5, color: "var(--text-primary)", overflow: "hidden", textOverflow: "ellipsis" }}>
-            {config.title_dir ?? "No folder selected"}
+      {/* Title Folder */}
+      <section className="section-block">
+        <div className="section-heading">
+          <span>Title Directory (contains game_scarlett_master.exe — never modified)</span>
+          <span style={{ color: preflight.title_dir_valid ? "var(--ok)" : "var(--warn)" }}>
+            {preflight.title_dir_valid ? "Verified" : "Not selected"}
           </span>
-          <span
-            className={`status-pill ${preflight.title_dir_valid ? "ok" : "warn"}`}
-            style={{ flexShrink: 0 }}
-          >
-            <span className="status-dot" />
-            <span>{preflight.title_dir_valid ? "Verified" : "Not verified"}</span>
-          </span>
+        </div>
+        <div style={{ display: "flex", gap: 8 }}>
+          <input
+            type="text"
+            readOnly
+            className="input mono"
+            style={{ flex: 1 }}
+            value={config.title_dir ?? "No folder selected"}
+          />
+          <button type="button" className="btn btn-primary" onClick={onPickTitleDir}>
+            Browse...
+          </button>
         </div>
       </section>
 
-      {/* Step 2: Preflight Checks & One-Click Dependency Helpers */}
-      <section className="card">
-        <div className="card-header">
-          <div>
-            <h2 className="card-title">
-              <Layers size={15} />
-              <span>2. Runtime Dependencies & Shader Preload</span>
-            </h2>
-            <p className="card-desc">
-              Checks <span className="mono">%LOCALAPPDATA%\minivi</span> /{" "}
-              <span className="mono">%LOCALAPPDATA%\victory</span> and runtime DLLs beside the
-              active build, with one-click helpers wrapping built-in commands.
-            </p>
-          </div>
-          {isBusy && (
-            <button type="button" className="btn btn-sm" onClick={onStopProcess}>
-              <Square size={12} fill="currentColor" />
-              <span>Stop Task</span>
-            </button>
-          )}
+      {/* Runtime Dependencies Table */}
+      <section className="section-block">
+        <div className="section-heading">
+          <span>Runtime Dependencies &amp; Cache</span>
+          <span className="mono" style={{ fontWeight: 400 }}>
+            %LOCALAPPDATA%\minivi · %LOCALAPPDATA%\victory
+          </span>
         </div>
 
-        <div className="setting-list">
+        <div className="flat-list">
           {preflight.items.map((item) => (
-            <div key={item.id} className="setting-row">
-              <div style={{ display: "flex", alignItems: "flex-start", gap: 11, minWidth: 0 }}>
-                <div style={{ marginTop: 2, flexShrink: 0 }}>
-                  <StatusIcon status={item.status} />
-                </div>
-                <div className="setting-info">
-                  <div className="setting-label">{item.label}</div>
-                  <div style={{ fontSize: 12.5, color: "var(--text-primary)" }}>{item.summary}</div>
-                  <div className="setting-help">{item.detail}</div>
+            <div key={item.id} className="flat-row" style={{ padding: "11px 2px" }}>
+              <div style={{ display: "flex", alignItems: "flex-start", gap: 10, minWidth: 0 }}>
+                <span
+                  className={`dot ${statusDotClass(item.status)}`}
+                  style={{ marginTop: 6 }}
+                />
+                <div className="flat-row-main">
+                  <span className="flat-row-title">{item.label}</span>
+                  <span className="flat-row-sub" style={{ color: "var(--text-primary)" }}>
+                    {item.summary}
+                  </span>
+                  <span className="flat-row-sub">{item.detail}</span>
                 </div>
               </div>
 
@@ -195,8 +142,8 @@ export function SetupView({
                   type="button"
                   className={
                     item.status === "warning" || item.status === "corrupt"
-                      ? "btn btn-primary btn-sm"
-                      : "btn btn-sm"
+                      ? "btn btn-primary"
+                      : "btn"
                   }
                   disabled={
                     isBusy ||
@@ -205,72 +152,70 @@ export function SetupView({
                   }
                   onClick={() => onRunHelper(item.helper_action!)}
                 >
-                  <Download size={13} />
-                  <span>{helperButtonLabel(item.helper_action, item.status)}</span>
+                  {helperLabel(item.helper_action, item.status)}
                 </button>
               )}
             </div>
           ))}
 
           {hardware.gpu.older_rtx && (
-            <div className="setting-row">
-              <div style={{ display: "flex", alignItems: "flex-start", gap: 11 }}>
-                <div style={{ marginTop: 2 }}>
-                  <Info size={17} color="var(--text-muted)" />
-                </div>
-                <div className="setting-info">
-                  <div className="setting-label">Optional: MFG Unlocker (RTX 20 / 30)</div>
-                  <div className="setting-help">
-                    Third-party mod that unlocks NVIDIA DLSS Frame Generation on RTX 20/30 cards
-                    (off by default; toggle in-game via F1 after installing).
-                  </div>
+            <div className="flat-row" style={{ padding: "11px 2px" }}>
+              <div style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
+                <span className="dot" style={{ marginTop: 6 }} />
+                <div className="flat-row-main">
+                  <span className="flat-row-title">MFG Unlocker (Optional, RTX 20 / 30)</span>
+                  <span className="flat-row-sub">
+                    Third-party mod unlocking DLSS Frame Gen on RTX 20/30 cards. Toggle via F1 in-game.
+                  </span>
                 </div>
               </div>
               <button
                 type="button"
-                className="btn btn-sm"
+                className="btn"
                 disabled={isBusy || !preflight.build_valid}
                 onClick={() => onRunHelper("get-mfg")}
               >
-                <Download size={13} />
-                <span>Install MFG Unlocker</span>
+                Install MFG
               </button>
             </div>
           )}
         </div>
 
         {preflight.mod_proxy_dlls.length > 0 && (
-          <div className="banner" style={{ marginTop: 14 }}>
-            <div>
-              <strong>Proxy DLLs detected beside victory.exe:</strong>{" "}
+          <div className="notice-strip" style={{ marginTop: 8 }}>
+            <span>
+              Proxy DLLs beside build:{" "}
               <span className="mono">{preflight.mod_proxy_dlls.join(", ")}</span>
-              <div style={{ fontSize: 12, color: "var(--text-secondary)", marginTop: 2 }}>
-                These are noted automatically in bug reports so testers know when external DLL mods are loaded.
-              </div>
-            </div>
+            </span>
           </div>
         )}
       </section>
 
-      {/* Live Output Panel for Preload / SDK Helpers */}
-      {(isBusy || recentHelperLogs.length > 0) && (
-        <section className="card">
-          <div className="card-header" style={{ marginBottom: 8 }}>
-            <h2 className="card-title">Live Helper Output</h2>
-            <span className="mono" style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+      {/* Inline Output Drawer when running helpers/preload */}
+      {(isBusy || recentLogs.length > 0) && (
+        <section className="section-block">
+          <div className="section-heading">
+            <span>Task Output</span>
+            <span className="mono" style={{ fontWeight: 400 }}>
               {processStatus.message}
             </span>
           </div>
-          <div className="log-viewer" style={{ height: 190 }}>
-            {recentHelperLogs.map((line, i) => (
-              <div key={i} className={`log-line ${line.stream}`}>
-                <span className="log-ts">{line.timestamp}</span>
-                {line.text}
+          <div
+            className="console-canvas"
+            style={{ height: 170, borderRadius: 5, border: "1px solid var(--border)" }}
+          >
+            {recentLogs.map((l, i) => (
+              <div key={i} className={`console-line ${l.stream}`}>
+                <span className="console-num">{i + 1}</span>
+                <span>
+                  <span className="console-ts">{l.timestamp}</span>
+                  {l.text}
+                </span>
               </div>
             ))}
           </div>
         </section>
       )}
-    </>
+    </div>
   );
 }
