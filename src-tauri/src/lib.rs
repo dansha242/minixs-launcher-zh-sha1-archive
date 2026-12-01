@@ -323,6 +323,17 @@ async fn set_theme(theme: String, state: State<'_, AppState>) -> Result<Launcher
 }
 
 #[tauri::command]
+async fn set_auto_update_launcher(
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<LauncherConfig, String> {
+    let mut cfg = state.config.lock().await;
+    cfg.auto_update_launcher = enabled;
+    save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+    Ok(cfg.clone())
+}
+
+#[tauri::command]
 async fn set_custom_redactions(
     terms: Vec<String>,
     state: State<'_, AppState>,
@@ -728,6 +739,7 @@ pub fn run() {
             delete_profile,
             reset_to_recommended,
             set_theme,
+            set_auto_update_launcher,
             set_custom_redactions,
             fetch_releases,
             install_release,

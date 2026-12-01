@@ -99,6 +99,7 @@ export interface LauncherConfig {
   profiles: LaunchProfile[];
   auto_settings_applied: boolean;
   theme: "dark" | "light" | string;
+  auto_update_launcher: boolean;
   custom_redactions: string[];
 }
 

@@ -19,6 +19,8 @@ interface SettingsViewProps {
   saveFolders: SaveFolderInfo[];
   defaultCacheDir: string;
   defaultDataDir: string;
+  autoUpdateLauncher: boolean;
+  onToggleAutoUpdateLauncher: (enabled: boolean) => void;
   onUpdateSettings: (next: LaunchSettings) => void;
   onPickCacheDir: () => void;
   onPickDataDir: () => void;
@@ -60,6 +62,8 @@ export function SettingsView({
   saveFolders,
   defaultCacheDir,
   defaultDataDir,
+  autoUpdateLauncher,
+  onToggleAutoUpdateLauncher,
   onUpdateSettings,
   onPickCacheDir,
   onPickDataDir,
@@ -620,6 +624,23 @@ export function SettingsView({
                 type="checkbox"
                 checked={settings.preload_before_launch}
                 onChange={(e) => patch({ preload_before_launch: e.target.checked })}
+              />
+              <span className="switch-track"><span className="switch-thumb" /></span>
+            </label>
+          </div>
+
+          <div className="flat-row">
+            <div className="flat-row-main">
+              <span className="flat-row-title">Auto-Install Launcher Updates on Startup</span>
+              <span className="flat-row-sub">
+                Launcher always checks for updates automatically at startup and in the background; enable this to download and restart automatically without clicking Update.
+              </span>
+            </div>
+            <label className="switch">
+              <input
+                type="checkbox"
+                checked={autoUpdateLauncher}
+                onChange={(e) => onToggleAutoUpdateLauncher(e.target.checked)}
               />
               <span className="switch-track"><span className="switch-thumb" /></span>
             </label>

@@ -37,6 +37,8 @@ export default function App() {
     useState<LauncherUpdateProgress | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const selfUpdateLockRef = useRef(false);
+  const lastUpdateCheckRef = useRef(0);
+  const notifiedVersionRef = useRef<string | null>(null);
   const [splashState, setSplashState] = useState<"visible" | "fading" | "gone">("visible");
 
   useEffect(() => {
@@ -101,11 +103,52 @@ export default function App() {
     let active = true;
     const unlisteners: (() => void)[] = [];
 
+    const silentCheckForUpdate = async (allowAutoInstall: boolean, autoInstallEnabled: boolean) => {
+      if (selfUpdateLockRef.current) return;
+      lastUpdateCheckRef.current = Date.now();
+      try {
+        const u = await api.checkSelfUpdate();
+        if (!active) return;
+        if (u?.update_available) {
+          setLauncherUpdate(u);
+          if (allowAutoInstall && autoInstallEnabled && u.can_auto_update && !selfUpdateLockRef.current) {
+            selfUpdateLockRef.current = true;
+            setLauncherUpdateProgress({
+              stage: "downloading",
+              percent: 2,
+              message: `Auto-updating to v${u.latest_version}...`,
+            });
+            try {
+              await api.installSelfUpdate(u);
+            } catch (e) {
+              selfUpdateLockRef.current = false;
+              setLauncherUpdateProgress(null);
+              showToast(`Auto-update failed: ${e}`);
+            }
+          } else if (notifiedVersionRef.current !== u.latest_version) {
+            notifiedVersionRef.current = u.latest_version;
+            showToast(`MiniVI Launcher v${u.latest_version} is available.`);
+          }
+        } else {
+          setLauncherUpdate(null);
+        }
+      } catch {
+        // Non-fatal background check
+      }
+    };
+
     (async () => {
+      let autoUpdateEnabled = false;
+      let isIdle = true;
       try {
         const boot = await api.getBootstrapState();
         if (!active) return;
         setState(boot);
+        autoUpdateEnabled = boot.config.auto_update_launcher;
+        isIdle =
+          boot.process_status.phase !== "running" &&
+          boot.process_status.phase !== "preloading" &&
+          boot.process_status.phase !== "helper_running";
         if (boot.initial_tab) {
           setActiveTab(boot.initial_tab);
         }
@@ -117,12 +160,7 @@ export default function App() {
         if (active) setLoadError(String(e));
       }
 
-      api
-        .checkSelfUpdate()
-        .then((u) => {
-          if (active && u?.update_available) setLauncherUpdate(u);
-        })
-        .catch(() => {});
+      silentCheckForUpdate(isIdle, autoUpdateEnabled);
 
       unlisteners.push(
         await api.onProcessLog((line) => {
@@ -192,12 +230,26 @@ export default function App() {
     };
     window.addEventListener("keydown", onKeyDown);
 
+    // Automatically re-check for launcher updates when refocusing the window (2 min cooldown)
+    // and every 10 minutes in the background while open.
+    const onWindowFocus = () => {
+      if (Date.now() - lastUpdateCheckRef.current >= 2 * 60 * 1000) {
+        silentCheckForUpdate(false, false);
+      }
+    };
+    window.addEventListener("focus", onWindowFocus);
+    const updatePollId = window.setInterval(() => {
+      silentCheckForUpdate(false, false);
+    }, 10 * 60 * 1000);
+
     return () => {
       active = false;
       window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("focus", onWindowFocus);
+      window.clearInterval(updatePollId);
       unlisteners.forEach((u) => u());
     };
-  }, [refreshReleases, refreshCommits]);
+  }, [refreshReleases, refreshCommits, showToast]);
 
   useEffect(() => {
     if (!state || activeTab !== "logs") return;
@@ -608,6 +660,16 @@ export default function App() {
               saveFolders={state.save_folders}
               defaultCacheDir={state.default_cache_dir}
               defaultDataDir={state.default_data_dir}
+              autoUpdateLauncher={state.config.auto_update_launcher}
+              onToggleAutoUpdateLauncher={async (enabled) => {
+                const config = await api.setAutoUpdateLauncher(enabled);
+                setState((prev) => (prev ? { ...prev, config } : prev));
+                showToast(
+                  enabled
+                    ? "Launcher will auto-update on startup when new versions release."
+                    : "Launcher will notify you when updates are available."
+                );
+              }}
               onUpdateSettings={async (next) => {
                 await handleUpdateSettings(next);
                 const save_folders = await api.listSaveFolders().catch(() => null);

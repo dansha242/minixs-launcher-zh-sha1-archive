@@ -131,6 +131,7 @@ pub struct LauncherConfig {
     pub profiles: Vec<LaunchProfile>,
     pub auto_settings_applied: bool,
     pub theme: String,
+    pub auto_update_launcher: bool,
     pub custom_redactions: Vec<String>,
 }
 
@@ -150,6 +151,7 @@ impl Default for LauncherConfig {
             }],
             auto_settings_applied: false,
             theme: "dark".to_owned(),
+            auto_update_launcher: false,
             custom_redactions: Vec::new(),
         }
     }

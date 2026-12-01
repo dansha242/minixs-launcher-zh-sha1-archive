@@ -45,6 +45,8 @@ export const api = {
     invoke<LauncherConfig>("delete_profile", { profileId }),
   resetToRecommended: () => invoke<LauncherConfig>("reset_to_recommended"),
   setTheme: (theme: "dark" | "light") => invoke<LauncherConfig>("set_theme", { theme }),
+  setAutoUpdateLauncher: (enabled: boolean) =>
+    invoke<LauncherConfig>("set_auto_update_launcher", { enabled }),
   setCustomRedactions: (terms: string[]) =>
     invoke<LauncherConfig>("set_custom_redactions", { terms }),
 
