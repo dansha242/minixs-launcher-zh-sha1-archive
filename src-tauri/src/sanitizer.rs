@@ -10,6 +10,10 @@ pub struct SanitizeContext {
     pub title_dir: Option<String>,
     /// Active victory executable path (stripped to `<BUILD_DIR>\victory.exe`).
     pub build_exe: Option<String>,
+    /// Optional custom cache directory (stripped to `<CACHE_DIR>`).
+    pub cache_dir: Option<String>,
+    /// Optional custom saves/data directory (stripped to `<DATA_DIR>`).
+    pub data_dir: Option<String>,
     /// Additional user-provided sensitive strings to redact.
     pub custom_terms: Vec<String>,
     /// Optional explicit username override (defaults to `USERNAME` env var).
@@ -112,6 +116,21 @@ pub fn sanitize_text(input: &str, ctx: &SanitizeContext) -> String {
                 if fwd != trimmed {
                     out = replace_case_insensitive(&out, &fwd, "<BUILD_DIR>");
                 }
+            }
+        }
+    }
+
+    // 2b. Replace configured custom cache/data paths.
+    for (dir_opt, token) in [
+        (ctx.cache_dir.as_deref(), "<CACHE_DIR>"),
+        (ctx.data_dir.as_deref(), "<DATA_DIR>"),
+    ] {
+        if let Some(dir) = dir_opt.filter(|s| !s.trim().is_empty()) {
+            let trimmed = dir.trim().trim_end_matches(['\\', '/']);
+            out = replace_case_insensitive(&out, trimmed, token);
+            let fwd = trimmed.replace('\\', "/");
+            if fwd != trimmed {
+                out = replace_case_insensitive(&out, &fwd, token);
             }
         }
     }

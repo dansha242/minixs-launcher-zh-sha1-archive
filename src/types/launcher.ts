@@ -51,8 +51,20 @@ export interface LaunchSettings {
   gpu_adapter: string | null;
   skip_intro: boolean;
   mouse_keyboard: boolean;
+  cache_dir: string | null;
+  data_dir: string | null;
   env_prefix: "auto" | "VICTORY_" | "MINIVI_" | string;
   extra_vars: EnvOverride[];
+}
+
+export interface SaveFolderInfo {
+  label: string;
+  name: string;
+  path: string;
+  exists: boolean;
+  modified_epoch_secs: number;
+  file_count: number;
+  is_default: boolean;
 }
 
 export interface LaunchProfile {
@@ -228,6 +240,9 @@ export interface BootstrapState {
   session_logs: ProcessLogLine[];
   victory_logs: LogFileSummary[];
   victory_home_path: string;
+  default_cache_dir: string;
+  default_data_dir: string;
+  save_folders: SaveFolderInfo[];
   launcher_version: string;
   initial_tab: NavTab | null;
 }

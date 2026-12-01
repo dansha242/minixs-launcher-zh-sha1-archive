@@ -15,9 +15,10 @@ use tauri::{AppHandle, State};
 use tokio::sync::Mutex;
 
 use crate::config::{
-    build_play_args_with_prefix, config_file_path, effective_env_prefix, load_config_from,
+    build_play_args_with_prefix, build_storage_env, config_file_path, default_cache_dir,
+    default_data_dir, discover_save_folders, effective_env_prefix, load_config_from,
     save_config_to, sync_victory_menu_file, victory_home_dir, LaunchProfile, LaunchSettings,
-    LauncherConfig,
+    LauncherConfig, SaveFolderInfo,
 };
 use crate::hardware::{detect_hardware, recommend_settings, HardwareInfo, HardwareRecommendation};
 use crate::logs::{
@@ -58,6 +59,9 @@ pub struct BootstrapState {
     pub session_logs: Vec<ProcessLogLine>,
     pub victory_logs: Vec<LogFileSummary>,
     pub victory_home_path: String,
+    pub default_cache_dir: String,
+    pub default_data_dir: String,
+    pub save_folders: Vec<SaveFolderInfo>,
     pub launcher_version: String,
     pub initial_tab: Option<String>,
 }
@@ -84,6 +88,8 @@ fn build_sanitize_context(cfg: &LauncherConfig) -> SanitizeContext {
     SanitizeContext {
         title_dir: cfg.title_dir.clone(),
         build_exe: cfg.active_build().map(|b| b.exe_path.clone()),
+        cache_dir: cfg.launch_settings.cache_dir.clone(),
+        data_dir: cfg.launch_settings.data_dir.clone(),
         custom_terms: cfg.custom_redactions.clone(),
         username: None,
         computer_name: None,
@@ -117,6 +123,8 @@ async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapStat
     if let Some(t) = theme_override {
         cfg_out.theme = t;
     }
+    let save_folders =
+        discover_save_folders(&runtime_home, cfg_out.launch_settings.data_dir.as_deref());
     Ok(BootstrapState {
         hardware: state.hardware.clone(),
         recommendation: state.recommendation.clone(),
@@ -127,9 +135,26 @@ async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapStat
         session_logs,
         victory_logs,
         victory_home_path: runtime_home.to_string_lossy().into_owned(),
+        default_cache_dir: default_cache_dir(&runtime_home)
+            .to_string_lossy()
+            .into_owned(),
+        default_data_dir: default_data_dir(&runtime_home)
+            .to_string_lossy()
+            .into_owned(),
+        save_folders,
         launcher_version: env!("CARGO_PKG_VERSION").to_owned(),
         initial_tab,
     })
+}
+
+#[tauri::command]
+async fn list_save_folders(state: State<'_, AppState>) -> Result<Vec<SaveFolderInfo>, String> {
+    let cfg = state.config.lock().await.clone();
+    let runtime_home = victory_home_dir();
+    Ok(discover_save_folders(
+        &runtime_home,
+        cfg.launch_settings.data_dir.as_deref(),
+    ))
 }
 
 #[tauri::command]
@@ -454,6 +479,7 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
     let prefix = effective_env_prefix(&cfg.launch_settings, &runtime_home);
 
     let args = build_play_args_with_prefix(&title_exe, &cfg.launch_settings, prefix);
+    let extra_env = build_storage_env(&runtime_home, &cfg.launch_settings);
     let phase = if cfg.launch_settings.preload_before_launch {
         ProcessPhase::Preloading
     } else {
@@ -465,6 +491,7 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
         state.runner.clone(),
         build_exe,
         args,
+        extra_env,
         phase,
         format!("MiniVI ({})", build.version),
         true,
@@ -523,11 +550,15 @@ async fn run_helper(
         other => return Err(format!("Unsupported helper action: {other}")),
     };
 
+    let runtime_home = victory_home_dir();
+    let extra_env = build_storage_env(&runtime_home, &cfg.launch_settings);
+
     spawn_managed_process(
         app,
         state.runner.clone(),
         build_exe,
         args,
+        extra_env,
         phase,
         label,
         false,
@@ -668,6 +699,7 @@ pub fn run() {
         .manage(state)
         .invoke_handler(tauri::generate_handler![
             get_bootstrap_state,
+            list_save_folders,
             check_self_update,
             refresh_preflight,
             get_toolchain_status,

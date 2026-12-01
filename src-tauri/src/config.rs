@@ -49,8 +49,12 @@ pub struct LaunchSettings {
     pub gpu_adapter: Option<String>,
     /// Skip intro video playback (`VICTORY_SKIP_BINK=1`).
     pub skip_intro: bool,
-    /// Enable mouse and keyboard input bindings (`VICTORY_MNK=1`).
+    /// Enable mouse and keyboard input bindings (`VICTORY_MNK=1`, synced via `victory-settings.txt`).
     pub mouse_keyboard: bool,
+    /// Optional custom shader/image cache directory (`VICTORY_CACHE_DIR`). `None` = `%LOCALAPPDATA%\victory\cache`.
+    pub cache_dir: Option<String>,
+    /// Optional custom saves/data directory (`VICTORY_DATA_DIR`). `None` = `%LOCALAPPDATA%\victory\data`.
+    pub data_dir: Option<String>,
     /// Environment switch prefix: `"auto"` (defaults to `VICTORY_`), `"VICTORY_"`, or `"MINIVI_"`.
     pub env_prefix: String,
     /// Extra user-defined `VICTORY_*` or `MINIVI_*` overrides passed via `--set KEY=VALUE`.
@@ -78,10 +82,23 @@ impl Default for LaunchSettings {
             gpu_adapter: None,
             skip_intro: false,
             mouse_keyboard: false,
+            cache_dir: None,
+            data_dir: None,
             env_prefix: "auto".to_owned(),
             extra_vars: Vec::new(),
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SaveFolderInfo {
+    pub label: String,
+    pub name: String,
+    pub path: String,
+    pub exists: bool,
+    pub modified_epoch_secs: u64,
+    pub file_count: usize,
+    pub is_default: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -175,6 +192,232 @@ pub fn victory_home_dir() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
         .join("victory")
+}
+
+/// Returns the canonical default cache directory (`%LOCALAPPDATA%\victory\cache`).
+pub fn default_cache_dir(runtime_home: &Path) -> PathBuf {
+    runtime_home.join("cache")
+}
+
+/// Returns the canonical default saves/data directory (`%LOCALAPPDATA%\victory\data`).
+pub fn default_data_dir(runtime_home: &Path) -> PathBuf {
+    runtime_home.join("data")
+}
+
+/// Resolves the active cache directory (`settings.cache_dir` or `%LOCALAPPDATA%\victory\cache`).
+pub fn resolve_cache_dir(runtime_home: &Path, settings: &LaunchSettings) -> PathBuf {
+    settings
+        .cache_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| default_cache_dir(runtime_home))
+}
+
+/// Resolves the active saves/data directory (`settings.data_dir` or `%LOCALAPPDATA%\victory\data`).
+pub fn resolve_data_dir(runtime_home: &Path, settings: &LaunchSettings) -> PathBuf {
+    settings
+        .data_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| default_data_dir(runtime_home))
+}
+
+/// Builds environment variables for cache/save folder routing (`VICTORY_CACHE_DIR`, `VICTORY_DATA_DIR`).
+/// Always sets `VICTORY_DATA_DIR` to the resolved saves folder (defaulting to `%LOCALAPPDATA%\victory\data`)
+/// so users coming from other forks keep their saves automatically.
+pub fn build_storage_env(runtime_home: &Path, settings: &LaunchSettings) -> Vec<(String, String)> {
+    let mut env = Vec::new();
+    let data_dir = resolve_data_dir(runtime_home, settings);
+    env.push((
+        "VICTORY_DATA_DIR".to_owned(),
+        data_dir.to_string_lossy().into_owned(),
+    ));
+    if let Some(cache) = settings
+        .cache_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        env.push(("VICTORY_CACHE_DIR".to_owned(), cache.to_owned()));
+    }
+    env
+}
+
+fn inspect_folder_activity(root: &Path, depth: u8) -> (u64, usize) {
+    let mut newest = std::fs::metadata(root)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mut files = 0usize;
+
+    if depth == 0 {
+        return (newest, files);
+    }
+
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return (newest, files);
+    };
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
+        let path = entry.path();
+        if ft.is_dir() {
+            let (sub_newest, sub_files) = inspect_folder_activity(&path, depth - 1);
+            newest = newest.max(sub_newest);
+            files += sub_files;
+        } else if ft.is_file() {
+            files += 1;
+            if let Ok(meta) = entry.metadata() {
+                if let Ok(mtime) = meta.modified() {
+                    if let Ok(secs) = mtime.duration_since(std::time::UNIX_EPOCH) {
+                        newest = newest.max(secs.as_secs());
+                    }
+                }
+            }
+        }
+    }
+    (newest, files)
+}
+
+fn format_save_folder_label(name: &str, is_default: bool, is_custom: bool) -> String {
+    if is_default {
+        return format!("Default Saves ({name})");
+    }
+    if is_custom {
+        return format!("Custom ({name})");
+    }
+    let lower = name.to_ascii_lowercase();
+    if let Some(suffix) = lower
+        .strip_prefix("data-")
+        .or_else(|| lower.strip_prefix("data_"))
+    {
+        let pretty = if let Some(num) = suffix.strip_prefix("profile") {
+            let num = num.trim_start_matches(['-', '_']);
+            if !num.is_empty() {
+                format!("Profile {num}")
+            } else {
+                "Profile".to_owned()
+            }
+        } else {
+            let mut chars = suffix.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+                None => name.to_owned(),
+            }
+        };
+        format!("{pretty} ({name})")
+    } else {
+        name.to_owned()
+    }
+}
+
+fn normalized_path_key(path: &Path) -> String {
+    path.to_string_lossy()
+        .trim()
+        .trim_end_matches(['\\', '/'])
+        .replace('/', "\\")
+        .to_ascii_lowercase()
+}
+
+/// Scans `%LOCALAPPDATA%\victory\data*` (e.g. `data`, `data-profile2..4`) plus any configured
+/// custom saves folder, reporting each folder's latest modified timestamp and file count.
+pub fn discover_save_folders(
+    runtime_home: &Path,
+    custom_data_dir: Option<&str>,
+) -> Vec<SaveFolderInfo> {
+    let mut results: Vec<SaveFolderInfo> = Vec::new();
+    let mut seen_keys: Vec<String> = Vec::new();
+
+    let push_folder = |list: &mut Vec<SaveFolderInfo>,
+                       seen: &mut Vec<String>,
+                       path: PathBuf,
+                       is_default: bool,
+                       is_custom: bool| {
+        let key = normalized_path_key(&path);
+        if key.is_empty() || seen.contains(&key) {
+            return;
+        }
+        seen.push(key);
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| path.to_string_lossy().into_owned());
+        let exists = path.is_dir();
+        let (modified_epoch_secs, file_count) = if exists {
+            inspect_folder_activity(&path, 5)
+        } else {
+            (0, 0)
+        };
+        list.push(SaveFolderInfo {
+            label: format_save_folder_label(&name, is_default, is_custom),
+            name,
+            path: path.to_string_lossy().into_owned(),
+            exists,
+            modified_epoch_secs,
+            file_count,
+            is_default,
+        });
+    };
+
+    // Always include default `%LOCALAPPDATA%\victory\data` first.
+    push_folder(
+        &mut results,
+        &mut seen_keys,
+        default_data_dir(runtime_home),
+        true,
+        false,
+    );
+
+    // Scan `%LOCALAPPDATA%\victory\data*` subdirectories.
+    if let Ok(entries) = std::fs::read_dir(runtime_home) {
+        let mut extra_dirs: Vec<PathBuf> = entries
+            .flatten()
+            .filter_map(|e| {
+                let path = e.path();
+                if !path.is_dir() {
+                    return None;
+                }
+                let name = path.file_name()?.to_string_lossy().to_ascii_lowercase();
+                if name.starts_with("data") && name != "data" {
+                    Some(path)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        extra_dirs.sort_by(|a, b| {
+            a.file_name()
+                .map(|s| s.to_string_lossy().to_ascii_lowercase())
+                .cmp(&b.file_name().map(|s| s.to_string_lossy().to_ascii_lowercase()))
+        });
+        for dir in extra_dirs {
+            push_folder(&mut results, &mut seen_keys, dir, false, false);
+        }
+    }
+
+    // Include any configured custom saves folder not already listed.
+    if let Some(custom) = custom_data_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        push_folder(
+            &mut results,
+            &mut seen_keys,
+            PathBuf::from(custom),
+            false,
+            true,
+        );
+    }
+
+    results
 }
 
 /// Resolves the effective env-var prefix (`"VICTORY_"` or `"MINIVI_"`).
@@ -342,8 +585,28 @@ pub fn build_play_args_with_prefix(
         push_set("SKIP_BINK", "1");
     }
 
-    if settings.mouse_keyboard {
-        push_set("MNK", "1");
+    // NOTE: Do NOT pin `VICTORY_MNK` via `--set` on the CLI because `play.rs` preserves
+    // `--set` flags across in-game F1 restarts, which would lock out F1 input toggles.
+    // Instead `VICTORY_MNK` is synced via `sync_victory_menu_file` into `victory-settings.txt`.
+
+    if let Some(cache) = settings
+        .cache_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        args.push("--set".to_owned());
+        args.push(format!("VICTORY_CACHE_DIR={cache}"));
+    }
+
+    if let Some(data) = settings
+        .data_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        args.push("--set".to_owned());
+        args.push(format!("VICTORY_DATA_DIR={data}"));
     }
 
     for ov in &settings.extra_vars {
@@ -360,18 +623,31 @@ pub fn build_play_args_with_prefix(
     args
 }
 
-/// Syncs `*_MENU_*` keys in `victory-settings.txt` (and `minivi-settings.txt` if present)
-/// inside `%LOCALAPPDATA%\victory` so previously saved F1 menu choices do not silently override
-/// launcher settings. Unrelated keys are preserved intact.
+/// Syncs `*_MENU_*`, `*_BVH_BUILDER`, and `*_MNK` keys in `victory-settings.txt` (and
+/// `minivi-settings.txt` if present) inside `%LOCALAPPDATA%\victory` so previously saved F1 menu
+/// choices stay aligned with launcher settings while still allowing in-game F1 restarts to toggle
+/// Mouse & Keyboard cleanly. Unrelated keys are preserved intact.
 pub fn sync_victory_menu_file(runtime_home: &Path, settings: &LaunchSettings) -> Result<()> {
+    let mut targets: Vec<(PathBuf, &str)> = Vec::new();
     for (filename, default_prefix) in [
         ("victory-settings.txt", "VICTORY_"),
         ("minivi-settings.txt", "MINIVI_"),
     ] {
         let menu_path = runtime_home.join(filename);
-        if !menu_path.is_file() {
-            continue;
+        if menu_path.is_file() {
+            targets.push((menu_path, default_prefix));
         }
+    }
+
+    // If no settings file exists yet and Mouse & Keyboard is enabled, create `victory-settings.txt`
+    // so the setting takes effect on the first launch without pinning `--set VICTORY_MNK=1` on CLI.
+    if targets.is_empty() && settings.mouse_keyboard {
+        std::fs::create_dir_all(runtime_home)
+            .with_context(|| format!("creating {}", runtime_home.display()))?;
+        targets.push((runtime_home.join("victory-settings.txt"), "VICTORY_"));
+    }
+
+    for (menu_path, default_prefix) in targets {
         let raw = std::fs::read_to_string(&menu_path).unwrap_or_default();
         let file_prefix = if raw.contains("MINIVI_MENU_") {
             "MINIVI_"
@@ -432,6 +708,13 @@ pub fn sync_victory_menu_file(runtime_home: &Path, settings: &LaunchSettings) ->
             entries.insert(bvh_key, String::new());
         }
 
+        let mnk_key = key("MNK");
+        if settings.mouse_keyboard {
+            entries.insert(mnk_key, "1".to_owned());
+        } else if entries.contains_key(&mnk_key) {
+            entries.insert(mnk_key, String::new());
+        }
+
         let mut content = String::from("# Synced by MiniVI Launcher (F1 menu keys preserved)\r\n");
         for (k, v) in entries {
             content.push_str(&format!("{k}={v}\r\n"));
@@ -458,6 +741,8 @@ mod tests {
         s.gpu_adapter = Some("NVIDIA GeForce RTX 4060 Ti".to_owned());
         s.skip_intro = true;
         s.mouse_keyboard = true;
+        s.cache_dir = Some(r"E:\MiniVI-Cache".to_owned());
+        s.data_dir = Some(r"E:\MiniVI-Saves\profile2".to_owned());
         s.extra_vars.push(EnvOverride {
             key: "VICTORY_CUSTOM_FLAG".to_owned(),
             value: "42".to_owned(),
@@ -477,29 +762,69 @@ mod tests {
         assert!(args.contains(&"VICTORY_LOG=debug".to_owned()));
         assert!(args.contains(&"VICTORY_ADAPTER=NVIDIA GeForce RTX 4060 Ti".to_owned()));
         assert!(args.contains(&"VICTORY_SKIP_BINK=1".to_owned()));
-        assert!(args.contains(&"VICTORY_MNK=1".to_owned()));
+        assert!(
+            !args.iter().any(|a| a.contains("VICTORY_MNK")),
+            "VICTORY_MNK must not be pinned on CLI so F1 in-game input toggle works across restarts"
+        );
+        assert!(args.contains(&r"VICTORY_CACHE_DIR=E:\MiniVI-Cache".to_owned()));
+        assert!(args.contains(&r"VICTORY_DATA_DIR=E:\MiniVI-Saves\profile2".to_owned()));
         assert!(args.contains(&"VICTORY_CUSTOM_FLAG=42".to_owned()));
         assert!(!args.iter().any(|a| a.contains("VICTORY_DISABLED")));
     }
 
     #[test]
-    fn sync_victory_menu_preserves_custom_keys() {
+    fn sync_victory_menu_writes_mnk_and_preserves_custom_keys() {
         let dir = tempfile::tempdir().unwrap();
         let v_file = dir.path().join("victory-settings.txt");
+
+        // Creates victory-settings.txt on first launch when mouse_keyboard is enabled
+        let mut s = LaunchSettings::default();
+        s.console_profile = "series-x".to_owned();
+        s.frame_gen = "2x".to_owned();
+        s.mouse_keyboard = true;
+        sync_victory_menu_file(dir.path(), &s).unwrap();
+        let created = std::fs::read_to_string(&v_file).unwrap();
+        assert!(created.contains("VICTORY_MNK=1"));
+        assert!(created.contains("VICTORY_MENU_FRAMEGEN=2"));
+
+        // Preserves custom keys and clears VICTORY_MNK when disabled in Launcher
         std::fs::write(
             &v_file,
             "VICTORY_MENU_CONSOLE=series-s\r\nVICTORY_MNK=1\r\nVICTORY_AMBIENT=0.9\r\n",
         )
         .unwrap();
-
-        let mut s = LaunchSettings::default();
-        s.console_profile = "series-x".to_owned();
-        s.frame_gen = "2x".to_owned();
+        s.mouse_keyboard = false;
         sync_victory_menu_file(dir.path(), &s).unwrap();
-
         let updated_v = std::fs::read_to_string(&v_file).unwrap();
         assert!(updated_v.contains("VICTORY_MENU_CONSOLE=series-x"));
-        assert!(updated_v.contains("VICTORY_MENU_FRAMEGEN=2"));
-        assert!(updated_v.contains("VICTORY_MNK=1"));
+        assert!(updated_v.contains("VICTORY_AMBIENT=0.9"));
+        assert!(updated_v.contains("VICTORY_MNK=\r\n"));
+        assert!(!updated_v.contains("VICTORY_MNK=1"));
+    }
+
+    #[test]
+    fn discovers_data_profiles_and_custom_save_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("victory");
+        let default_save = home.join("data");
+        let profile2 = home.join("data-profile2");
+        let custom = dir.path().join("external-saves");
+        std::fs::create_dir_all(default_save.join("00000001")).unwrap();
+        std::fs::create_dir_all(&profile2).unwrap();
+        std::fs::create_dir_all(&custom).unwrap();
+        std::fs::write(default_save.join("00000001").join("slot0.sav"), b"save1").unwrap();
+        std::fs::write(profile2.join("slot1.sav"), b"save2").unwrap();
+        std::fs::write(custom.join("slot2.sav"), b"save3").unwrap();
+
+        let found = discover_save_folders(&home, Some(&custom.to_string_lossy()));
+        assert_eq!(found.len(), 3);
+        assert!(found[0].is_default);
+        assert_eq!(found[0].name, "data");
+        assert_eq!(found[0].file_count, 1);
+        assert!(found[0].modified_epoch_secs > 0);
+        assert_eq!(found[1].name, "data-profile2");
+        assert!(found[1].label.contains("Profile 2"));
+        assert_eq!(found[2].name, "external-saves");
+        assert!(found[2].label.contains("Custom"));
     }
 }

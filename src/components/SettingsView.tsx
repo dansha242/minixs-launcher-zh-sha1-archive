@@ -7,6 +7,7 @@ import type {
   HardwareRecommendation,
   LaunchProfile,
   LaunchSettings,
+  SaveFolderInfo,
 } from "../types/launcher";
 
 interface SettingsViewProps {
@@ -15,12 +16,32 @@ interface SettingsViewProps {
   settings: LaunchSettings;
   profiles: LaunchProfile[];
   activeProfileId: string;
+  saveFolders: SaveFolderInfo[];
+  defaultCacheDir: string;
+  defaultDataDir: string;
   onUpdateSettings: (next: LaunchSettings) => void;
+  onPickCacheDir: () => void;
+  onPickDataDir: () => void;
+  onRefreshSaveFolders: () => void;
   onSelectProfile: (profileId: string) => void;
   onCreateProfile: (name: string, description: string) => void;
   onDeleteProfile: (profileId: string) => void;
   onResetRecommended: () => void;
   onCopyCommand: (cmd: string) => void;
+}
+
+function formatSaveModified(folder: SaveFolderInfo): string {
+  if (!folder.exists || folder.modified_epoch_secs === 0) {
+    return "Not created yet";
+  }
+  const dateStr = new Date(folder.modified_epoch_secs * 1000).toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  return `Modified ${dateStr} · ${folder.file_count} file${folder.file_count === 1 ? "" : "s"}`;
 }
 
 const QUICK_OVERRIDES: { key: string; value: string; label: string }[] = [
@@ -36,7 +57,13 @@ export function SettingsView({
   settings,
   profiles,
   activeProfileId,
+  saveFolders,
+  defaultCacheDir,
+  defaultDataDir,
   onUpdateSettings,
+  onPickCacheDir,
+  onPickDataDir,
+  onRefreshSaveFolders,
   onSelectProfile,
   onCreateProfile,
   onDeleteProfile,
@@ -97,7 +124,8 @@ export function SettingsView({
     if (settings.log_level !== "info") parts.push(`--set ${prefix}LOG=${settings.log_level}`);
     if (settings.gpu_adapter) parts.push(`--set ${prefix}ADAPTER="${settings.gpu_adapter}"`);
     if (settings.skip_intro) parts.push(`--set ${prefix}SKIP_BINK=1`);
-    if (settings.mouse_keyboard) parts.push(`--set ${prefix}MNK=1`);
+    if (settings.cache_dir) parts.push(`--set VICTORY_CACHE_DIR="${settings.cache_dir}"`);
+    if (settings.data_dir) parts.push(`--set VICTORY_DATA_DIR="${settings.data_dir}"`);
     for (const v of settings.extra_vars) {
       if (v.enabled && v.key.trim()) parts.push(`--set ${v.key.trim()}=${v.value.trim()}`);
     }
@@ -382,7 +410,9 @@ export function SettingsView({
           <div className="flat-row">
             <div className="flat-row-main">
               <span className="flat-row-title">Mouse &amp; Keyboard Input</span>
-              <span className="flat-row-sub">Enable built-in mouse/keyboard bindings.</span>
+              <span className="flat-row-sub">
+                Synced to victory-settings.txt so both the Launcher and in-game F1 restarts can toggle it freely.
+              </span>
             </div>
             <label className="switch">
               <input
@@ -411,6 +441,104 @@ export function SettingsView({
         </div>
       </section>
 
+      {/* Storage & Save Profiles */}
+      <section className="section-block">
+        <div className="section-heading">
+          <span>Storage &amp; Save Profiles</span>
+          <button
+            type="button"
+            className="btn-ghost"
+            style={{ fontSize: 11, fontWeight: 500 }}
+            onClick={onRefreshSaveFolders}
+          >
+            Rescan Saves
+          </button>
+        </div>
+        <div className="flat-list">
+          <div className="flat-row" style={{ alignItems: "flex-start" }}>
+            <div className="flat-row-main">
+              <span className="flat-row-title">Save Profile / Saves Folder (VICTORY_DATA_DIR)</span>
+              <span className="flat-row-sub">
+                Defaults to <span className="mono">{defaultDataDir}</span> so saves from other forks carry over automatically.
+              </span>
+              {(() => {
+                const activePath = settings.data_dir ?? defaultDataDir;
+                const activeFolder = saveFolders.find(
+                  (f) => f.path.toLowerCase() === activePath.toLowerCase()
+                );
+                return (
+                  <span className="flat-row-sub mono" style={{ marginTop: 2 }}>
+                    {activePath}
+                    {activeFolder ? ` · ${formatSaveModified(activeFolder)}` : ""}
+                  </span>
+                );
+              })()}
+            </div>
+            <div style={{ display: "flex", gap: 6, alignItems: "center", flexShrink: 0 }}>
+              <select
+                aria-label="Save Profile Folder"
+                className="select"
+                style={{ maxWidth: 270 }}
+                value={settings.data_dir ?? ""}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  patch({ data_dir: val === "" ? null : val });
+                }}
+              >
+                {saveFolders.map((folder) => (
+                  <option
+                    key={folder.path}
+                    value={folder.is_default ? "" : folder.path}
+                  >
+                    {folder.label} — {formatSaveModified(folder)}
+                  </option>
+                ))}
+              </select>
+              <button type="button" className="btn" onClick={onPickDataDir}>
+                Browse...
+              </button>
+              {settings.data_dir && (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => patch({ data_dir: null })}
+                  title={`Reset to ${defaultDataDir}`}
+                >
+                  Reset
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="flat-row" style={{ alignItems: "flex-start" }}>
+            <div className="flat-row-main">
+              <span className="flat-row-title">Cache Folder (VICTORY_CACHE_DIR)</span>
+              <span className="flat-row-sub">
+                Translated shaders and pipeline caches. Move to another drive if C: is low on space.
+              </span>
+              <span className="flat-row-sub mono" style={{ marginTop: 2 }}>
+                {settings.cache_dir ?? `${defaultCacheDir} (default)`}
+              </span>
+            </div>
+            <div style={{ display: "flex", gap: 6, alignItems: "center", flexShrink: 0 }}>
+              <button type="button" className="btn" onClick={onPickCacheDir}>
+                Browse...
+              </button>
+              {settings.cache_dir && (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => patch({ cache_dir: null })}
+                  title={`Reset to ${defaultCacheDir}`}
+                >
+                  Reset
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </section>
+
       {/* Diagnostics & Testing */}
       <section className="section-block">
         <h2 className="section-heading">Diagnostics &amp; Testing</h2>
@@ -419,7 +547,7 @@ export function SettingsView({
             <div className="flat-row-main">
               <span className="flat-row-title">D3D12 DRED Crash Breadcrumbs</span>
               <span className="flat-row-sub">
-                Off by default. DRED Full adds noticeable NVIDIA driver overhead — enable only when troubleshooting a GPU crash.
+                Off by default. Light and Full are for GPU crash debugging only and hurt FPS.
               </span>
             </div>
             <div className="seg">
@@ -432,8 +560,8 @@ export function SettingsView({
                     m === "off"
                       ? "Recommended for normal play and benchmarking (no driver overhead)"
                       : m === "light"
-                      ? "Minimal GPU breadcrumb tracking on device-removed crashes"
-                      : "Adds noticeable NVIDIA driver overhead — enable only when hunting a GPU crash"
+                      ? "GPU crash debugging only — reduces FPS"
+                      : "GPU crash debugging only — noticeable NVIDIA driver overhead and lower FPS"
                   }
                   onClick={() => patch({ dred_mode: m })}
                 >

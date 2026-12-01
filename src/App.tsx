@@ -442,6 +442,11 @@ export default function App() {
     }
   };
 
+  const activeBuild = state.config.builds.find(
+    (b) => b.id === state.config.active_build_id
+  );
+  const isSourceBuild = activeBuild?.source === "source";
+
   return (
     <div className="desktop-shell">
       <div className="desktop-body">
@@ -512,7 +517,47 @@ export default function App() {
               settings={state.config.launch_settings}
               profiles={state.config.profiles}
               activeProfileId={state.config.active_profile_id}
-              onUpdateSettings={handleUpdateSettings}
+              saveFolders={state.save_folders}
+              defaultCacheDir={state.default_cache_dir}
+              defaultDataDir={state.default_data_dir}
+              onUpdateSettings={async (next) => {
+                await handleUpdateSettings(next);
+                const save_folders = await api.listSaveFolders().catch(() => null);
+                if (save_folders) {
+                  setState((prev) => (prev ? { ...prev, save_folders } : prev));
+                }
+              }}
+              onPickCacheDir={async () => {
+                const picked = await api.pickFolder(
+                  "Select Cache Folder (VICTORY_CACHE_DIR)"
+                );
+                if (!picked) return;
+                await handleUpdateSettings({
+                  ...state.config.launch_settings,
+                  cache_dir: picked,
+                });
+                showToast("Cache folder updated.");
+              }}
+              onPickDataDir={async () => {
+                const picked = await api.pickFolder(
+                  "Select Saves / Data Folder (VICTORY_DATA_DIR)"
+                );
+                if (!picked) return;
+                await handleUpdateSettings({
+                  ...state.config.launch_settings,
+                  data_dir: picked,
+                });
+                const save_folders = await api.listSaveFolders().catch(() => null);
+                if (save_folders) {
+                  setState((prev) => (prev ? { ...prev, save_folders } : prev));
+                }
+                showToast("Saves folder updated.");
+              }}
+              onRefreshSaveFolders={async () => {
+                const save_folders = await api.listSaveFolders();
+                setState((prev) => (prev ? { ...prev, save_folders } : prev));
+                showToast(`Found ${save_folders.length} save folder(s).`);
+              }}
               onSelectProfile={handleSelectProfile}
               onCreateProfile={handleCreateProfile}
               onDeleteProfile={handleDeleteProfile}
@@ -567,14 +612,28 @@ export default function App() {
           <span>{state.hardware.os_name}</span>
         </div>
         <div className="statusbar-group">
-          <span className="statusbar-item">
-            <span className={`dot ${state.toolchain.ready_to_build ? "ok" : "warn"}`} />
-            <span>
-              {state.toolchain.ready_to_build
-                ? `Toolchain: ${state.toolchain.linker_kind.toUpperCase()}`
-                : "Toolchain incomplete"}
+          {isSourceBuild ? (
+            <span className="statusbar-item">
+              <span className={`dot ${state.toolchain.ready_to_build ? "ok" : "warn"}`} />
+              <span>
+                {state.toolchain.ready_to_build
+                  ? `Toolchain: ${state.toolchain.linker_kind.toUpperCase()}`
+                  : "Toolchain incomplete"}
+              </span>
             </span>
-          </span>
+          ) : activeBuild ? (
+            <span className="statusbar-item">
+              <span className="dot ok" />
+              <span>
+                {activeBuild.source === "github" ? "Release" : "Local"}: {activeBuild.version}
+              </span>
+            </span>
+          ) : state.toolchain.ready_to_build ? (
+            <span className="statusbar-item">
+              <span className="dot ok" />
+              <span>Toolchain: {state.toolchain.linker_kind.toUpperCase()}</span>
+            </span>
+          ) : null}
         </div>
       </footer>
 

@@ -6,9 +6,14 @@ use serde::{Deserialize, Serialize};
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
 
-use crate::config::{launcher_data_dir, victory_home_dir, InstalledBuild, LaunchSettings};
+use crate::config::{
+    launcher_data_dir, resolve_data_dir, victory_home_dir, InstalledBuild, LaunchSettings,
+};
 use crate::hardware::HardwareInfo;
-use crate::logs::{analyze_log, newest_victory_log_path, read_log_for_analysis, read_log_tail};
+use crate::logs::{
+    analyze_log, find_latest_crashes_log, newest_victory_log_path, read_log_for_analysis,
+    read_log_tail, DiagnosticSeverity, LogDiagnostic,
+};
 use crate::preflight::PreflightReport;
 use crate::runner::ProcessLogLine;
 use crate::sanitizer::{sanitize_text, SanitizeContext};
@@ -51,13 +56,14 @@ pub fn generate_markdown_summary(input: &ReportInput<'_>, latest_victory_log: Op
     // prefer the authoritative runtime log for telemetry when present, and merge any extra
     // diagnostics detected only in the launcher session output.
     let session_analysis = analyze_log(&raw_session);
-    let analysis = match latest_victory_log {
+    let mut analysis = match latest_victory_log {
         Some(v) if !v.trim().is_empty() => {
             let mut file_analysis = analyze_log(v);
             let file_has_telemetry = file_analysis.fps_window_count > 0
                 || file_analysis.skipped_low_draw_windows > 0
                 || file_analysis.peak_vram_mb.is_some();
             if file_has_telemetry {
+                file_analysis.error_count = file_analysis.error_count.max(session_analysis.error_count);
                 for diag in session_analysis.diagnostics {
                     if !file_analysis.diagnostics.iter().any(|d| d.id == diag.id) {
                         file_analysis.diagnostics.push(diag);
@@ -66,6 +72,7 @@ pub fn generate_markdown_summary(input: &ReportInput<'_>, latest_victory_log: Op
                 file_analysis
             } else {
                 let mut merged = session_analysis;
+                merged.error_count = merged.error_count.max(file_analysis.error_count);
                 for diag in file_analysis.diagnostics {
                     if !merged.diagnostics.iter().any(|d| d.id == diag.id) {
                         merged.diagnostics.push(diag);
@@ -76,6 +83,49 @@ pub fn generate_markdown_summary(input: &ReportInput<'_>, latest_victory_log: Op
         }
         _ => session_analysis,
     };
+
+    // Also inspect any non-empty `crashes.log` written by MiniVI under the active data/saves folder
+    // so GPU OOM or native faults recorded there are never reported as "0 errors / No known fatal patterns".
+    let resolved_data = resolve_data_dir(&input.victory_home, input.settings);
+    if let Some(crashes_path) = find_latest_crashes_log(&input.victory_home, Some(&resolved_data)) {
+        if let Ok(crashes_text) = read_log_tail(&crashes_path, 64 * 1024) {
+            if !crashes_text.trim().is_empty() {
+                let crash_analysis = analyze_log(&crashes_text);
+                analysis.error_count += crash_analysis.error_count.max(1);
+                let mut added_any = false;
+                for diag in crash_analysis.diagnostics {
+                    if !analysis.diagnostics.iter().any(|d| d.id == diag.id) {
+                        analysis.diagnostics.push(diag);
+                        added_any = true;
+                    }
+                }
+                if !added_any
+                    && !analysis
+                        .diagnostics
+                        .iter()
+                        .any(|d| d.id == "crashes_log_present" || d.id == "crash_exception")
+                {
+                    let last_line = crashes_text
+                        .lines()
+                        .rev()
+                        .find(|l| !l.trim().is_empty())
+                        .unwrap_or("crashes.log contains crash entries")
+                        .trim()
+                        .chars()
+                        .take(240)
+                        .collect();
+                    analysis.diagnostics.push(LogDiagnostic {
+                        id: "crashes_log_present".to_owned(),
+                        severity: DiagnosticSeverity::Error,
+                        title: "Runtime crash recorded in crashes.log".to_owned(),
+                        explanation: "MiniVI wrote a fault entry to crashes.log in the active save/data folder.".to_owned(),
+                        suggestion: "Attach the exported report .zip (which includes sanitized crashes.log) to your bug report.".to_owned(),
+                        sample_line: last_line,
+                    });
+                }
+            }
+        }
+    }
 
     let build_label = match input.active_build {
         Some(b) => {
@@ -340,6 +390,15 @@ pub fn export_report_zip(
         write_sanitized("latest-victory.log", &v_log)?;
     }
 
+    let resolved_data = resolve_data_dir(&input.victory_home, input.settings);
+    if let Some(crashes_path) = find_latest_crashes_log(&input.victory_home, Some(&resolved_data)) {
+        if let Ok(crashes_tail) = read_log_tail(&crashes_path, 256 * 1024) {
+            if !crashes_tail.trim().is_empty() {
+                write_sanitized("crashes.log", &crashes_tail)?;
+            }
+        }
+    }
+
     zip.finish()?;
 
     Ok(ReportBundleResult {
@@ -418,6 +477,8 @@ mod tests {
             sanitize_ctx: SanitizeContext {
                 title_dir: Some(r"D:\Dumps\CustomTitleName".to_owned()),
                 build_exe: Some(build.exe_path.clone()),
+                cache_dir: None,
+                data_dir: None,
                 custom_terms: Vec::new(),
                 username: Some("PrivateUser".to_owned()),
                 computer_name: Some("MY-SECRET-PC".to_owned()),
@@ -454,5 +515,59 @@ mod tests {
             assert!(!content.contains("PrivateUser"), "leaked username in {}", f.name());
             assert!(!content.contains("CustomTitleName"), "leaked title folder in {}", f.name());
         }
+    }
+
+    #[test]
+    fn includes_crashes_log_and_flags_oom_in_summary_and_zip() {
+        let temp = tempfile::tempdir().unwrap();
+        let fake_home = temp.path().join("victory");
+        let logs_dir = fake_home.join("logs");
+        let crash_dir = fake_home.join("data").join("4D530842");
+        std::fs::create_dir_all(&logs_dir).unwrap();
+        std::fs::create_dir_all(&crash_dir).unwrap();
+        std::fs::write(
+            logs_dir.join("minivi-play-20261201-120000-9999.log"),
+            "WARN victory_gpu::memory: frame=500 no_room=12 held=1024\n",
+        )
+        .unwrap();
+        std::fs::write(
+            crash_dir.join("crashes.log"),
+            "FAULT: CreateCommittedResource OUTOFMEMORY (0x8007000E) in C:\\Users\\PrivateUser\\AppData\\Local\\victory\n",
+        )
+        .unwrap();
+
+        let gpu = make_gpu_info("NVIDIA GeForce RTX 5070".to_owned(), 0x10DE, 0, 12 * 1024, 8192);
+        let hw = HardwareInfo {
+            gpu: gpu.clone(),
+            all_gpus: vec![gpu],
+            system_ram_mb: 32 * 1024,
+            system_ram_gb_label: "32 GB".to_owned(),
+            cpu_logical_cores: 16,
+            os_name: "Windows 11".to_owned(),
+            os_build: 26100,
+            is_windows_10: false,
+        };
+        let settings = LaunchSettings::default();
+        let preflight = run_preflight_with_home(None, None, &hw, &fake_home);
+        let input = ReportInput {
+            hardware: &hw,
+            settings: &settings,
+            active_build: None,
+            preflight: &preflight,
+            session_logs: &[],
+            victory_home: fake_home,
+            sanitize_ctx: SanitizeContext {
+                username: Some("PrivateUser".to_owned()),
+                ..Default::default()
+            },
+        };
+
+        let result = export_report_zip(&input, Some(temp.path())).unwrap();
+        assert!(result.included_files.contains(&"crashes.log".to_owned()));
+        assert!(!result.markdown_summary.contains("0 error line(s)"));
+        assert!(!result.markdown_summary.contains("No known fatal patterns"));
+        assert!(result.markdown_summary.contains("no_room"));
+        assert!(result.markdown_summary.contains("OUTOFMEMORY"));
+        assert!(!result.markdown_summary.contains("PrivateUser"));
     }
 }

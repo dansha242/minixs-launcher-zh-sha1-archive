@@ -19,12 +19,14 @@ import type {
   ProcessStatusPayload,
   ReportBundleResult,
   ReportPreview,
+  SaveFolderInfo,
   SourceBuildProgress,
   SourceCommitInfo,
 } from "../types/launcher";
 
 export const api = {
   getBootstrapState: () => invoke<BootstrapState>("get_bootstrap_state"),
+  listSaveFolders: () => invoke<SaveFolderInfo[]>("list_save_folders"),
   checkSelfUpdate: () => invoke<LauncherUpdateInfo | null>("check_self_update"),
   refreshPreflight: () => invoke<PreflightReport>("refresh_preflight"),
   getToolchainStatus: () => invoke<BuildToolchainStatus>("get_toolchain_status"),

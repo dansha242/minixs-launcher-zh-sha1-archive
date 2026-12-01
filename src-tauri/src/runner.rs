@@ -158,6 +158,7 @@ pub async fn spawn_managed_process(
     runner: SharedRunner,
     exe_path: std::path::PathBuf,
     args: Vec<String>,
+    extra_env: Vec<(String, String)>,
     phase: ProcessPhase,
     task_label: String,
     clear_logs: bool,
@@ -189,6 +190,9 @@ pub async fn spawn_managed_process(
 
     let working_dir = exe_path.parent().map(Path::to_path_buf);
     let mut cmd = build_command(&exe_path, &args, working_dir.as_deref());
+    for (k, v) in &extra_env {
+        cmd.env(k, v);
+    }
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {

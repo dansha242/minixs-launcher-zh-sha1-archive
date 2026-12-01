@@ -175,6 +175,56 @@ fn timing_copyback_re() -> &'static Regex {
     })
 }
 
+fn no_room_nonzero_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)\bno_room\s*[:=]\s*([1-9]\d*)\b").expect("valid no_room regex")
+    })
+}
+
+fn lack_of_room_nonzero_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)\bfor lack of room:\s*([1-9]\d*)\b").expect("valid lack of room regex")
+    })
+}
+
+fn is_oom_or_device_removed_line(lower: &str) -> bool {
+    lower.contains("dxgi_error_device_removed")
+        || lower.contains("dxgi_error_device_hung")
+        || lower.contains("device_removed")
+        || lower.contains("device_hung")
+        || lower.contains("e_outofmemory")
+        || lower.contains("outofmemory")
+        || lower.contains("out of video memory")
+        || lower.contains("out of memory")
+        || lower.contains("out-of-vram")
+        || lower.contains("0x8007000e")
+        || lower.contains("0x887a0005")
+        || lower.contains("0x887a0006")
+        || lower.contains("0x887a0007")
+}
+
+fn is_no_room_line(line: &str, lower: &str) -> bool {
+    no_room_nonzero_re().is_match(line)
+        || lack_of_room_nonzero_re().is_match(line)
+        || lower.contains("no room in the card's budget")
+        || (lower.contains("no_room")
+            && !lower.contains("no_room=0")
+            && !lower.contains("no_room = 0")
+            && !lower.contains("no_room: 0"))
+}
+
+fn is_crash_line(lower: &str) -> bool {
+    lower.contains("0xc0000005")
+        || lower.contains("0xc0000094")
+        || lower.contains("access violation")
+        || lower.contains("exception_access_violation")
+        || lower.contains("panicked at")
+        || lower.contains("unhandled exception")
+        || lower.contains("crashes.log")
+}
+
 fn extract_draws(line: &str) -> Option<u64> {
     if let Some(c) = draws_kv_re().captures(line) {
         return c[1].parse::<u64>().ok();
@@ -376,6 +426,46 @@ pub fn newest_victory_log_path(victory_home: &Path) -> Option<PathBuf> {
         .map(|f| PathBuf::from(f.path))
 }
 
+/// Finds the newest non-empty `crashes.log` written by `MiniVI` (checks `<data_dir>/*/crashes.log`,
+/// `<data_dir>/crashes.log`, `<victory_home>/logs/crashes.log`, and `<victory_home>/crashes.log`).
+pub fn find_latest_crashes_log(victory_home: &Path, data_dir: Option<&Path>) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = vec![
+        victory_home.join("logs").join("crashes.log"),
+        victory_home.join("crashes.log"),
+    ];
+
+    let effective_data = data_dir
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| victory_home.join("data"));
+    candidates.push(effective_data.join("crashes.log"));
+    if let Ok(entries) = std::fs::read_dir(&effective_data) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                candidates.push(path.join("crashes.log"));
+            }
+        }
+    }
+
+    candidates
+        .into_iter()
+        .filter_map(|p| {
+            let meta = std::fs::metadata(&p).ok()?;
+            if !meta.is_file() || meta.len() == 0 {
+                return None;
+            }
+            let modified = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            Some((modified, p))
+        })
+        .max_by_key(|(m, _)| *m)
+        .map(|(_, p)| p)
+}
+
 /// Scans log text for plain-English error patterns, in-world FPS windows (skipping
 /// loading/menu lines where `draws < 500`), peak VRAM vs budget, and median
 /// `preparing` / `GPU` / `copyback` frame timings.
@@ -413,8 +503,17 @@ pub fn analyze_log(text: &str) -> LogAnalysis {
 
     for line in text.lines() {
         let lower = line.to_ascii_lowercase();
+        let is_oom_or_removed = is_oom_or_device_removed_line(&lower);
+        let is_no_room = is_no_room_line(line, &lower);
+        let is_crash = is_crash_line(&lower);
 
-        if lower.contains("error") || lower.contains("fatal") || lower.contains("panic") {
+        if lower.contains("error")
+            || lower.contains("fatal")
+            || lower.contains("panic")
+            || is_oom_or_removed
+            || is_no_room
+            || is_crash
+        {
             error_count += 1;
         } else if lower.contains("warn") {
             warning_count += 1;
@@ -464,20 +563,24 @@ pub fn analyze_log(text: &str) -> LogAnalysis {
             }
         }
 
-        if lower.contains("dxgi_error_device_removed")
-            || lower.contains("dxgi_error_device_hung")
-            || lower.contains("e_outofmemory")
-            || lower.contains("out of video memory")
-            || lower.contains("out-of-vram")
-            || lower.contains("0x887a0005")
-            || lower.contains("0x887a0006")
-        {
+        if is_oom_or_removed {
             push_once(
                 "vram_or_device_removed",
                 DiagnosticSeverity::Error,
-                "GPU reset or ran out of video memory (VRAM)",
-                "The graphics driver reset the GPU or ran out of VRAM during the session.",
-                "Try lowering Resolution or switching to Series S in Settings, turning off Ray Tracing, or updating your GPU driver.",
+                "GPU reset or ran out of video memory (VRAM / OOM)",
+                "The graphics driver reset the GPU or ran out of memory (OUTOFMEMORY / DEVICE_REMOVED) during the session.",
+                "Try lowering Resolution or switching to Series S in Settings, turning off Ray Tracing, ensuring DRED is Off, or updating your GPU driver.",
+                line,
+            );
+        }
+
+        if is_no_room {
+            push_once(
+                "vram_no_room",
+                DiagnosticSeverity::Error,
+                "VRAM headroom exhausted (no_room / lack of room)",
+                "MiniVI reported GPU memory exhaustion (`no_room` / lack of card budget), which causes dropped pages or OOM crashes.",
+                "Lower Resolution or switch to Series S, turn off Ray Tracing / Frame Generation, and close GPU-heavy background apps.",
                 line,
             );
         }
@@ -535,18 +638,13 @@ pub fn analyze_log(text: &str) -> LogAnalysis {
             );
         }
 
-        if lower.contains("0xc0000005")
-            || lower.contains("0xc0000094")
-            || lower.contains("access violation")
-            || lower.contains("panicked at")
-            || lower.contains("unhandled exception")
-        {
+        if is_crash {
             push_once(
                 "crash_exception",
                 DiagnosticSeverity::Error,
                 "Unexpected crash or unhandled exception",
-                "The runtime stopped due to an internal crash or exception.",
-                "Use Export Report .zip below and submit a GitHub report so developers can inspect the sanitized log.",
+                "The runtime stopped due to an internal crash, exception, or crashes.log fault record.",
+                "Use Export Report .zip below and submit a GitHub report so developers can inspect the sanitized log and crashes.log.",
                 line,
             );
         }
@@ -728,5 +826,42 @@ INFO victory_gpu::host: the system changed the budget of the card's memory from 
             .iter()
             .any(|d| d.id == "d3d12_sdk_mismatch"));
         assert!(analysis.diagnostics.iter().any(|d| d.id == "missing_dll"));
+    }
+
+    #[test]
+    fn detects_oom_device_removed_no_room_and_crashes_log_as_errors() {
+        // Zero no_room / lack of room must NOT false-positive
+        let clean = "\
+INFO victory_gpu::copystat: passes that made none for lack of room: 0; the card: 4000 MB in use of a budget of 11400 MB
+WARN victory_gpu::memory: frame=10 no_room=0 held=200
+";
+        let clean_a = analyze_log(clean);
+        assert_eq!(clean_a.error_count, 0);
+        assert!(clean_a.diagnostics.is_empty());
+
+        // Real OOM / no_room > 0 / crashes.log lines without the literal word "error"
+        let oom_log = "\
+WARN victory_gpu::memory: frame=210 no_room=18 held=1024 title memory by address
+INFO victory_gpu::residency: CreateCommittedResource failed with OUTOFMEMORY (0x8007000E)
+INFO victory_loader: wrote fault details to crashes.log
+";
+        let a = analyze_log(oom_log);
+        assert!(a.error_count >= 3, "OOM/no_room/crashes.log must never report 0 errors");
+        assert!(a.diagnostics.iter().any(|d| d.id == "vram_no_room"));
+        assert!(a.diagnostics.iter().any(|d| d.id == "vram_or_device_removed"));
+        assert!(a.diagnostics.iter().any(|d| d.id == "crash_exception"));
+    }
+
+    #[test]
+    fn finds_crashes_log_inside_data_title_subdir() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("victory");
+        let title_data = home.join("data").join("4D530842");
+        std::fs::create_dir_all(&title_data).unwrap();
+        let crash_path = title_data.join("crashes.log");
+        std::fs::write(&crash_path, "EXCEPTION_ACCESS_VIOLATION at 0x00000000\n").unwrap();
+
+        let found = find_latest_crashes_log(&home, None).expect("should find crashes.log");
+        assert_eq!(found, crash_path);
     }
 }
