@@ -55,6 +55,7 @@ pub struct BootstrapState {
     pub victory_logs: Vec<LogFileSummary>,
     pub victory_home_path: String,
     pub launcher_version: String,
+    pub initial_tab: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -101,10 +102,22 @@ async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapStat
     };
     let victory_logs = list_victory_logs();
     let runtime_home = primary_runtime_home(active_exe.as_deref());
+    let initial_tab = std::env::args()
+        .skip_while(|a| a != "--tab")
+        .nth(1)
+        .filter(|t| matches!(t.as_str(), "play" | "setup" | "settings" | "logs"));
+    let theme_override = std::env::args()
+        .skip_while(|a| a != "--theme")
+        .nth(1)
+        .filter(|t| matches!(t.as_str(), "dark" | "light"));
+    let mut cfg_out = cfg;
+    if let Some(t) = theme_override {
+        cfg_out.theme = t;
+    }
     Ok(BootstrapState {
         hardware: state.hardware.clone(),
         recommendation: state.recommendation.clone(),
-        config: cfg,
+        config: cfg_out,
         preflight,
         toolchain,
         process_status: status,
@@ -112,6 +125,7 @@ async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapStat
         victory_logs,
         victory_home_path: runtime_home.to_string_lossy().into_owned(),
         launcher_version: env!("CARGO_PKG_VERSION").to_owned(),
+        initial_tab,
     })
 }
 

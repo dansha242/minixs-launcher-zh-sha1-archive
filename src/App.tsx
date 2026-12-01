@@ -73,6 +73,9 @@ export default function App() {
         const boot = await api.getBootstrapState();
         if (!active) return;
         setState(boot);
+        if (boot.initial_tab) {
+          setActiveTab(boot.initial_tab);
+        }
         document.documentElement.setAttribute(
           "data-theme",
           boot.config.theme === "light" ? "light" : "dark"
@@ -131,8 +134,18 @@ export default function App() {
 
     refreshCommits();
 
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!e.ctrlKey || e.altKey || e.metaKey) return;
+      if (e.key === "1") setActiveTab("play");
+      else if (e.key === "2") setActiveTab("setup");
+      else if (e.key === "3") setActiveTab("settings");
+      else if (e.key === "4") setActiveTab("logs");
+    };
+    window.addEventListener("keydown", onKeyDown);
+
     return () => {
       active = false;
+      window.removeEventListener("keydown", onKeyDown);
       unlisteners.forEach((u) => u());
     };
   }, [refreshCommits]);

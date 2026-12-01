@@ -203,6 +203,7 @@ export interface BootstrapState {
   victory_logs: LogFileSummary[];
   victory_home_path: string;
   launcher_version: string;
+  initial_tab: NavTab | null;
 }
 
 export interface ConfigAndPreflight {

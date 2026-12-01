@@ -83,7 +83,6 @@ export function SetupView({
   preflight,
   processStatus,
   sessionLogs,
-  victoryHomePath,
   onPickTitleDir,
   onRefreshPreflight,
   onRunHelper,
@@ -164,8 +163,9 @@ export function SetupView({
               <span>2. Runtime Dependencies & Shader Preload</span>
             </h2>
             <p className="card-desc">
-              Checks <span className="mono">{victoryHomePath}</span> and runtime DLLs beside{" "}
-              <span className="mono">victory.exe</span>, with one-click helpers wrapping built-in commands.
+              Checks <span className="mono">%LOCALAPPDATA%\minivi</span> /{" "}
+              <span className="mono">%LOCALAPPDATA%\victory</span> and runtime DLLs beside the
+              active build, with one-click helpers wrapping built-in commands.
             </p>
           </div>
           {isBusy && (

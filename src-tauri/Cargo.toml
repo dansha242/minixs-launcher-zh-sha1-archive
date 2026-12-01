@@ -34,5 +34,9 @@ windows = { version = "0.58", features = [
     "Win32_Foundation",
 ] }
 
+[features]
+# Enabled automatically by `tauri build` or via `cargo build --release --features custom-protocol`
+custom-protocol = ["tauri/custom-protocol"]
+
 [dev-dependencies]
 tempfile = "3"

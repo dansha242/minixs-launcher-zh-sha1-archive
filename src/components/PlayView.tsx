@@ -264,16 +264,20 @@ export function PlayView({
             </div>
           </div>
 
-          <div style={{ textAlign: "right" }}>
-            {activeBuild && (
-              <div className="mono" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
-                SHA-256 {activeBuild.sha256.slice(0, 12)}
-              </div>
-            )}
-            <div style={{ fontSize: 12.5, color: "var(--text-secondary)", marginTop: 2 }}>
-              {processStatus.message}
+          {(activeBuild || processStatus.phase !== "idle") && (
+            <div style={{ textAlign: "right", marginLeft: "auto" }}>
+              {activeBuild && (
+                <div className="mono" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                  SHA-256 {activeBuild.sha256.slice(0, 12)}
+                </div>
+              )}
+              {processStatus.phase !== "idle" && (
+                <div style={{ fontSize: 12.5, color: "var(--text-secondary)", marginTop: 2 }}>
+                  {processStatus.message}
+                </div>
+              )}
             </div>
-          </div>
+          )}
         </div>
 
         <div className="pill-row">
