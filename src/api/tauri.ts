@@ -1,0 +1,85 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { openUrl } from "@tauri-apps/plugin-opener";
+
+import type {
+  BootstrapState,
+  BuildToolchainStatus,
+  ConfigAndPreflight,
+  LauncherConfig,
+  LaunchSettings,
+  LogAnalysis,
+  LogFileSummary,
+  LogReadResult,
+  PreflightReport,
+  ProcessLogLine,
+  ProcessStatusPayload,
+  ReportBundleResult,
+  ReportPreview,
+  SourceBuildProgress,
+  SourceCommitInfo,
+} from "../types/launcher";
+
+export const api = {
+  getBootstrapState: () => invoke<BootstrapState>("get_bootstrap_state"),
+  refreshPreflight: () => invoke<PreflightReport>("refresh_preflight"),
+  getToolchainStatus: () => invoke<BuildToolchainStatus>("get_toolchain_status"),
+  setTitleDir: (dir: string) => invoke<ConfigAndPreflight>("set_title_dir", { dir }),
+  saveLaunchSettings: (settings: LaunchSettings) =>
+    invoke<LauncherConfig>("save_launch_settings", { settings }),
+  resetToRecommended: () => invoke<LauncherConfig>("reset_to_recommended"),
+  setTheme: (theme: "dark" | "light") => invoke<LauncherConfig>("set_theme", { theme }),
+  setCustomRedactions: (terms: string[]) =>
+    invoke<LauncherConfig>("set_custom_redactions", { terms }),
+
+  fetchSourceCommits: () => invoke<SourceCommitInfo[]>("fetch_source_commits"),
+  buildFromSource: (profile: "release" | "diag") =>
+    invoke<ConfigAndPreflight>("build_from_source", { profile }),
+  addLocalBuild: (exePath: string, label?: string) =>
+    invoke<ConfigAndPreflight>("add_local_build", { exePath, label: label ?? null }),
+  selectActiveBuild: (buildId: string) =>
+    invoke<ConfigAndPreflight>("select_active_build", { buildId }),
+  removeBuild: (buildId: string) =>
+    invoke<ConfigAndPreflight>("remove_build", { buildId }),
+
+  launchPlay: () => invoke<void>("launch_play"),
+  runHelper: (action: string) => invoke<void>("run_helper", { action }),
+  stopProcess: () => invoke<void>("stop_process"),
+  clearSessionLogs: () => invoke<void>("clear_session_logs"),
+
+  listLogs: () => invoke<LogFileSummary[]>("list_logs"),
+  readVictoryLog: (path: string) => invoke<LogReadResult>("read_victory_log", { path }),
+  analyzeCurrentLogs: (logText: string) =>
+    invoke<LogAnalysis>("analyze_current_logs", { logText }),
+
+  getReportPreview: () => invoke<ReportPreview>("get_report_preview"),
+  exportReportBundle: () => invoke<ReportBundleResult>("export_report_bundle"),
+  openVictoryLogsFolder: () => invoke<void>("open_victory_logs_folder"),
+
+  pickFolder: async (title: string): Promise<string | null> => {
+    const selected = await openDialog({ directory: true, multiple: false, title });
+    return typeof selected === "string" ? selected : null;
+  },
+
+  pickBuildExe: async (): Promise<string | null> => {
+    const selected = await openDialog({
+      directory: false,
+      multiple: false,
+      title: "Select local victory.exe (or test stub)",
+      filters: [{ name: "Executable or Script", extensions: ["exe", "bat", "cmd"] }],
+    });
+    return typeof selected === "string" ? selected : null;
+  },
+
+  openExternalUrl: (url: string) => openUrl(url),
+
+  onProcessLog: (cb: (line: ProcessLogLine) => void): Promise<UnlistenFn> =>
+    listen<ProcessLogLine>("process-log", (e) => cb(e.payload)),
+
+  onProcessStatus: (cb: (status: ProcessStatusPayload) => void): Promise<UnlistenFn> =>
+    listen<ProcessStatusPayload>("process-status", (e) => cb(e.payload)),
+
+  onSourceBuildProgress: (cb: (ev: SourceBuildProgress) => void): Promise<UnlistenFn> =>
+    listen<SourceBuildProgress>("source-build-progress", (e) => cb(e.payload)),
+};

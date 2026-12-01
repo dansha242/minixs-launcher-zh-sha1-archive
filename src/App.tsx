@@ -1,0 +1,464 @@
+import { useCallback, useEffect, useState } from "react";
+
+import { api } from "./api/tauri";
+import { LogsReportView } from "./components/LogsReportView";
+import { PlayView } from "./components/PlayView";
+import { SettingsView } from "./components/SettingsView";
+import { SetupView } from "./components/SetupView";
+import { Sidebar } from "./components/Sidebar";
+import type {
+  BootstrapState,
+  LaunchSettings,
+  LogAnalysis,
+  NavTab,
+  ReportPreview,
+  SourceBuildProgress,
+  SourceCommitInfo,
+} from "./types/launcher";
+
+export default function App() {
+  const [state, setState] = useState<BootstrapState | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<NavTab>("play");
+
+  const [commits, setCommits] = useState<SourceCommitInfo[]>([]);
+  const [commitsLoading, setCommitsLoading] = useState(false);
+  const [commitsError, setCommitsError] = useState<string | null>(null);
+  const [buildProgress, setBuildProgress] = useState<SourceBuildProgress | null>(null);
+
+  const [selectedLogPath, setSelectedLogPath] = useState<string>("");
+  const [selectedLogContent, setSelectedLogContent] = useState<string>("");
+  const [logAnalysis, setLogAnalysis] = useState<LogAnalysis | null>(null);
+  const [reportPreview, setReportPreview] = useState<ReportPreview | null>(null);
+
+  const [toast, setToast] = useState<string | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    setTimeout(() => {
+      setToast((prev) => (prev === msg ? null : prev));
+    }, 4200);
+  }, []);
+
+  const refreshCommits = useCallback(async () => {
+    setCommitsLoading(true);
+    setCommitsError(null);
+    try {
+      const list = await api.fetchSourceCommits();
+      setCommits(list);
+    } catch (e) {
+      setCommitsError(String(e));
+    } finally {
+      setCommitsLoading(false);
+    }
+  }, []);
+
+  const refreshReportPreview = useCallback(async () => {
+    try {
+      const preview = await api.getReportPreview();
+      setReportPreview(preview);
+    } catch {
+      // Non-fatal
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const unlisteners: (() => void)[] = [];
+
+    (async () => {
+      try {
+        const boot = await api.getBootstrapState();
+        if (!active) return;
+        setState(boot);
+        document.documentElement.setAttribute(
+          "data-theme",
+          boot.config.theme === "light" ? "light" : "dark"
+        );
+      } catch (e) {
+        if (active) setLoadError(String(e));
+      }
+
+      unlisteners.push(
+        await api.onProcessLog((line) => {
+          setState((prev) => {
+            if (!prev) return prev;
+            const nextLogs = [...prev.session_logs, line];
+            if (nextLogs.length > 5000) nextLogs.splice(0, nextLogs.length - 5000);
+            return { ...prev, session_logs: nextLogs };
+          });
+        })
+      );
+
+      unlisteners.push(
+        await api.onProcessStatus((status) => {
+          setState((prev) => (prev ? { ...prev, process_status: status } : prev));
+          if (status.phase === "exited_ok" || status.phase === "exited_with_error") {
+            api
+              .refreshPreflight()
+              .then((preflight) =>
+                setState((prev) => (prev ? { ...prev, preflight } : prev))
+              )
+              .catch(() => {});
+            api
+              .listLogs()
+              .then((victory_logs) =>
+                setState((prev) => (prev ? { ...prev, victory_logs } : prev))
+              )
+              .catch(() => {});
+          }
+        })
+      );
+
+      unlisteners.push(
+        await api.onSourceBuildProgress((ev) => {
+          setBuildProgress(ev);
+          if (ev.stage === "complete" || ev.stage === "error") {
+            setTimeout(() => setBuildProgress(null), 3000);
+          }
+        })
+      );
+    })();
+
+    refreshCommits();
+
+    return () => {
+      active = false;
+      unlisteners.forEach((u) => u());
+    };
+  }, [refreshCommits]);
+
+  useEffect(() => {
+    if (!state || activeTab !== "logs") return;
+    refreshReportPreview();
+    if (selectedLogPath === "") {
+      const text = state.session_logs.map((l) => l.text).join("\n");
+      api
+        .analyzeCurrentLogs(text)
+        .then(setLogAnalysis)
+        .catch(() => {});
+    }
+  }, [activeTab, selectedLogPath, state?.session_logs.length, refreshReportPreview]);
+
+  if (loadError) {
+    return (
+      <div style={{ padding: 32 }}>
+        <h2>MiniVI Launcher failed to initialize</h2>
+        <p className="mono">{loadError}</p>
+      </div>
+    );
+  }
+
+  if (!state) {
+    return (
+      <div
+        style={{
+          height: "100vh",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          color: "var(--text-secondary)",
+        }}
+      >
+        Detecting hardware and loading configuration...
+      </div>
+    );
+  }
+
+  const theme: "dark" | "light" = state.config.theme === "light" ? "light" : "dark";
+
+  const handleToggleTheme = async () => {
+    const next = theme === "dark" ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", next);
+    const config = await api.setTheme(next);
+    setState((prev) => (prev ? { ...prev, config } : prev));
+  };
+
+  const handlePickTitleDir = async () => {
+    const dir = await api.pickFolder("Select folder containing game_scarlett_master.exe");
+    if (!dir) return;
+    try {
+      const res = await api.setTitleDir(dir);
+      setState((prev) =>
+        prev ? { ...prev, config: res.config, preflight: res.preflight } : prev
+      );
+      showToast(
+        res.preflight.title_dir_valid
+          ? "Title folder verified."
+          : "game_scarlett_master.exe was not found in that folder."
+      );
+    } catch (e) {
+      showToast(`Could not save folder: ${e}`);
+    }
+  };
+
+  const handleAddLocalBuild = async () => {
+    const file = await api.pickBuildExe();
+    if (!file) return;
+    try {
+      const res = await api.addLocalBuild(file);
+      setState((prev) =>
+        prev ? { ...prev, config: res.config, preflight: res.preflight } : prev
+      );
+      showToast("Added local build and set it as active.");
+    } catch (e) {
+      showToast(`Could not register build: ${e}`);
+    }
+  };
+
+  const handleSelectBuild = async (buildId: string) => {
+    try {
+      const res = await api.selectActiveBuild(buildId);
+      setState((prev) =>
+        prev ? { ...prev, config: res.config, preflight: res.preflight } : prev
+      );
+    } catch (e) {
+      showToast(`Could not switch build: ${e}`);
+    }
+  };
+
+  const handleRemoveBuild = async (buildId: string) => {
+    try {
+      const res = await api.removeBuild(buildId);
+      setState((prev) =>
+        prev ? { ...prev, config: res.config, preflight: res.preflight } : prev
+      );
+    } catch (e) {
+      showToast(`Could not remove build: ${e}`);
+    }
+  };
+
+  const handleBuildFromSource = async (profile: "release" | "diag") => {
+    try {
+      const res = await api.buildFromSource(profile);
+      const toolchain = await api.getToolchainStatus();
+      setState((prev) =>
+        prev ? { ...prev, config: res.config, preflight: res.preflight, toolchain } : prev
+      );
+      showToast("Built MiniVI from source and set it as active.");
+    } catch (e) {
+      setBuildProgress(null);
+      showToast(`Source build failed: ${e}`);
+    }
+  };
+
+  const handleRefreshToolchain = async () => {
+    try {
+      const toolchain = await api.getToolchainStatus();
+      setState((prev) => (prev ? { ...prev, toolchain } : prev));
+      showToast(
+        toolchain.ready_to_build
+          ? "Local build toolchain is ready."
+          : "Some build tools are still missing."
+      );
+    } catch (e) {
+      showToast(`Toolchain check failed: ${e}`);
+    }
+  };
+
+  const handleLaunchPlay = async () => {
+    try {
+      await api.launchPlay();
+    } catch (e) {
+      showToast(`Launch failed: ${e}`);
+    }
+  };
+
+  const handleRunHelper = async (action: string) => {
+    try {
+      await api.runHelper(action);
+      showToast(`Started ${action}...`);
+    } catch (e) {
+      showToast(`Could not start ${action}: ${e}`);
+    }
+  };
+
+  const handleStopProcess = async () => {
+    try {
+      await api.stopProcess();
+    } catch (e) {
+      showToast(`Could not stop process: ${e}`);
+    }
+  };
+
+  const handleUpdateSettings = async (next: LaunchSettings) => {
+    setState((prev) =>
+      prev ? { ...prev, config: { ...prev.config, launch_settings: next } } : prev
+    );
+    try {
+      const config = await api.saveLaunchSettings(next);
+      setState((prev) => (prev ? { ...prev, config } : prev));
+    } catch (e) {
+      showToast(`Could not save settings: ${e}`);
+    }
+  };
+
+  const handleResetRecommended = async () => {
+    try {
+      const config = await api.resetToRecommended();
+      setState((prev) => (prev ? { ...prev, config } : prev));
+      showToast("Settings reset to hardware-recommended defaults.");
+    } catch (e) {
+      showToast(`Reset failed: ${e}`);
+    }
+  };
+
+  const handleSelectLogSource = async (path: string) => {
+    setSelectedLogPath(path);
+    if (path === "") {
+      setSelectedLogContent("");
+      return;
+    }
+    try {
+      const res = await api.readVictoryLog(path);
+      setSelectedLogContent(res.content);
+      setLogAnalysis(res.analysis);
+    } catch (e) {
+      showToast(`Could not read log file: ${e}`);
+    }
+  };
+
+  const handleRefreshLogs = async () => {
+    try {
+      const victory_logs = await api.listLogs();
+      setState((prev) => (prev ? { ...prev, victory_logs } : prev));
+      if (selectedLogPath) {
+        const res = await api.readVictoryLog(selectedLogPath);
+        setSelectedLogContent(res.content);
+        setLogAnalysis(res.analysis);
+      }
+      await refreshReportPreview();
+    } catch (e) {
+      showToast(`Could not refresh logs: ${e}`);
+    }
+  };
+
+  const handleExportZip = async () => {
+    try {
+      const res = await api.exportReportBundle();
+      setReportPreview({
+        markdown_summary: res.markdown_summary,
+        github_issue_url: res.github_issue_url,
+      });
+      showToast(
+        `Exported sanitized report (${res.included_files.length} files) and revealed in Explorer.`
+      );
+    } catch (e) {
+      showToast(`Export failed: ${e}`);
+    }
+  };
+
+  const handleCopySummary = async () => {
+    const preview = await api.getReportPreview();
+    setReportPreview(preview);
+    await navigator.clipboard.writeText(preview.markdown_summary);
+    showToast("Sanitized Markdown summary copied to clipboard.");
+  };
+
+  const handleSubmitGithubIssue = async () => {
+    try {
+      const preview = await api.getReportPreview();
+      setReportPreview(preview);
+      await api.openExternalUrl(preview.github_issue_url);
+    } catch (e) {
+      showToast(`Could not open GitHub: ${e}`);
+    }
+  };
+
+  return (
+    <div className="app-shell">
+      <Sidebar
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        theme={theme}
+        onToggleTheme={handleToggleTheme}
+        preflight={state.preflight}
+        processStatus={state.process_status}
+      />
+
+      <main className="main-content">
+        {activeTab === "play" && (
+          <PlayView
+            hardware={state.hardware}
+            config={state.config}
+            preflight={state.preflight}
+            toolchain={state.toolchain}
+            processStatus={state.process_status}
+            commits={commits}
+            commitsLoading={commitsLoading}
+            commitsError={commitsError}
+            buildProgress={buildProgress}
+            onLaunchPlay={handleLaunchPlay}
+            onStopProcess={handleStopProcess}
+            onSelectBuild={handleSelectBuild}
+            onAddLocalBuild={handleAddLocalBuild}
+            onRemoveBuild={handleRemoveBuild}
+            onFetchCommits={refreshCommits}
+            onBuildFromSource={handleBuildFromSource}
+            onRefreshToolchain={handleRefreshToolchain}
+            onOpenExternalUrl={(url) => api.openExternalUrl(url).catch(() => {})}
+            onNavigate={setActiveTab}
+          />
+        )}
+
+        {activeTab === "setup" && (
+          <SetupView
+            hardware={state.hardware}
+            config={state.config}
+            preflight={state.preflight}
+            processStatus={state.process_status}
+            sessionLogs={state.session_logs}
+            victoryHomePath={state.victory_home_path}
+            onPickTitleDir={handlePickTitleDir}
+            onRefreshPreflight={async () => {
+              const preflight = await api.refreshPreflight();
+              setState((prev) => (prev ? { ...prev, preflight } : prev));
+              showToast("Preflight checks updated.");
+            }}
+            onRunHelper={handleRunHelper}
+            onStopProcess={handleStopProcess}
+          />
+        )}
+
+        {activeTab === "settings" && (
+          <SettingsView
+            hardware={state.hardware}
+            recommendation={state.recommendation}
+            settings={state.config.launch_settings}
+            onUpdateSettings={handleUpdateSettings}
+            onResetRecommended={handleResetRecommended}
+          />
+        )}
+
+        {activeTab === "logs" && (
+          <LogsReportView
+            sessionLogs={state.session_logs}
+            victoryLogs={state.victory_logs}
+            selectedLogPath={selectedLogPath}
+            selectedLogContent={selectedLogContent}
+            analysis={logAnalysis}
+            reportPreview={reportPreview}
+            customRedactions={state.config.custom_redactions}
+            onSelectLogSource={handleSelectLogSource}
+            onRefreshLogs={handleRefreshLogs}
+            onClearSessionLogs={async () => {
+              await api.clearSessionLogs();
+              setState((prev) => (prev ? { ...prev, session_logs: [] } : prev));
+            }}
+            onExportZip={handleExportZip}
+            onCopySummary={handleCopySummary}
+            onSubmitGithubIssue={handleSubmitGithubIssue}
+            onOpenLogsFolder={() => api.openVictoryLogsFolder().catch(() => {})}
+            onUpdateCustomRedactions={async (terms) => {
+              const config = await api.setCustomRedactions(terms);
+              setState((prev) => (prev ? { ...prev, config } : prev));
+              refreshReportPreview();
+            }}
+          />
+        )}
+      </main>
+
+      {toast && <div className="toast">{toast}</div>}
+    </div>
+  );
+}

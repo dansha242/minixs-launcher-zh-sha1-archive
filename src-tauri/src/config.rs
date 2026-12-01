@@ -1,0 +1,406 @@
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EnvOverride {
+    pub key: String,
+    pub value: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LaunchSettings {
+    /// `"series-s"` or `"series-x"`
+    pub console_profile: String,
+    /// Series X output preset: `"1440"`, `"1080to1440"`, or `"4k"`
+    pub resolution: String,
+    /// Series S scene height: `"1080"`, `"720"`, `"626"`, or `"540"`
+    pub series_s_res: String,
+    /// `"dlss"`, `"fsr"`, or `"off"`
+    pub upscaler: String,
+    /// `"dlaa"`, `"quality"`, `"balanced"`, `"performance"`, or `"off"`
+    pub dlss_mode: String,
+    /// `"off"`, `"auto"`, `"2x"`, `"3x"`, `"4x"`
+    pub frame_gen: String,
+    /// `"auto"`, `"dlss"`, or `"fsr"`
+    pub frame_gen_type: String,
+    /// Passes `--framegen-ready` so frame generation can be toggled in the F1 menu.
+    pub frame_gen_ready: bool,
+    /// Enables ray tracing switches (`VICTORY_BVH_BUILDER=1`, `VICTORY_RAYS=1`, etc.).
+    pub ray_tracing: bool,
+    /// Starts in fullscreen (`VICTORY_FULLSCREEN=1`).
+    pub fullscreen: bool,
+    /// Shows the F3 stats overlay on start (`VICTORY_OVERLAY=1`).
+    pub stats_overlay: bool,
+    /// Max FPS cap (`1000` = uncapped).
+    pub fps_limit: u32,
+    /// Runs `victory preload` before launching (`--preload`).
+    pub preload_before_launch: bool,
+    /// Extra user-defined `VICTORY_*` overrides passed via `--set KEY=VALUE`.
+    pub extra_vars: Vec<EnvOverride>,
+}
+
+impl Default for LaunchSettings {
+    fn default() -> Self {
+        Self {
+            console_profile: "series-x".to_owned(),
+            resolution: "1440".to_owned(),
+            series_s_res: "720".to_owned(),
+            upscaler: "dlss".to_owned(),
+            dlss_mode: "quality".to_owned(),
+            frame_gen: "off".to_owned(),
+            frame_gen_type: "auto".to_owned(),
+            frame_gen_ready: false,
+            ray_tracing: false,
+            fullscreen: false,
+            stats_overlay: false,
+            fps_limit: 1000,
+            preload_before_launch: false,
+            extra_vars: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstalledBuild {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub exe_path: String,
+    pub source: String, // "github" | "local"
+    pub sha256: String,
+    pub installed_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LauncherConfig {
+    pub title_dir: Option<String>,
+    pub active_build_id: Option<String>,
+    pub builds: Vec<InstalledBuild>,
+    pub launch_settings: LaunchSettings,
+    pub auto_settings_applied: bool,
+    pub theme: String,
+    pub custom_redactions: Vec<String>,
+}
+
+impl Default for LauncherConfig {
+    fn default() -> Self {
+        Self {
+            title_dir: None,
+            active_build_id: None,
+            builds: Vec::new(),
+            launch_settings: LaunchSettings::default(),
+            auto_settings_applied: false,
+            theme: "dark".to_owned(),
+            custom_redactions: Vec::new(),
+        }
+    }
+}
+
+impl LauncherConfig {
+    pub fn active_build(&self) -> Option<&InstalledBuild> {
+        let id = self.active_build_id.as_deref()?;
+        self.builds.iter().find(|b| b.id == id)
+    }
+
+    pub fn title_exe_path(&self) -> Option<PathBuf> {
+        let dir = self.title_dir.as_deref()?;
+        Some(PathBuf::from(dir).join("game_scarlett_master.exe"))
+    }
+}
+
+/// Returns `%LOCALAPPDATA%\minivi-launcher` (or temp fallback).
+pub fn launcher_data_dir() -> PathBuf {
+    if let Ok(override_dir) = std::env::var("MINIVI_LAUNCHER_HOME") {
+        if !override_dir.trim().is_empty() {
+            return PathBuf::from(override_dir);
+        }
+    }
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("minivi-launcher")
+}
+
+/// Returns `%LOCALAPPDATA%\victory` (respecting `VICTORY_HOME`, matching `victory play`).
+pub fn victory_home_dir() -> PathBuf {
+    if let Ok(home) = std::env::var("VICTORY_HOME") {
+        if !home.trim().is_empty() {
+            return PathBuf::from(home);
+        }
+    }
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("victory")
+}
+
+pub fn config_file_path() -> PathBuf {
+    launcher_data_dir().join("config.json")
+}
+
+pub fn load_config_from(path: &Path) -> LauncherConfig {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<LauncherConfig>(&raw).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_config_to(path: &Path, cfg: &LauncherConfig) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
+    }
+    let json = serde_json::to_string_pretty(cfg)?;
+    std::fs::write(path, json).with_context(|| format!("writing {}", path.display()))?;
+    Ok(())
+}
+
+/// Computes SHA-256 hex digest of a file on disk.
+pub fn file_sha256(path: &Path) -> Result<String> {
+    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let mut hasher = Sha256::new();
+    hasher.update(&bytes);
+    let digest = hasher.finalize();
+    Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Translates `LaunchSettings` into exact `victory play` CLI arguments.
+pub fn build_play_args(title_exe: &Path, settings: &LaunchSettings) -> Vec<String> {
+    let mut args = vec![
+        "play".to_owned(),
+        title_exe.to_string_lossy().into_owned(),
+    ];
+
+    if settings.console_profile == "series-s" {
+        args.push("--series-s".to_owned());
+    } else {
+        args.push("--res".to_owned());
+        args.push(settings.resolution.clone());
+    }
+
+    let effective_dlss = match settings.upscaler.as_str() {
+        "dlss" => {
+            if matches!(
+                settings.dlss_mode.as_str(),
+                "dlaa" | "quality" | "balanced" | "performance"
+            ) {
+                settings.dlss_mode.as_str()
+            } else {
+                "quality"
+            }
+        }
+        _ => "off",
+    };
+    args.push("--dlss".to_owned());
+    args.push(effective_dlss.to_owned());
+
+    let fg_multiplier: Option<u32> = match settings.frame_gen.as_str() {
+        "auto" | "2x" => Some(2),
+        "3x" => Some(3),
+        "4x" => Some(4),
+        "5x" => Some(5),
+        "6x" => Some(6),
+        _ => None,
+    };
+    if let Some(mult) = fg_multiplier {
+        args.push("--framegen".to_owned());
+        args.push(mult.to_string());
+    } else if settings.frame_gen_ready {
+        args.push("--framegen-ready".to_owned());
+    }
+
+    let fg_type = match settings.frame_gen_type.as_str() {
+        "dlss" | "fsr" | "auto" => settings.frame_gen_type.as_str(),
+        _ => "auto",
+    };
+    args.push("--fg-type".to_owned());
+    args.push(fg_type.to_owned());
+
+    let fps = settings.fps_limit.clamp(1, 1000);
+    args.push("--fps".to_owned());
+    args.push(fps.to_string());
+
+    if settings.preload_before_launch {
+        args.push("--preload".to_owned());
+    }
+
+    if settings.upscaler == "fsr" {
+        args.push("--set".to_owned());
+        args.push("VICTORY_UPSCALER=6".to_owned());
+    }
+
+    if settings.ray_tracing {
+        for kv in [
+            "VICTORY_BVH_BUILDER=1",
+            "VICTORY_RAYS=1",
+            "VICTORY_FIRSTLANE_OWN=1",
+            "VICTORY_AMBIENT_RT=0.5,2.0,0.8",
+        ] {
+            args.push("--set".to_owned());
+            args.push(kv.to_owned());
+        }
+    }
+
+    if settings.fullscreen {
+        args.push("--set".to_owned());
+        args.push("VICTORY_FULLSCREEN=1".to_owned());
+    }
+
+    if settings.stats_overlay {
+        args.push("--set".to_owned());
+        args.push("VICTORY_OVERLAY=1".to_owned());
+    }
+
+    for ov in &settings.extra_vars {
+        let key = ov.key.trim();
+        if ov.enabled && !key.is_empty() && key.starts_with("VICTORY_") {
+            args.push("--set".to_owned());
+            args.push(format!("{key}={}", ov.value.trim()));
+        }
+    }
+
+    args
+}
+
+/// Syncs `VICTORY_MENU_*` keys in `%LOCALAPPDATA%\victory\victory-settings.txt` so that
+/// previously saved F1 menu preferences do not silently override the launcher's chosen settings.
+/// Unrelated F1 menu keys are preserved intact.
+pub fn sync_victory_menu_file(victory_home: &Path, settings: &LaunchSettings) -> Result<()> {
+    let menu_path = victory_home.join("victory-settings.txt");
+    if !menu_path.is_file() {
+        // If no F1 menu file exists yet, CLI flags already control everything cleanly.
+        return Ok(());
+    }
+
+    let raw = std::fs::read_to_string(&menu_path).unwrap_or_default();
+    let mut entries: BTreeMap<String, String> = BTreeMap::new();
+    for line in raw.lines() {
+        if let Some((k, v)) = line.split_once('=') {
+            let k = k.trim();
+            if k.starts_with("VICTORY_") {
+                entries.insert(k.to_owned(), v.trim().to_owned());
+            }
+        }
+    }
+
+    entries.insert(
+        "VICTORY_MENU_CONSOLE".to_owned(),
+        if settings.console_profile == "series-s" {
+            "series-s".to_owned()
+        } else {
+            "series-x".to_owned()
+        },
+    );
+    entries.insert("VICTORY_MENU_RES".to_owned(), settings.resolution.clone());
+    entries.insert(
+        "VICTORY_MENU_S_RES".to_owned(),
+        settings.series_s_res.clone(),
+    );
+    entries.insert(
+        "VICTORY_MENU_DLSS".to_owned(),
+        if settings.upscaler == "dlss" {
+            settings.dlss_mode.clone()
+        } else {
+            "off".to_owned()
+        },
+    );
+    let fg_num = match settings.frame_gen.as_str() {
+        "auto" | "2x" => "2",
+        "3x" => "3",
+        "4x" => "4",
+        "5x" => "5",
+        "6x" => "6",
+        _ => "0",
+    };
+    entries.insert("VICTORY_MENU_FRAMEGEN".to_owned(), fg_num.to_owned());
+    entries.insert(
+        "VICTORY_MENU_FG_TYPE".to_owned(),
+        settings.frame_gen_type.clone(),
+    );
+    entries.insert(
+        "VICTORY_MENU_FPS".to_owned(),
+        settings.fps_limit.clamp(1, 1000).to_string(),
+    );
+
+    if settings.ray_tracing {
+        entries.insert("VICTORY_BVH_BUILDER".to_owned(), "1".to_owned());
+    } else if entries.contains_key("VICTORY_BVH_BUILDER") {
+        entries.insert("VICTORY_BVH_BUILDER".to_owned(), String::new());
+    }
+
+    let mut content = String::from("# Synced by MiniVI Launcher (F1 menu keys preserved)\r\n");
+    for (k, v) in entries {
+        content.push_str(&format!("{k}={v}\r\n"));
+    }
+    std::fs::write(&menu_path, content)
+        .with_context(|| format!("updating {}", menu_path.display()))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_play_args_matches_victory_cli() {
+        let mut s = LaunchSettings::default();
+        s.console_profile = "series-s".to_owned();
+        s.upscaler = "dlss".to_owned();
+        s.dlss_mode = "balanced".to_owned();
+        s.frame_gen = "2x".to_owned();
+        s.frame_gen_type = "auto".to_owned();
+        s.ray_tracing = true;
+        s.fullscreen = true;
+        s.stats_overlay = true;
+        s.fps_limit = 60;
+        s.extra_vars.push(EnvOverride {
+            key: "VICTORY_SKIP_BINK".to_owned(),
+            value: "1".to_owned(),
+            enabled: true,
+        });
+        s.extra_vars.push(EnvOverride {
+            key: "VICTORY_DISABLED".to_owned(),
+            value: "1".to_owned(),
+            enabled: false,
+        });
+
+        let args = build_play_args(Path::new(r"D:\Title\game_scarlett_master.exe"), &s);
+        assert_eq!(args[0], "play");
+        assert!(args.contains(&"--series-s".to_owned()));
+        assert!(args.windows(2).any(|w| w == ["--dlss", "balanced"]));
+        assert!(args.windows(2).any(|w| w == ["--framegen", "2"]));
+        assert!(args.windows(2).any(|w| w == ["--fps", "60"]));
+        assert!(args.contains(&"VICTORY_BVH_BUILDER=1".to_owned()));
+        assert!(args.contains(&"VICTORY_FULLSCREEN=1".to_owned()));
+        assert!(args.contains(&"VICTORY_OVERLAY=1".to_owned()));
+        assert!(args.contains(&"VICTORY_SKIP_BINK=1".to_owned()));
+        assert!(!args.iter().any(|a| a.contains("VICTORY_DISABLED")));
+    }
+
+    #[test]
+    fn sync_victory_menu_preserves_custom_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("victory-settings.txt");
+        std::fs::write(
+            &file,
+            "VICTORY_MENU_CONSOLE=series-s\r\nVICTORY_MNK=1\r\nVICTORY_AMBIENT=0.9\r\n",
+        )
+        .unwrap();
+
+        let mut s = LaunchSettings::default();
+        s.console_profile = "series-x".to_owned();
+        s.frame_gen = "2x".to_owned();
+        sync_victory_menu_file(dir.path(), &s).unwrap();
+
+        let updated = std::fs::read_to_string(&file).unwrap();
+        assert!(updated.contains("VICTORY_MENU_CONSOLE=series-x"));
+        assert!(updated.contains("VICTORY_MENU_FRAMEGEN=2"));
+        assert!(updated.contains("VICTORY_MNK=1"));
+        assert!(updated.contains("VICTORY_AMBIENT=0.9"));
+    }
+}

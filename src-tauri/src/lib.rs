@@ -1,0 +1,558 @@
+pub mod config;
+pub mod hardware;
+pub mod logs;
+pub mod preflight;
+pub mod report;
+pub mod runner;
+pub mod sanitizer;
+pub mod updater;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, State};
+use tokio::sync::Mutex;
+
+use crate::config::{
+    build_play_args, config_file_path, load_config_from, save_config_to, sync_victory_menu_file,
+    victory_home_dir, LaunchSettings, LauncherConfig,
+};
+use crate::hardware::{detect_hardware, recommend_settings, HardwareInfo, HardwareRecommendation};
+use crate::logs::{analyze_log, list_victory_logs, read_log_tail, LogAnalysis, LogFileSummary};
+use crate::preflight::{run_preflight, PreflightReport};
+use crate::report::{
+    build_github_issue_url, default_victory_home, export_report_zip, generate_markdown_summary,
+    ReportBundleResult, ReportInput,
+};
+use crate::runner::{
+    spawn_managed_process, stop_active_process, ProcessLogLine, ProcessPhase, ProcessStatusPayload,
+    RunnerState, SharedRunner,
+};
+use crate::sanitizer::SanitizeContext;
+use crate::updater::{
+    check_build_toolchain, fetch_recent_commits, register_local_build, sync_and_build_from_source,
+    BuildToolchainStatus, SourceCommitInfo,
+};
+
+pub struct AppState {
+    pub hardware: HardwareInfo,
+    pub recommendation: HardwareRecommendation,
+    pub config: Mutex<LauncherConfig>,
+    pub runner: SharedRunner,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BootstrapState {
+    pub hardware: HardwareInfo,
+    pub recommendation: HardwareRecommendation,
+    pub config: LauncherConfig,
+    pub preflight: PreflightReport,
+    pub toolchain: BuildToolchainStatus,
+    pub process_status: ProcessStatusPayload,
+    pub session_logs: Vec<ProcessLogLine>,
+    pub victory_logs: Vec<LogFileSummary>,
+    pub victory_home_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfigAndPreflight {
+    pub config: LauncherConfig,
+    pub preflight: PreflightReport,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LogReadResult {
+    pub content: String,
+    pub analysis: LogAnalysis,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReportPreview {
+    pub markdown_summary: String,
+    pub github_issue_url: String,
+}
+
+fn build_sanitize_context(cfg: &LauncherConfig) -> SanitizeContext {
+    SanitizeContext {
+        title_dir: cfg.title_dir.clone(),
+        build_exe: cfg.active_build().map(|b| b.exe_path.clone()),
+        custom_terms: cfg.custom_redactions.clone(),
+        username: None,
+        computer_name: None,
+    }
+}
+
+#[tauri::command]
+async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapState, String> {
+    let cfg = state.config.lock().await.clone();
+    let preflight = run_preflight(
+        cfg.title_dir.as_deref(),
+        cfg.active_build().map(|b| b.exe_path.as_str()),
+        &state.hardware,
+    );
+    let toolchain = check_build_toolchain();
+    let (status, session_logs) = {
+        let r = state.runner.lock().await;
+        (r.status.clone(), r.session_logs.clone())
+    };
+    let victory_logs = list_victory_logs();
+    Ok(BootstrapState {
+        hardware: state.hardware.clone(),
+        recommendation: state.recommendation.clone(),
+        config: cfg,
+        preflight,
+        toolchain,
+        process_status: status,
+        session_logs,
+        victory_logs,
+        victory_home_path: victory_home_dir().to_string_lossy().into_owned(),
+    })
+}
+
+#[tauri::command]
+async fn refresh_preflight(state: State<'_, AppState>) -> Result<PreflightReport, String> {
+    let cfg = state.config.lock().await.clone();
+    Ok(run_preflight(
+        cfg.title_dir.as_deref(),
+        cfg.active_build().map(|b| b.exe_path.as_str()),
+        &state.hardware,
+    ))
+}
+
+#[tauri::command]
+async fn get_toolchain_status() -> Result<BuildToolchainStatus, String> {
+    Ok(check_build_toolchain())
+}
+
+#[tauri::command]
+async fn set_title_dir(
+    dir: String,
+    state: State<'_, AppState>,
+) -> Result<ConfigAndPreflight, String> {
+    let trimmed = dir.trim().to_owned();
+    let mut cfg = state.config.lock().await;
+    cfg.title_dir = if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    };
+    save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+    let preflight = run_preflight(
+        cfg.title_dir.as_deref(),
+        cfg.active_build().map(|b| b.exe_path.as_str()),
+        &state.hardware,
+    );
+    Ok(ConfigAndPreflight {
+        config: cfg.clone(),
+        preflight,
+    })
+}
+
+#[tauri::command]
+async fn save_launch_settings(
+    settings: LaunchSettings,
+    state: State<'_, AppState>,
+) -> Result<LauncherConfig, String> {
+    let mut cfg = state.config.lock().await;
+    cfg.launch_settings = settings;
+    cfg.auto_settings_applied = true;
+    save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+    Ok(cfg.clone())
+}
+
+#[tauri::command]
+async fn reset_to_recommended(state: State<'_, AppState>) -> Result<LauncherConfig, String> {
+    let mut cfg = state.config.lock().await;
+    cfg.launch_settings = state.recommendation.settings.clone();
+    cfg.auto_settings_applied = true;
+    save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+    Ok(cfg.clone())
+}
+
+#[tauri::command]
+async fn set_theme(theme: String, state: State<'_, AppState>) -> Result<LauncherConfig, String> {
+    let mut cfg = state.config.lock().await;
+    cfg.theme = if theme == "light" {
+        "light".to_owned()
+    } else {
+        "dark".to_owned()
+    };
+    save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+    Ok(cfg.clone())
+}
+
+#[tauri::command]
+async fn set_custom_redactions(
+    terms: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<LauncherConfig, String> {
+    let mut cfg = state.config.lock().await;
+    cfg.custom_redactions = terms
+        .into_iter()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .collect();
+    save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+    Ok(cfg.clone())
+}
+
+#[tauri::command]
+async fn fetch_source_commits() -> Result<Vec<SourceCommitInfo>, String> {
+    fetch_recent_commits().await.map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn build_from_source(
+    profile: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<ConfigAndPreflight, String> {
+    let installed = sync_and_build_from_source(&app, &state.runner, &profile)
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+
+    let mut cfg = state.config.lock().await;
+    cfg.builds.retain(|b| b.id != installed.id);
+    cfg.active_build_id = Some(installed.id.clone());
+    cfg.builds.insert(0, installed);
+    save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+
+    let preflight = run_preflight(
+        cfg.title_dir.as_deref(),
+        cfg.active_build().map(|b| b.exe_path.as_str()),
+        &state.hardware,
+    );
+    Ok(ConfigAndPreflight {
+        config: cfg.clone(),
+        preflight,
+    })
+}
+
+#[tauri::command]
+async fn add_local_build(
+    exe_path: String,
+    label: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<ConfigAndPreflight, String> {
+    let installed =
+        register_local_build(Path::new(&exe_path), label).map_err(|e| format!("{e:#}"))?;
+
+    let mut cfg = state.config.lock().await;
+    cfg.builds
+        .retain(|b| b.id != installed.id && b.exe_path != installed.exe_path);
+    cfg.active_build_id = Some(installed.id.clone());
+    cfg.builds.insert(0, installed);
+    save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+
+    let preflight = run_preflight(
+        cfg.title_dir.as_deref(),
+        cfg.active_build().map(|b| b.exe_path.as_str()),
+        &state.hardware,
+    );
+    Ok(ConfigAndPreflight {
+        config: cfg.clone(),
+        preflight,
+    })
+}
+
+#[tauri::command]
+async fn select_active_build(
+    build_id: String,
+    state: State<'_, AppState>,
+) -> Result<ConfigAndPreflight, String> {
+    let mut cfg = state.config.lock().await;
+    if !cfg.builds.iter().any(|b| b.id == build_id) {
+        return Err("Selected build was not found in launcher registry.".to_owned());
+    }
+    cfg.active_build_id = Some(build_id);
+    save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+    let preflight = run_preflight(
+        cfg.title_dir.as_deref(),
+        cfg.active_build().map(|b| b.exe_path.as_str()),
+        &state.hardware,
+    );
+    Ok(ConfigAndPreflight {
+        config: cfg.clone(),
+        preflight,
+    })
+}
+
+#[tauri::command]
+async fn remove_build(
+    build_id: String,
+    state: State<'_, AppState>,
+) -> Result<ConfigAndPreflight, String> {
+    let mut cfg = state.config.lock().await;
+    cfg.builds.retain(|b| b.id != build_id);
+    if cfg.active_build_id.as_deref() == Some(build_id.as_str()) {
+        cfg.active_build_id = cfg.builds.first().map(|b| b.id.clone());
+    }
+    save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+    let preflight = run_preflight(
+        cfg.title_dir.as_deref(),
+        cfg.active_build().map(|b| b.exe_path.as_str()),
+        &state.hardware,
+    );
+    Ok(ConfigAndPreflight {
+        config: cfg.clone(),
+        preflight,
+    })
+}
+
+#[tauri::command]
+async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let cfg = state.config.lock().await.clone();
+    let build = cfg
+        .active_build()
+        .ok_or_else(|| "Build from source or select a local victory.exe first.".to_owned())?;
+    let build_exe = PathBuf::from(&build.exe_path);
+    if !build_exe.is_file() {
+        return Err("The selected build executable is missing on disk.".to_owned());
+    }
+    let title_exe = cfg
+        .title_exe_path()
+        .ok_or_else(|| "Pick your title folder in Setup first.".to_owned())?;
+    if !title_exe.is_file() {
+        return Err(
+            "game_scarlett_master.exe was not found in the configured title folder.".to_owned(),
+        );
+    }
+
+    let _ = sync_victory_menu_file(&victory_home_dir(), &cfg.launch_settings);
+
+    let args = build_play_args(&title_exe, &cfg.launch_settings);
+    let phase = if cfg.launch_settings.preload_before_launch {
+        ProcessPhase::Preloading
+    } else {
+        ProcessPhase::Running
+    };
+
+    spawn_managed_process(
+        app,
+        state.runner.clone(),
+        build_exe,
+        args,
+        phase,
+        format!("MiniVI ({})", build.version),
+        true,
+    )
+    .await
+    .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn run_helper(
+    action: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let cfg = state.config.lock().await.clone();
+    let build = cfg
+        .active_build()
+        .ok_or_else(|| "Build from source or select a local victory.exe first.".to_owned())?;
+    let build_exe = PathBuf::from(&build.exe_path);
+    if !build_exe.is_file() {
+        return Err("The selected build executable is missing on disk.".to_owned());
+    }
+
+    let (args, phase, label) = match action.as_str() {
+        "preload" => {
+            let title_dir = cfg
+                .title_dir
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| "Pick your title folder in Setup before preloading shaders.".to_owned())?;
+            (
+                vec!["preload".to_owned(), title_dir],
+                ProcessPhase::Preloading,
+                "Shader Preload".to_owned(),
+            )
+        }
+        "get-dlss" => (
+            vec!["get-dlss".to_owned()],
+            ProcessPhase::HelperRunning,
+            "Install NVIDIA DLSS SDK".to_owned(),
+        ),
+        "get-fsr" => (
+            vec!["get-fsr".to_owned()],
+            ProcessPhase::HelperRunning,
+            "Install AMD FSR 3 SDK".to_owned(),
+        ),
+        "get-d3d12" => (
+            vec!["get-d3d12".to_owned()],
+            ProcessPhase::HelperRunning,
+            "Install D3D12 Agility SDK".to_owned(),
+        ),
+        "get-mfg" => (
+            vec!["get-mfg".to_owned()],
+            ProcessPhase::HelperRunning,
+            "Install MFG Unlocker".to_owned(),
+        ),
+        other => return Err(format!("Unsupported helper action: {other}")),
+    };
+
+    spawn_managed_process(
+        app,
+        state.runner.clone(),
+        build_exe,
+        args,
+        phase,
+        label,
+        false,
+    )
+    .await
+    .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn stop_process(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    stop_active_process(&app, &state.runner)
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn clear_session_logs(state: State<'_, AppState>) -> Result<(), String> {
+    state.runner.lock().await.session_logs.clear();
+    Ok(())
+}
+
+#[tauri::command]
+async fn list_logs() -> Result<Vec<LogFileSummary>, String> {
+    Ok(list_victory_logs())
+}
+
+#[tauri::command]
+async fn read_victory_log(path: String) -> Result<LogReadResult, String> {
+    let content = read_log_tail(Path::new(&path), 256 * 1024).map_err(|e| format!("{e:#}"))?;
+    let analysis = analyze_log(&content);
+    Ok(LogReadResult { content, analysis })
+}
+
+#[tauri::command]
+async fn analyze_current_logs(log_text: String) -> Result<LogAnalysis, String> {
+    Ok(analyze_log(&log_text))
+}
+
+#[tauri::command]
+async fn get_report_preview(state: State<'_, AppState>) -> Result<ReportPreview, String> {
+    let cfg = state.config.lock().await.clone();
+    let preflight = run_preflight(
+        cfg.title_dir.as_deref(),
+        cfg.active_build().map(|b| b.exe_path.as_str()),
+        &state.hardware,
+    );
+    let session_logs = state.runner.lock().await.session_logs.clone();
+    let v_home = default_victory_home();
+    let newest_log = crate::logs::newest_victory_log_path(&v_home)
+        .as_deref()
+        .and_then(|p| read_log_tail(p, 256 * 1024).ok());
+
+    let input = ReportInput {
+        hardware: &state.hardware,
+        settings: &cfg.launch_settings,
+        active_build: cfg.active_build(),
+        preflight: &preflight,
+        session_logs: &session_logs,
+        victory_home: v_home,
+        sanitize_ctx: build_sanitize_context(&cfg),
+    };
+    let markdown_summary = generate_markdown_summary(&input, newest_log.as_deref());
+    let github_issue_url = build_github_issue_url(&input, &markdown_summary);
+    Ok(ReportPreview {
+        markdown_summary,
+        github_issue_url,
+    })
+}
+
+#[tauri::command]
+async fn export_report_bundle(state: State<'_, AppState>) -> Result<ReportBundleResult, String> {
+    let cfg = state.config.lock().await.clone();
+    let preflight = run_preflight(
+        cfg.title_dir.as_deref(),
+        cfg.active_build().map(|b| b.exe_path.as_str()),
+        &state.hardware,
+    );
+    let session_logs = state.runner.lock().await.session_logs.clone();
+    let input = ReportInput {
+        hardware: &state.hardware,
+        settings: &cfg.launch_settings,
+        active_build: cfg.active_build(),
+        preflight: &preflight,
+        session_logs: &session_logs,
+        victory_home: default_victory_home(),
+        sanitize_ctx: build_sanitize_context(&cfg),
+    };
+    let result = export_report_zip(&input, None).map_err(|e| format!("{e:#}"))?;
+
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("explorer.exe")
+            .arg(format!("/select,{}", result.zip_path))
+            .spawn();
+    }
+
+    Ok(result)
+}
+
+#[tauri::command]
+async fn open_victory_logs_folder() -> Result<(), String> {
+    let dir = victory_home_dir().join("logs");
+    let _ = std::fs::create_dir_all(&dir);
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
+    }
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let hardware = detect_hardware();
+    let recommendation = recommend_settings(&hardware);
+    let mut cfg = load_config_from(&config_file_path());
+    if !cfg.auto_settings_applied {
+        cfg.launch_settings = recommendation.settings.clone();
+        cfg.auto_settings_applied = true;
+        let _ = save_config_to(&config_file_path(), &cfg);
+    }
+
+    let state = AppState {
+        hardware,
+        recommendation,
+        config: Mutex::new(cfg),
+        runner: Arc::new(Mutex::new(RunnerState::default())),
+    };
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .manage(state)
+        .invoke_handler(tauri::generate_handler![
+            get_bootstrap_state,
+            refresh_preflight,
+            get_toolchain_status,
+            set_title_dir,
+            save_launch_settings,
+            reset_to_recommended,
+            set_theme,
+            set_custom_redactions,
+            fetch_source_commits,
+            build_from_source,
+            add_local_build,
+            select_active_build,
+            remove_build,
+            launch_play,
+            run_helper,
+            stop_process,
+            clear_session_logs,
+            list_logs,
+            read_victory_log,
+            analyze_current_logs,
+            get_report_preview,
+            export_report_bundle,
+            open_victory_logs_folder,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running MiniVI Launcher");
+}

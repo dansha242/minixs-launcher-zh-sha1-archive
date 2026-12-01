@@ -1,0 +1,205 @@
+export type GpuVendor = "nvidia" | "amd" | "intel" | "unknown";
+export type VramTier = "low8_gb" | "mid10_to12_gb" | "high16_gb_plus";
+
+export interface GpuAdapterInfo {
+  name: string;
+  vendor: GpuVendor;
+  vendor_id: number;
+  device_id: number;
+  vram_mb: number;
+  vram_gb_label: string;
+  shared_memory_mb: number;
+  vram_tier: VramTier;
+  supports_dlss: boolean;
+  supports_dlss_fg: boolean;
+  older_rtx: boolean;
+}
+
+export interface HardwareInfo {
+  gpu: GpuAdapterInfo;
+  all_gpus: GpuAdapterInfo[];
+  system_ram_mb: number;
+  system_ram_gb_label: string;
+  os_name: string;
+  os_build: number;
+  is_windows_10: boolean;
+  cpu_logical_cores: number;
+}
+
+export interface EnvOverride {
+  key: string;
+  value: string;
+  enabled: boolean;
+}
+
+export interface LaunchSettings {
+  console_profile: "series-s" | "series-x" | string;
+  resolution: "1440" | "1080to1440" | "4k" | string;
+  series_s_res: "1080" | "720" | "626" | "540" | string;
+  upscaler: "dlss" | "fsr" | "off" | string;
+  dlss_mode: "dlaa" | "quality" | "balanced" | "performance" | "off" | string;
+  frame_gen: "off" | "auto" | "2x" | "3x" | "4x" | string;
+  frame_gen_type: "auto" | "dlss" | "fsr" | string;
+  frame_gen_ready: boolean;
+  ray_tracing: boolean;
+  fullscreen: boolean;
+  stats_overlay: boolean;
+  fps_limit: number;
+  preload_before_launch: boolean;
+  extra_vars: EnvOverride[];
+}
+
+export interface HardwareRecommendation {
+  settings: LaunchSettings;
+  headline: string;
+  notes: string[];
+}
+
+export interface InstalledBuild {
+  id: string;
+  name: string;
+  version: string;
+  exe_path: string;
+  source: "source" | "local" | string;
+  sha256: string;
+  installed_at: string;
+}
+
+export interface LauncherConfig {
+  title_dir: string | null;
+  active_build_id: string | null;
+  builds: InstalledBuild[];
+  launch_settings: LaunchSettings;
+  auto_settings_applied: boolean;
+  theme: "dark" | "light" | string;
+  custom_redactions: string[];
+}
+
+export type CheckStatus = "ok" | "warning" | "missing" | "corrupt" | "optional";
+
+export interface PreflightItem {
+  id: string;
+  label: string;
+  status: CheckStatus;
+  summary: string;
+  detail: string;
+  helper_action: string | null;
+}
+
+export interface PreflightReport {
+  ready_to_play: boolean;
+  title_dir_valid: boolean;
+  build_valid: boolean;
+  victory_home_exists: boolean;
+  items: PreflightItem[];
+  mod_proxy_dlls: string[];
+}
+
+export type ProcessPhase =
+  | "idle"
+  | "preloading"
+  | "running"
+  | "helper_running"
+  | "exited_ok"
+  | "exited_with_error";
+
+export interface ProcessStatusPayload {
+  phase: ProcessPhase;
+  task_label: string;
+  exit_code: number | null;
+  message: string;
+}
+
+export interface ProcessLogLine {
+  timestamp: string;
+  stream: "stdout" | "stderr" | "launcher" | string;
+  text: string;
+}
+
+export interface LogFileSummary {
+  name: string;
+  path: string;
+  size_bytes: number;
+  modified_epoch_secs: number;
+}
+
+export interface LogDiagnostic {
+  id: string;
+  severity: "error" | "warning" | "info";
+  title: string;
+  explanation: string;
+  suggestion: string;
+  sample_line: string;
+}
+
+export interface LogAnalysis {
+  diagnostics: LogDiagnostic[];
+  detected_fps_avg: number | null;
+  detected_fps_min: number | null;
+  detected_fps_max: number | null;
+  error_count: number;
+  warning_count: number;
+}
+
+export interface SourceCommitInfo {
+  sha: string;
+  short_sha: string;
+  message: string;
+  author: string;
+  date: string;
+  html_url: string;
+}
+
+export interface BuildToolchainStatus {
+  git_available: boolean;
+  git_version: string | null;
+  cargo_available: boolean;
+  cargo_version: string | null;
+  linker_kind: "msvc" | "mingw" | "missing" | string;
+  linker_detail: string;
+  ready_to_build: boolean;
+  source_cloned: boolean;
+  local_head_sha: string | null;
+}
+
+export interface SourceBuildProgress {
+  stage: string;
+  percent: number;
+  message: string;
+}
+
+export interface BootstrapState {
+  hardware: HardwareInfo;
+  recommendation: HardwareRecommendation;
+  config: LauncherConfig;
+  preflight: PreflightReport;
+  toolchain: BuildToolchainStatus;
+  process_status: ProcessStatusPayload;
+  session_logs: ProcessLogLine[];
+  victory_logs: LogFileSummary[];
+  victory_home_path: string;
+}
+
+export interface ConfigAndPreflight {
+  config: LauncherConfig;
+  preflight: PreflightReport;
+}
+
+export interface LogReadResult {
+  content: string;
+  analysis: LogAnalysis;
+}
+
+export interface ReportPreview {
+  markdown_summary: string;
+  github_issue_url: string;
+}
+
+export interface ReportBundleResult {
+  zip_path: string;
+  included_files: string[];
+  markdown_summary: string;
+  github_issue_url: string;
+}
+
+export type NavTab = "play" | "setup" | "settings" | "logs";
