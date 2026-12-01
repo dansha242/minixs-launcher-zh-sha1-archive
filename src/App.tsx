@@ -11,6 +11,7 @@ import type {
   LauncherUpdateInfo,
   LaunchSettings,
   LogAnalysis,
+  MiniViReleaseInfo,
   NavTab,
   ReportPreview,
   SourceBuildProgress,
@@ -21,6 +22,10 @@ export default function App() {
   const [state, setState] = useState<BootstrapState | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<NavTab>("play");
+
+  const [releases, setReleases] = useState<MiniViReleaseInfo[]>([]);
+  const [releasesLoading, setReleasesLoading] = useState(false);
+  const [releasesError, setReleasesError] = useState<string | null>(null);
 
   const [commits, setCommits] = useState<SourceCommitInfo[]>([]);
   const [commitsLoading, setCommitsLoading] = useState(false);
@@ -40,6 +45,19 @@ export default function App() {
     setTimeout(() => {
       setToast((prev) => (prev === msg ? null : prev));
     }, 4200);
+  }, []);
+
+  const refreshReleases = useCallback(async () => {
+    setReleasesLoading(true);
+    setReleasesError(null);
+    try {
+      const list = await api.fetchReleases();
+      setReleases(list);
+    } catch (e) {
+      setReleasesError(String(e));
+    } finally {
+      setReleasesLoading(false);
+    }
   }, []);
 
   const refreshCommits = useCallback(async () => {
@@ -132,6 +150,7 @@ export default function App() {
       );
     })();
 
+    refreshReleases();
     refreshCommits();
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -148,7 +167,7 @@ export default function App() {
       window.removeEventListener("keydown", onKeyDown);
       unlisteners.forEach((u) => u());
     };
-  }, [refreshCommits]);
+  }, [refreshReleases, refreshCommits]);
 
   useEffect(() => {
     if (!state || activeTab !== "logs") return;
@@ -228,6 +247,19 @@ export default function App() {
     }
   };
 
+  const handleInstallRelease = async (release: MiniViReleaseInfo) => {
+    try {
+      const res = await api.installRelease(release);
+      setState((prev) =>
+        prev ? { ...prev, config: res.config, preflight: res.preflight } : prev
+      );
+      showToast(`Installed MiniVI ${release.tag_name} (SHA-256 verified).`);
+    } catch (e) {
+      setBuildProgress(null);
+      showToast(`Install failed: ${e}`);
+    }
+  };
+
   const handleSelectBuild = async (buildId: string) => {
     try {
       const res = await api.selectActiveBuild(buildId);
@@ -286,7 +318,7 @@ export default function App() {
       setState((prev) =>
         prev ? { ...prev, config: res.config, preflight: res.preflight, toolchain } : prev
       );
-      showToast("Built MiniVI from source.");
+      showToast("Built MiniVI.exe from source.");
     } catch (e) {
       setBuildProgress(null);
       showToast(`Build failed: ${e}`);
@@ -314,7 +346,7 @@ export default function App() {
   const handleRunHelper = async (action: string) => {
     try {
       await api.runHelper(action);
-      showToast(`Running ${action}...`);
+      showToast(`Running MiniVI.exe ${action}...`);
     } catch (e) {
       showToast(`Could not start ${action}: ${e}`);
     }
@@ -431,6 +463,9 @@ export default function App() {
               preflight={state.preflight}
               toolchain={state.toolchain}
               processStatus={state.process_status}
+              releases={releases}
+              releasesLoading={releasesLoading}
+              releasesError={releasesError}
               commits={commits}
               commitsLoading={commitsLoading}
               commitsError={commitsError}
@@ -442,6 +477,8 @@ export default function App() {
               onSelectProfile={handleSelectProfile}
               onAddLocalBuild={handleAddLocalBuild}
               onRemoveBuild={handleRemoveBuild}
+              onFetchReleases={refreshReleases}
+              onInstallRelease={handleInstallRelease}
               onFetchCommits={refreshCommits}
               onBuildFromSource={handleBuildFromSource}
               onRefreshToolchain={handleRefreshToolchain}

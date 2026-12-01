@@ -156,6 +156,24 @@ export interface LogAnalysis {
   warning_count: number;
 }
 
+export interface ReleaseAssetInfo {
+  name: string;
+  download_url: string;
+  size_bytes: number;
+  sha256_hint: string | null;
+}
+
+export interface MiniViReleaseInfo {
+  tag_name: string;
+  name: string;
+  body: string;
+  published_at: string;
+  html_url: string;
+  prerelease: boolean;
+  exe_asset: ReleaseAssetInfo | null;
+  sha256_asset: ReleaseAssetInfo | null;
+}
+
 export interface SourceCommitInfo {
   sha: string;
   short_sha: string;

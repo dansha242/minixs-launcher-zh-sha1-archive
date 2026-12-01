@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::runtime_home_candidates;
+use crate::config::victory_home_dir;
 use crate::hardware::HardwareInfo;
 
 const TITLE_EXE_NAME: &str = "game_scarlett_master.exe";
@@ -76,23 +76,20 @@ fn read_agility_version(path: &Path) -> Option<u32> {
     (major == 1 && minor >= 600).then_some(minor)
 }
 
-fn find_streamline(runtime_homes: &[PathBuf], build_dir: Option<&Path>) -> Option<PathBuf> {
+fn find_streamline(victory_home: &Path, build_dir: Option<&Path>) -> Option<PathBuf> {
     let mut candidates = Vec::new();
-    for env_key in ["MINIVI_STREAMLINE_DIR", "VICTORY_STREAMLINE_DIR"] {
-        if let Ok(env_dir) = std::env::var(env_key) {
-            if !env_dir.trim().is_empty() {
-                candidates.push(PathBuf::from(env_dir));
-            }
+    if let Ok(env_dir) = std::env::var("VICTORY_STREAMLINE_DIR") {
+        if !env_dir.trim().is_empty() {
+            candidates.push(PathBuf::from(env_dir));
         }
     }
-    for home in runtime_homes {
-        candidates.push(
-            home.join("nvidia-sdk")
-                .join("Streamline")
-                .join("bin")
-                .join("x64"),
-        );
-    }
+    candidates.push(
+        victory_home
+            .join("nvidia-sdk")
+            .join("Streamline")
+            .join("bin")
+            .join("x64"),
+    );
     if let Some(bd) = build_dir {
         candidates.push(
             bd.join("nvidia-sdk")
@@ -107,18 +104,14 @@ fn find_streamline(runtime_homes: &[PathBuf], build_dir: Option<&Path>) -> Optio
         .find(|d| d.join("sl.interposer.dll").is_file())
 }
 
-fn find_fsr(runtime_homes: &[PathBuf], build_dir: Option<&Path>) -> Option<PathBuf> {
+fn find_fsr(victory_home: &Path, build_dir: Option<&Path>) -> Option<PathBuf> {
     let mut candidates = Vec::new();
-    for env_key in ["MINIVI_FIDELITYFX_DIR", "VICTORY_FIDELITYFX_DIR"] {
-        if let Ok(env_dir) = std::env::var(env_key) {
-            if !env_dir.trim().is_empty() {
-                candidates.push(PathBuf::from(env_dir));
-            }
+    if let Ok(env_dir) = std::env::var("VICTORY_FIDELITYFX_DIR") {
+        if !env_dir.trim().is_empty() {
+            candidates.push(PathBuf::from(env_dir));
         }
     }
-    for home in runtime_homes {
-        candidates.push(home.join("amd-fidelityfx"));
-    }
+    candidates.push(victory_home.join("amd-fidelityfx"));
     if let Some(bd) = build_dir {
         candidates.push(bd.join("fidelityfx"));
         candidates.push(bd.join("amd-sdk").join("FidelityFX").join("bin"));
@@ -134,8 +127,7 @@ pub fn run_preflight(
     build_exe: Option<&str>,
     hw: &HardwareInfo,
 ) -> PreflightReport {
-    let homes = runtime_home_candidates(build_exe.map(Path::new));
-    run_preflight_with_homes(title_dir, build_exe, hw, &homes)
+    run_preflight_with_home(title_dir, build_exe, hw, &victory_home_dir())
 }
 
 pub fn run_preflight_with_home(
@@ -143,15 +135,6 @@ pub fn run_preflight_with_home(
     build_exe: Option<&str>,
     hw: &HardwareInfo,
     victory_home: &Path,
-) -> PreflightReport {
-    run_preflight_with_homes(title_dir, build_exe, hw, &[victory_home.to_path_buf()])
-}
-
-pub fn run_preflight_with_homes(
-    title_dir: Option<&str>,
-    build_exe: Option<&str>,
-    hw: &HardwareInfo,
-    runtime_homes: &[PathBuf],
 ) -> PreflightReport {
     let mut items = Vec::new();
 
@@ -197,7 +180,7 @@ pub fn run_preflight_with_homes(
         }
     };
 
-    // 2. Active MiniVI build check (supports both minivi.exe and victory.exe)
+    // 2. Active MiniVI.exe build check (keeps legacy victory.exe as fallback)
     let build_path = build_exe.filter(|s| !s.trim().is_empty()).map(PathBuf::from);
     let build_dir = build_path.as_deref().and_then(Path::parent);
     let build_valid = match &build_path {
@@ -207,12 +190,18 @@ pub fn run_preflight_with_homes(
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned();
+            let is_legacy = bin_name.eq_ignore_ascii_case("victory.exe");
             items.push(PreflightItem {
                 id: "victory_build".to_owned(),
-                label: "MiniVI Runtime Build".to_owned(),
+                label: "MiniVI.exe Build".to_owned(),
                 status: CheckStatus::Ok,
                 summary: format!("Active build is ready ({bin_name})"),
-                detail: "Supports both minivi.exe and victory.exe naming seamlessly.".to_owned(),
+                detail: if is_legacy {
+                    "Legacy victory.exe fallback detected; newer releases use MiniVI.exe."
+                        .to_owned()
+                } else {
+                    "Ready to run MiniVI.exe play, preload, and SDK helpers.".to_owned()
+                },
                 helper_action: None,
             });
             true
@@ -220,11 +209,10 @@ pub fn run_preflight_with_homes(
         Some(_) => {
             items.push(PreflightItem {
                 id: "victory_build".to_owned(),
-                label: "MiniVI Runtime Build".to_owned(),
+                label: "MiniVI.exe Build".to_owned(),
                 status: CheckStatus::Missing,
                 summary: "Selected build file no longer exists on disk".to_owned(),
-                detail: "Build from source on the Play screen or pick a local executable."
-                    .to_owned(),
+                detail: "Download a MiniVI.exe release on Play or select a local build.".to_owned(),
                 helper_action: None,
             });
             false
@@ -232,10 +220,10 @@ pub fn run_preflight_with_homes(
         None => {
             items.push(PreflightItem {
                 id: "victory_build".to_owned(),
-                label: "MiniVI Runtime Build".to_owned(),
+                label: "MiniVI.exe Build".to_owned(),
                 status: CheckStatus::Missing,
-                summary: "No MiniVI build compiled or selected".to_owned(),
-                detail: "Build MiniVI locally on the Play screen or pick an existing local executable."
+                summary: "No MiniVI.exe build installed or selected".to_owned(),
+                detail: "Download the latest v* release on Play, build from source, or pick a local MiniVI.exe."
                     .to_owned(),
                 helper_action: None,
             });
@@ -256,7 +244,7 @@ pub fn run_preflight_with_homes(
                     label: "D3D12 Agility SDK".to_owned(),
                     status: CheckStatus::Ok,
                     summary: format!("Installed ({ver})"),
-                    detail: "Microsoft's newer Direct3D 12 runtime is placed beside the runtime executable."
+                    detail: "Microsoft's newer Direct3D 12 runtime is placed beside MiniVI.exe."
                         .to_owned(),
                     helper_action: Some("get-d3d12".to_owned()),
                 });
@@ -267,7 +255,7 @@ pub fn run_preflight_with_homes(
                     label: "D3D12 Agility SDK".to_owned(),
                     status: CheckStatus::Corrupt,
                     summary: "D3D12Core.dll appears damaged or incomplete".to_owned(),
-                    detail: format!("{err} Click Repair D3D12 to replace it."),
+                    detail: format!("{err} Click Repair to re-run MiniVI.exe get-d3d12."),
                     helper_action: Some("get-d3d12".to_owned()),
                 });
             }
@@ -279,7 +267,7 @@ pub fn run_preflight_with_homes(
                     label: "D3D12 Agility SDK".to_owned(),
                     status: CheckStatus::Warning,
                     summary: "Needed on Windows 10 for Shader Model 6.6".to_owned(),
-                    detail: "Windows 10's built-in Direct3D 12 stops at Shader Model 6.5. Click Install D3D12 SDK (~22 MB).".to_owned(),
+                    detail: "Windows 10's built-in Direct3D 12 stops at Shader Model 6.5. Runs MiniVI.exe get-d3d12 (~22 MB).".to_owned(),
                     helper_action: Some("get-d3d12".to_owned()),
                 });
             } else {
@@ -288,7 +276,7 @@ pub fn run_preflight_with_homes(
                     label: "D3D12 Agility SDK".to_owned(),
                     status: CheckStatus::Optional,
                     summary: "Using Windows 11 built-in Direct3D 12 runtime".to_owned(),
-                    detail: "Optional on Windows 11; install only if you see a shader model or D3D12 runtime error.".to_owned(),
+                    detail: "Optional on Windows 11; install via MiniVI.exe get-d3d12 only if needed.".to_owned(),
                     helper_action: Some("get-d3d12".to_owned()),
                 });
             }
@@ -296,7 +284,7 @@ pub fn run_preflight_with_homes(
     }
 
     // 4. NVIDIA DLSS / Streamline SDK
-    match find_streamline(runtime_homes, build_dir) {
+    match find_streamline(victory_home, build_dir) {
         Some(dir) => match validate_dll(&dir.join("sl.interposer.dll")) {
             Ok(_) => {
                 items.push(PreflightItem {
@@ -315,7 +303,7 @@ pub fn run_preflight_with_homes(
                     label: "NVIDIA DLSS & Frame Gen SDK".to_owned(),
                     status: CheckStatus::Corrupt,
                     summary: "sl.interposer.dll appears corrupt".to_owned(),
-                    detail: format!("{err} Click Repair DLSS to re-fetch from NVIDIA."),
+                    detail: format!("{err} Click Repair to re-run MiniVI.exe get-dlss."),
                     helper_action: Some("get-dlss".to_owned()),
                 });
             }
@@ -336,14 +324,14 @@ pub fn run_preflight_with_homes(
                 label: "NVIDIA DLSS & Frame Gen SDK".to_owned(),
                 status,
                 summary,
-                detail: "Downloads NVIDIA Streamline (~70 MB) via built-in get-dlss helper.".to_owned(),
+                detail: "Downloads NVIDIA Streamline (~70 MB) into %LOCALAPPDATA%\\victory via MiniVI.exe get-dlss.".to_owned(),
                 helper_action: Some("get-dlss".to_owned()),
             });
         }
     }
 
     // 5. AMD FSR 3 Frame Generation SDK
-    match find_fsr(runtime_homes, build_dir) {
+    match find_fsr(victory_home, build_dir) {
         Some(dir) => {
             let broken = FSR_FILES
                 .iter()
@@ -374,16 +362,14 @@ pub fn run_preflight_with_homes(
                 label: "AMD FSR 3 Frame Generation".to_owned(),
                 status: CheckStatus::Optional,
                 summary: "Not installed (optional)".to_owned(),
-                detail: "Downloads AMD FidelityFX (~30 MB) for 2x frame generation on GPUs without native DLSS FG.".to_owned(),
+                detail: "Downloads AMD FidelityFX (~30 MB) into %LOCALAPPDATA%\\victory via MiniVI.exe get-fsr.".to_owned(),
                 helper_action: Some("get-fsr".to_owned()),
             });
         }
     }
 
     // 6. Shader cache / preload status
-    let has_cache = runtime_homes
-        .iter()
-        .any(|h| h.join("cache").is_dir() || h.join("warmed").is_dir());
+    let has_cache = victory_home.join("cache").is_dir() || victory_home.join("warmed").is_dir();
     items.push(PreflightItem {
         id: "shader_preload".to_owned(),
         label: "Shader & Pipeline Cache".to_owned(),
@@ -393,11 +379,11 @@ pub fn run_preflight_with_homes(
             CheckStatus::Optional
         },
         summary: if has_cache {
-            "Shader / pipeline cache detected".to_owned()
+            "Cache present in %LOCALAPPDATA%\\victory".to_owned()
         } else {
             "No preloaded cache yet (recommended before first launch)".to_owned()
         },
-        detail: "Preloading translates shaders and warms pipelines upfront to eliminate in-game stutter. Safe to stop and resume.".to_owned(),
+        detail: "Runs MiniVI.exe preload to translate shaders and warm pipelines upfront.".to_owned(),
         helper_action: Some("preload".to_owned()),
     });
 
@@ -416,7 +402,7 @@ pub fn run_preflight_with_homes(
         ready_to_play: title_dir_valid && build_valid,
         title_dir_valid,
         build_valid,
-        victory_home_exists: runtime_homes.iter().any(|h| h.is_dir()),
+        victory_home_exists: victory_home.is_dir(),
         items,
         mod_proxy_dlls,
     }
@@ -444,10 +430,10 @@ mod tests {
     #[test]
     fn detects_missing_title_and_corrupt_dll() {
         let temp = tempfile::tempdir().unwrap();
-        let build_exe = temp.path().join("minivi.exe");
+        let build_exe = temp.path().join("MiniVI.exe");
         std::fs::write(&build_exe, b"MZfake").unwrap();
 
-        let home = temp.path().join("minivi_home");
+        let home = temp.path().join("victory");
         let sl = home.join("nvidia-sdk").join("Streamline").join("bin").join("x64");
         std::fs::create_dir_all(&sl).unwrap();
         std::fs::write(sl.join("sl.interposer.dll"), b"<html>404</html>").unwrap();
@@ -468,13 +454,12 @@ mod tests {
     }
 
     #[test]
-    fn valid_title_and_dlls_report_ready_across_dual_homes() {
+    fn valid_title_and_dlls_report_ready_in_shared_victory_home() {
         let temp = tempfile::tempdir().unwrap();
         std::fs::write(temp.path().join("game_scarlett_master.exe"), b"MZ").unwrap();
-        let build_exe = temp.path().join("minivi.exe");
+        let build_exe = temp.path().join("MiniVI.exe");
         std::fs::write(&build_exe, b"MZ").unwrap();
 
-        let minivi_home = temp.path().join("minivi");
         let victory_home = temp.path().join("victory");
         let sl = victory_home
             .join("nvidia-sdk")
@@ -487,11 +472,11 @@ mod tests {
         fake_dll[1] = b'Z';
         std::fs::write(sl.join("sl.interposer.dll"), &fake_dll).unwrap();
 
-        let report = run_preflight_with_homes(
+        let report = run_preflight_with_home(
             Some(temp.path().to_str().unwrap()),
             Some(build_exe.to_str().unwrap()),
             &sample_hw(false),
-            &[minivi_home, victory_home],
+            &victory_home,
         );
         assert!(report.ready_to_play);
         let dlss = report.items.iter().find(|i| i.id == "dlss_sdk").unwrap();

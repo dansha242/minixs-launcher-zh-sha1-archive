@@ -116,7 +116,7 @@ export function SetupView({
         <div className="section-heading">
           <span>Runtime Dependencies &amp; Cache</span>
           <span className="mono" style={{ fontWeight: 400 }}>
-            %LOCALAPPDATA%\minivi · %LOCALAPPDATA%\victory
+            %LOCALAPPDATA%\victory
           </span>
         </div>
 

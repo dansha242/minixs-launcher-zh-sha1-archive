@@ -6,6 +6,7 @@ import type {
   HardwareInfo,
   LauncherConfig,
   LauncherUpdateInfo,
+  MiniViReleaseInfo,
   NavTab,
   PreflightReport,
   ProcessStatusPayload,
@@ -19,6 +20,9 @@ interface PlayViewProps {
   preflight: PreflightReport;
   toolchain: BuildToolchainStatus;
   processStatus: ProcessStatusPayload;
+  releases: MiniViReleaseInfo[];
+  releasesLoading: boolean;
+  releasesError: string | null;
   commits: SourceCommitInfo[];
   commitsLoading: boolean;
   commitsError: string | null;
@@ -30,6 +34,8 @@ interface PlayViewProps {
   onSelectProfile: (profileId: string) => void;
   onAddLocalBuild: () => void;
   onRemoveBuild: (buildId: string) => void;
+  onFetchReleases: () => void;
+  onInstallRelease: (release: MiniViReleaseInfo) => void;
   onFetchCommits: () => void;
   onBuildFromSource: (profile: "release" | "diag") => void;
   onRefreshToolchain: () => void;
@@ -63,6 +69,9 @@ export function PlayView({
   preflight,
   toolchain,
   processStatus,
+  releases,
+  releasesLoading,
+  releasesError,
   commits,
   commitsLoading,
   commitsError,
@@ -74,12 +83,16 @@ export function PlayView({
   onSelectProfile,
   onAddLocalBuild,
   onRemoveBuild,
+  onFetchReleases,
+  onInstallRelease,
   onFetchCommits,
   onBuildFromSource,
   onRefreshToolchain,
   onOpenExternalUrl,
   onNavigate,
 }: PlayViewProps) {
+  const [paneMode, setPaneMode] = useState<"releases" | "source">("releases");
+  const [selectedTag, setSelectedTag] = useState<string>("");
   const [buildProfile, setBuildProfile] = useState<"release" | "diag">("release");
 
   const isBusy =
@@ -88,8 +101,14 @@ export function PlayView({
     processStatus.phase === "helper_running";
 
   const activeBuild = config.builds.find((b) => b.id === config.active_build_id) ?? null;
+  const activeRelease =
+    releases.find((r) => r.tag_name === selectedTag) ?? releases[0] ?? null;
   const latestCommit = commits[0] ?? null;
   const st = statusMeta(processStatus, preflight.ready_to_play);
+
+  const isReleaseInstalled =
+    activeRelease != null &&
+    config.builds.some((b) => b.version === activeRelease.tag_name && b.source === "github");
 
   const s = config.launch_settings;
   const summaryParts = [
@@ -115,7 +134,7 @@ export function PlayView({
 
   return (
     <>
-      {/* Editorial Full-Bleed Launcher Cover (Steam / Minecraft inspired — zero neon/glow) */}
+      {/* Editorial Full-Bleed Launcher Cover */}
       <section className="play-cover">
         <svg
           className="cover-art"
@@ -129,7 +148,6 @@ export function PlayView({
           <line x1="0" y1="210" x2="380" y2="150" stroke="var(--cover-stroke)" strokeWidth="1" />
           <line x1="380" y1="150" x2="760" y2="225" stroke="var(--cover-stroke)" strokeWidth="1" />
           <line x1="760" y1="225" x2="1200" y2="130" stroke="var(--cover-stroke)" strokeWidth="1" />
-          {/* Subtle architectural V mark on right */}
           <path
             d="M930 48 L1012 228 L1042 228 L1124 48 L1085 48 L1027 178 L969 48 Z"
             fill="rgba(255,255,255,0.035)"
@@ -219,7 +237,7 @@ export function PlayView({
             disabled={config.builds.length === 0 || isBusy}
           >
             {config.builds.length === 0 ? (
-              <option value="">No build selected</option>
+              <option value="">No MiniVI.exe selected</option>
             ) : (
               config.builds.map((b) => (
                 <option key={b.id} value={b.id}>
@@ -234,10 +252,10 @@ export function PlayView({
             className="btn"
             onClick={onAddLocalBuild}
             disabled={isBusy}
-            title="Select a local minivi.exe / victory.exe"
+            title="Select a local MiniVI.exe (or legacy victory.exe)"
           >
             <FolderOpen size={13} />
-            <span>Browse Exe</span>
+            <span>Local Exe</span>
           </button>
 
           <select
@@ -270,72 +288,82 @@ export function PlayView({
         </div>
       </section>
 
-      {/* Split Lower Workspace: Source Builder (Left) + Preflight & Local Builds (Right) */}
+      {/* Split Lower Workspace: Releases/Source (Left) + Preflight & Local Builds (Right) */}
       <div className="play-split">
-        {/* Left Pane: Build From Source */}
+        {/* Left Pane: Androtim/MiniVI GitHub Releases (v*) & Source Builder */}
         <section className="play-pane">
           <div className="pane-head">
-            <h2 className="pane-title">Source · Androtim/MiniVI</h2>
-            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-              <select
-                aria-label="Build profile"
-                className="select"
-                value={buildProfile}
-                onChange={(e) => setBuildProfile(e.target.value as "release" | "diag")}
-                disabled={isBusy}
-              >
-                <option value="release">Release</option>
-                <option value="diag">Diagnostics</option>
-              </select>
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={!toolchain.ready_to_build || isBusy || buildProgress != null}
-                onClick={() => onBuildFromSource(buildProfile)}
-              >
-                {toolchain.source_cloned ? "Pull & Build" : "Clone & Build"}
-              </button>
+            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <h2 className="pane-title">Androtim/MiniVI</h2>
+              <div className="seg">
+                <button
+                  type="button"
+                  className={paneMode === "releases" ? "active" : ""}
+                  onClick={() => setPaneMode("releases")}
+                >
+                  Releases (v*)
+                </button>
+                <button
+                  type="button"
+                  className={paneMode === "source" ? "active" : ""}
+                  onClick={() => setPaneMode("source")}
+                >
+                  Source
+                </button>
+              </div>
+            </div>
+
+            {paneMode === "releases" ? (
               <button
                 type="button"
                 className="btn btn-ghost"
-                onClick={onFetchCommits}
-                disabled={commitsLoading}
+                onClick={onFetchReleases}
+                disabled={releasesLoading}
               >
-                {commitsLoading ? "..." : "Refresh"}
+                {releasesLoading ? "Checking..." : "Refresh"}
               </button>
-            </div>
-          </div>
-
-          {!toolchain.ready_to_build && (
-            <div className="notice-strip warn">
-              <span>
-                Build tools missing ({toolchain.linker_kind === "missing" ? "C++ linker" : "Git/Rust"}).{" "}
+            ) : (
+              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <select
+                  aria-label="Build profile"
+                  className="select"
+                  value={buildProfile}
+                  onChange={(e) => setBuildProfile(e.target.value as "release" | "diag")}
+                  disabled={isBusy}
+                >
+                  <option value="release">Release</option>
+                  <option value="diag">Diagnostics</option>
+                </select>
                 <button
                   type="button"
-                  className="btn-ghost"
-                  style={{ border: "none", background: "none", color: "var(--accent)", cursor: "pointer", padding: 0, textDecoration: "underline" }}
-                  onClick={() =>
-                    onOpenExternalUrl(
-                      !toolchain.git_available
-                        ? "https://git-scm.com/download/win"
-                        : !toolchain.cargo_available
-                        ? "https://rustup.rs/"
-                        : "https://visualstudio.microsoft.com/visual-cpp-build-tools/"
-                    )
-                  }
+                  className="btn btn-primary"
+                  disabled={!toolchain.ready_to_build || isBusy || buildProgress != null}
+                  onClick={() => onBuildFromSource(buildProfile)}
                 >
-                  Install prerequisite
+                  {toolchain.source_cloned ? "Pull & Build" : "Clone & Build"}
                 </button>
-              </span>
-              <button type="button" className="btn" onClick={onRefreshToolchain}>
-                Recheck
-              </button>
-            </div>
-          )}
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  onClick={onFetchCommits}
+                  disabled={commitsLoading}
+                >
+                  {commitsLoading ? "..." : "Refresh"}
+                </button>
+              </div>
+            )}
+          </div>
 
           {buildProgress && (
             <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, color: "var(--text-secondary)" }}>
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  fontSize: 12,
+                  color: "var(--text-secondary)",
+                }}
+              >
                 <span>{buildProgress.message}</span>
                 <span className="mono">{Math.round(buildProgress.percent)}%</span>
               </div>
@@ -348,55 +376,227 @@ export function PlayView({
             </div>
           )}
 
-          {commitsError && (
-            <div style={{ fontSize: 12, color: "var(--warn)" }}>
-              Could not reach GitHub commits API ({commitsError}).
-            </div>
-          )}
+          {paneMode === "releases" ? (
+            <>
+              {releasesError && (
+                <div style={{ fontSize: 12, color: "var(--warn)" }}>
+                  Could not check GitHub Releases ({releasesError}).
+                </div>
+              )}
 
-          <div className="flat-list">
-            {commits.length === 0 && !commitsLoading ? (
-              <div className="flat-row">
-                <span className="flat-row-sub">No recent commits loaded.</span>
-              </div>
-            ) : (
-              commits.slice(0, 6).map((c) => (
-                <div key={c.sha} className="flat-row">
-                  <div className="flat-row-main" style={{ flexDirection: "row", alignItems: "center", gap: 9 }}>
+              {activeRelease ? (
+                <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <select
+                      aria-label="Release version"
+                      className="select mono"
+                      style={{ minWidth: 195 }}
+                      value={activeRelease.tag_name}
+                      onChange={(e) => setSelectedTag(e.target.value)}
+                    >
+                      {releases.map((r) => (
+                        <option key={r.tag_name} value={r.tag_name}>
+                          {r.tag_name}
+                          {r.prerelease ? " (pre)" : ""}
+                        </option>
+                      ))}
+                    </select>
+
                     <button
                       type="button"
-                      className="mono"
+                      className="btn btn-primary"
+                      disabled={!activeRelease.exe_asset || isBusy || buildProgress != null}
+                      onClick={() => onInstallRelease(activeRelease)}
+                    >
+                      {isReleaseInstalled
+                        ? `Reinstall ${activeRelease.tag_name}`
+                        : `Download ${activeRelease.exe_asset?.name ?? "MiniVI.exe"}`}
+                    </button>
+
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      onClick={() => onOpenExternalUrl(activeRelease.html_url)}
+                    >
+                      Release Notes
+                    </button>
+                  </div>
+
+                  <div
+                    className="mono"
+                    style={{
+                      fontSize: 11.5,
+                      color: "var(--text-secondary)",
+                      display: "flex",
+                      gap: 12,
+                      flexWrap: "wrap",
+                    }}
+                  >
+                    <span>
+                      Asset:{" "}
+                      {activeRelease.exe_asset
+                        ? `${activeRelease.exe_asset.name} (${(
+                            activeRelease.exe_asset.size_bytes /
+                            (1024 * 1024)
+                          ).toFixed(1)} MB)`
+                        : "Missing MiniVI.exe"}
+                    </span>
+                    <span>
+                      Checksum:{" "}
+                      {activeRelease.sha256_asset
+                        ? activeRelease.sha256_asset.name
+                        : activeRelease.exe_asset?.sha256_hint
+                        ? "GitHub SHA-256 digest"
+                        : "Unverified"}
+                    </span>
+                    {activeRelease.published_at && (
+                      <span>{activeRelease.published_at.slice(0, 10)}</span>
+                    )}
+                  </div>
+
+                  {activeRelease.body && (
+                    <div
+                      style={{
+                        fontSize: 12.5,
+                        color: "var(--text-secondary)",
+                        borderTop: "1px solid var(--border)",
+                        paddingTop: 9,
+                        maxHeight: 155,
+                        overflowY: "auto",
+                        whiteSpace: "pre-wrap",
+                        userSelect: "text",
+                      }}
+                    >
+                      {activeRelease.body.trim()}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                !releasesLoading &&
+                !releasesError && (
+                  <div className="flat-list">
+                    <div className="flat-row">
+                      <div className="flat-row-main">
+                        <span className="flat-row-title">
+                          No published v* releases yet on Androtim/MiniVI
+                        </span>
+                        <span className="flat-row-sub">
+                          Switch to Source to compile MiniVI.exe locally, or pick a local executable above.
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => setPaneMode("source")}
+                      >
+                        Build Source
+                      </button>
+                    </div>
+                  </div>
+                )
+              )}
+            </>
+          ) : (
+            <>
+              {!toolchain.ready_to_build && (
+                <div className="notice-strip warn">
+                  <span>
+                    Build tools missing ({toolchain.linker_kind === "missing" ? "C++ linker" : "Git/Rust"}).{" "}
+                    <button
+                      type="button"
+                      className="btn-ghost"
                       style={{
                         border: "none",
                         background: "none",
                         color: "var(--accent)",
                         cursor: "pointer",
                         padding: 0,
-                        fontSize: 12,
-                        flexShrink: 0,
+                        textDecoration: "underline",
                       }}
-                      onClick={() => onOpenExternalUrl(c.html_url)}
-                      title="Open commit on GitHub"
+                      onClick={() =>
+                        onOpenExternalUrl(
+                          !toolchain.git_available
+                            ? "https://git-scm.com/download/win"
+                            : !toolchain.cargo_available
+                            ? "https://rustup.rs/"
+                            : "https://visualstudio.microsoft.com/visual-cpp-build-tools/"
+                        )
+                      }
                     >
-                      {c.short_sha}
+                      Install prerequisite
                     </button>
-                    <span className="flat-row-title">{c.message}</span>
-                  </div>
-                  <span className="mono" style={{ fontSize: 11.5, color: "var(--text-muted)", flexShrink: 0 }}>
-                    {c.date.slice(0, 10)}
                   </span>
+                  <button type="button" className="btn" onClick={onRefreshToolchain}>
+                    Recheck
+                  </button>
                 </div>
-              ))
-            )}
-          </div>
+              )}
 
-          <div className="mono" style={{ fontSize: 11.5, color: "var(--text-muted)", display: "flex", justifyContent: "space-between" }}>
-            <span>
-              Local toolchain: {toolchain.git_available ? "git" : "no git"} ·{" "}
-              {toolchain.cargo_available ? "cargo" : "no cargo"} · {toolchain.linker_kind}
-            </span>
-            {latestCommit && <span>HEAD {latestCommit.short_sha}</span>}
-          </div>
+              {commitsError && (
+                <div style={{ fontSize: 12, color: "var(--warn)" }}>
+                  Could not reach GitHub commits API ({commitsError}).
+                </div>
+              )}
+
+              <div className="flat-list">
+                {commits.length === 0 && !commitsLoading ? (
+                  <div className="flat-row">
+                    <span className="flat-row-sub">No recent commits loaded.</span>
+                  </div>
+                ) : (
+                  commits.slice(0, 6).map((c) => (
+                    <div key={c.sha} className="flat-row">
+                      <div
+                        className="flat-row-main"
+                        style={{ flexDirection: "row", alignItems: "center", gap: 9 }}
+                      >
+                        <button
+                          type="button"
+                          className="mono"
+                          style={{
+                            border: "none",
+                            background: "none",
+                            color: "var(--accent)",
+                            cursor: "pointer",
+                            padding: 0,
+                            fontSize: 12,
+                            flexShrink: 0,
+                          }}
+                          onClick={() => onOpenExternalUrl(c.html_url)}
+                          title="Open commit on GitHub"
+                        >
+                          {c.short_sha}
+                        </button>
+                        <span className="flat-row-title">{c.message}</span>
+                      </div>
+                      <span
+                        className="mono"
+                        style={{ fontSize: 11.5, color: "var(--text-muted)", flexShrink: 0 }}
+                      >
+                        {c.date.slice(0, 10)}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div
+                className="mono"
+                style={{
+                  fontSize: 11.5,
+                  color: "var(--text-muted)",
+                  display: "flex",
+                  justifyContent: "space-between",
+                }}
+              >
+                <span>
+                  Local toolchain: {toolchain.git_available ? "git" : "no git"} ·{" "}
+                  {toolchain.cargo_available ? "cargo" : "no cargo"} · {toolchain.linker_kind}
+                </span>
+                {latestCommit && <span>HEAD {latestCommit.short_sha}</span>}
+              </div>
+            </>
+          )}
         </section>
 
         {/* Right Pane: Preflight Summary & Registered Builds */}

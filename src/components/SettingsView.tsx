@@ -75,7 +75,7 @@ export function SettingsView({
   };
 
   const cliPreview = (() => {
-    const parts = ["minivi play <TITLE_EXE>"];
+    const parts = ["MiniVI.exe play <TITLE_EXE>"];
     if (settings.console_profile === "series-s") parts.push("--series-s");
     else parts.push("--res", settings.resolution);
     parts.push("--dlss", settings.upscaler === "dlss" ? settings.dlss_mode : "off");

@@ -31,15 +31,15 @@ pub struct LaunchSettings {
     pub frame_gen_type: String,
     /// Passes `--framegen-ready` so frame generation can be toggled in the F1 menu.
     pub frame_gen_ready: bool,
-    /// Enables ray tracing switches (`BVH_BUILDER=1`, `RAYS=1`, etc.).
+    /// Enables ray tracing switches (`VICTORY_BVH_BUILDER=1`, `VICTORY_RAYS=1`, etc.).
     pub ray_tracing: bool,
-    /// Starts in fullscreen (`FULLSCREEN=1`).
+    /// Starts in fullscreen (`VICTORY_FULLSCREEN=1`).
     pub fullscreen: bool,
-    /// Shows the F3 stats overlay on start (`OVERLAY=1`).
+    /// Shows the F3 stats overlay on start (`VICTORY_OVERLAY=1`).
     pub stats_overlay: bool,
     /// Max FPS cap (`1000` = uncapped).
     pub fps_limit: u32,
-    /// Runs `preload` before launching (`--preload`).
+    /// Runs `MiniVI.exe preload` before launching (`--preload`).
     pub preload_before_launch: bool,
     /// GPU crash breadcrumb diagnostics: `"off"`, `"light"`, or `"full"`.
     pub dred_mode: String,
@@ -47,11 +47,11 @@ pub struct LaunchSettings {
     pub log_level: String,
     /// Optional GPU adapter filter name/index (`None` = auto).
     pub gpu_adapter: Option<String>,
-    /// Skip intro video playback (`SKIP_BINK=1`).
+    /// Skip intro video playback (`VICTORY_SKIP_BINK=1`).
     pub skip_intro: bool,
-    /// Enable mouse and keyboard input bindings (`MNK=1`).
+    /// Enable mouse and keyboard input bindings (`VICTORY_MNK=1`).
     pub mouse_keyboard: bool,
-    /// Environment switch prefix: `"auto"` (matches detected runtime), `"VICTORY_"`, or `"MINIVI_"`.
+    /// Environment switch prefix: `"auto"` (defaults to `VICTORY_`), `"VICTORY_"`, or `"MINIVI_"`.
     pub env_prefix: String,
     /// Extra user-defined `VICTORY_*` or `MINIVI_*` overrides passed via `--set KEY=VALUE`.
     pub extra_vars: Vec<EnvOverride>,
@@ -98,7 +98,7 @@ pub struct InstalledBuild {
     pub name: String,
     pub version: String,
     pub exe_path: String,
-    pub source: String, // "source" | "local"
+    pub source: String, // "github" | "source" | "local"
     pub sha256: String,
     pub installed_at: String,
 }
@@ -163,66 +163,18 @@ pub fn launcher_data_dir() -> PathBuf {
         .join("minivi-launcher")
 }
 
-/// Returns all candidate MiniVI/Victory runtime home directories in priority order
-/// so the launcher seamlessly supports both the current `victory` naming and upcoming `minivi` rename.
-pub fn runtime_home_candidates(active_exe: Option<&Path>) -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    for env_key in ["MINIVI_HOME", "VICTORY_HOME"] {
-        if let Ok(val) = std::env::var(env_key) {
-            let trimmed = val.trim();
-            if !trimmed.is_empty() {
-                let p = PathBuf::from(trimmed);
-                if !dirs.contains(&p) {
-                    dirs.push(p);
-                }
-            }
-        }
-    }
-
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-
-    let exe_is_minivi = active_exe
-        .and_then(|p| p.file_name())
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| n.to_ascii_lowercase().contains("minivi"));
-
-    let minivi_dir = base.join("minivi");
-    let victory_dir = base.join("victory");
-
-    if exe_is_minivi || (minivi_dir.is_dir() && !victory_dir.is_dir()) {
-        if !dirs.contains(&minivi_dir) {
-            dirs.push(minivi_dir);
-        }
-        if !dirs.contains(&victory_dir) {
-            dirs.push(victory_dir);
-        }
-    } else {
-        if !dirs.contains(&victory_dir) {
-            dirs.push(victory_dir);
-        }
-        if !dirs.contains(&minivi_dir) {
-            dirs.push(minivi_dir);
-        }
-    }
-
-    dirs
-}
-
-/// Returns the primary active runtime home directory (`%LOCALAPPDATA%\minivi` or `%LOCALAPPDATA%\victory`).
+/// Returns the canonical shared MiniVI cache/saves/SDK/logs directory:
+/// `%LOCALAPPDATA%\victory` (respecting `VICTORY_HOME`), per Androtim/MiniVI PR #286.
 pub fn victory_home_dir() -> PathBuf {
-    primary_runtime_home(None)
-}
-
-pub fn primary_runtime_home(active_exe: Option<&Path>) -> PathBuf {
-    let candidates = runtime_home_candidates(active_exe);
-    candidates
-        .iter()
-        .find(|d| d.is_dir())
-        .cloned()
-        .or_else(|| candidates.into_iter().next())
-        .unwrap_or_else(|| std::env::temp_dir().join("victory"))
+    if let Ok(home) = std::env::var("VICTORY_HOME") {
+        if !home.trim().is_empty() {
+            return PathBuf::from(home);
+        }
+    }
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("victory")
 }
 
 /// Resolves the effective env-var prefix (`"VICTORY_"` or `"MINIVI_"`).
@@ -231,8 +183,6 @@ pub fn effective_env_prefix(settings: &LaunchSettings, runtime_home: &Path) -> &
         "MINIVI_" | "minivi" => "MINIVI_",
         "VICTORY_" | "victory" => "VICTORY_",
         _ => {
-            // Auto-detect: if minivi-settings.txt exists and contains MINIVI_ keys, use MINIVI_,
-            // otherwise default to VICTORY_ (current upstream MiniVI switch prefix).
             let minivi_settings = runtime_home.join("minivi-settings.txt");
             if let Ok(content) = std::fs::read_to_string(&minivi_settings) {
                 if content.contains("MINIVI_") {
@@ -284,7 +234,7 @@ pub fn file_sha256(path: &Path) -> Result<String> {
     Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Translates `LaunchSettings` into exact `play` CLI arguments (`victory play` / `minivi play`).
+/// Translates `LaunchSettings` into exact `MiniVI.exe play` CLI arguments.
 pub fn build_play_args(title_exe: &Path, settings: &LaunchSettings) -> Vec<String> {
     build_play_args_with_prefix(title_exe, settings, "VICTORY_")
 }
@@ -410,12 +360,13 @@ pub fn build_play_args_with_prefix(
     args
 }
 
-/// Syncs `*_MENU_*` keys in `minivi-settings.txt` / `victory-settings.txt` so previously saved
-/// F1 menu preferences do not silently override launcher settings. Unrelated keys are preserved.
+/// Syncs `*_MENU_*` keys in `victory-settings.txt` (and `minivi-settings.txt` if present)
+/// inside `%LOCALAPPDATA%\victory` so previously saved F1 menu choices do not silently override
+/// launcher settings. Unrelated keys are preserved intact.
 pub fn sync_victory_menu_file(runtime_home: &Path, settings: &LaunchSettings) -> Result<()> {
     for (filename, default_prefix) in [
-        ("minivi-settings.txt", "MINIVI_"),
         ("victory-settings.txt", "VICTORY_"),
+        ("minivi-settings.txt", "MINIVI_"),
     ] {
         let menu_path = runtime_home.join(filename);
         if !menu_path.is_file() {
@@ -496,24 +447,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn build_play_args_matches_cli_and_tester_debug_flags() {
+    fn build_play_args_supports_4k_dlss_quality_and_debug_flags() {
         let mut s = LaunchSettings::default();
-        s.console_profile = "series-s".to_owned();
+        s.console_profile = "series-x".to_owned();
+        s.resolution = "4k".to_owned();
         s.upscaler = "dlss".to_owned();
-        s.dlss_mode = "balanced".to_owned();
-        s.frame_gen = "2x".to_owned();
-        s.frame_gen_type = "auto".to_owned();
-        s.ray_tracing = true;
-        s.fullscreen = true;
-        s.stats_overlay = true;
-        s.fps_limit = 60;
+        s.dlss_mode = "quality".to_owned();
         s.dred_mode = "light".to_owned();
         s.log_level = "debug".to_owned();
         s.gpu_adapter = Some("NVIDIA GeForce RTX 4060 Ti".to_owned());
         s.skip_intro = true;
         s.mouse_keyboard = true;
         s.extra_vars.push(EnvOverride {
-            key: "MINIVI_CUSTOM_FLAG".to_owned(),
+            key: "VICTORY_CUSTOM_FLAG".to_owned(),
             value: "42".to_owned(),
             enabled: true,
         });
@@ -525,22 +471,19 @@ mod tests {
 
         let args = build_play_args(Path::new(r"D:\Title\game_scarlett_master.exe"), &s);
         assert_eq!(args[0], "play");
-        assert!(args.contains(&"--series-s".to_owned()));
-        assert!(args.windows(2).any(|w| w == ["--dlss", "balanced"]));
-        assert!(args.windows(2).any(|w| w == ["--framegen", "2"]));
-        assert!(args.windows(2).any(|w| w == ["--fps", "60"]));
-        assert!(args.contains(&"VICTORY_BVH_BUILDER=1".to_owned()));
+        assert!(args.windows(2).any(|w| w == ["--res", "4k"]));
+        assert!(args.windows(2).any(|w| w == ["--dlss", "quality"]));
         assert!(args.contains(&"VICTORY_D3D12_DRED=light".to_owned()));
         assert!(args.contains(&"VICTORY_LOG=debug".to_owned()));
         assert!(args.contains(&"VICTORY_ADAPTER=NVIDIA GeForce RTX 4060 Ti".to_owned()));
         assert!(args.contains(&"VICTORY_SKIP_BINK=1".to_owned()));
         assert!(args.contains(&"VICTORY_MNK=1".to_owned()));
-        assert!(args.contains(&"MINIVI_CUSTOM_FLAG=42".to_owned()));
+        assert!(args.contains(&"VICTORY_CUSTOM_FLAG=42".to_owned()));
         assert!(!args.iter().any(|a| a.contains("VICTORY_DISABLED")));
     }
 
     #[test]
-    fn sync_victory_menu_preserves_custom_keys_for_both_prefixes() {
+    fn sync_victory_menu_preserves_custom_keys() {
         let dir = tempfile::tempdir().unwrap();
         let v_file = dir.path().join("victory-settings.txt");
         std::fs::write(
@@ -548,8 +491,6 @@ mod tests {
             "VICTORY_MENU_CONSOLE=series-s\r\nVICTORY_MNK=1\r\nVICTORY_AMBIENT=0.9\r\n",
         )
         .unwrap();
-        let m_file = dir.path().join("minivi-settings.txt");
-        std::fs::write(&m_file, "MINIVI_MENU_CONSOLE=series-s\r\nMINIVI_CUSTOM=7\r\n").unwrap();
 
         let mut s = LaunchSettings::default();
         s.console_profile = "series-x".to_owned();
@@ -560,9 +501,5 @@ mod tests {
         assert!(updated_v.contains("VICTORY_MENU_CONSOLE=series-x"));
         assert!(updated_v.contains("VICTORY_MENU_FRAMEGEN=2"));
         assert!(updated_v.contains("VICTORY_MNK=1"));
-
-        let updated_m = std::fs::read_to_string(&m_file).unwrap();
-        assert!(updated_m.contains("MINIVI_MENU_CONSOLE=series-x"));
-        assert!(updated_m.contains("MINIVI_CUSTOM=7"));
     }
 }

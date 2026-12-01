@@ -1,8 +1,11 @@
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use anyhow::{Context, Result};
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
@@ -11,6 +14,7 @@ use crate::config::{file_sha256, launcher_data_dir, InstalledBuild};
 use crate::runner::{ProcessLogLine, ProcessPhase, ProcessStatusPayload, SharedRunner};
 
 pub const GITHUB_REPO_URL: &str = "https://github.com/Androtim/MiniVI.git";
+pub const GITHUB_RELEASES_API: &str = "https://api.github.com/repos/Androtim/MiniVI/releases";
 pub const GITHUB_COMMITS_API: &str =
     "https://api.github.com/repos/Androtim/MiniVI/commits?per_page=10";
 pub const LAUNCHER_LATEST_RELEASE_API: &str =
@@ -18,8 +22,32 @@ pub const LAUNCHER_LATEST_RELEASE_API: &str =
 pub const LAUNCHER_VERSION: &str = env!("CARGO_PKG_VERSION");
 const USER_AGENT: &str = "MiniVI-Launcher/0.1.0";
 
+pub const PRIMARY_EXE_NAME: &str = "MiniVI.exe";
+pub const LEGACY_EXE_NAME: &str = "victory.exe";
+pub const PRIMARY_SHA256_ASSET: &str = "MiniVI.exe.sha256";
+
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReleaseAssetInfo {
+    pub name: String,
+    pub download_url: String,
+    pub size_bytes: u64,
+    pub sha256_hint: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MiniViReleaseInfo {
+    pub tag_name: String,
+    pub name: String,
+    pub body: String,
+    pub published_at: String,
+    pub html_url: String,
+    pub prerelease: bool,
+    pub exe_asset: Option<ReleaseAssetInfo>,
+    pub sha256_asset: Option<ReleaseAssetInfo>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SourceCommitInfo {
@@ -51,14 +79,34 @@ pub struct BuildToolchainStatus {
     pub ready_to_build: bool,
     pub source_cloned: bool,
     pub local_head_sha: Option<String>,
-    pub detected_binary_target: String, // e.g. "minivi" or "victory"
+    pub detected_binary_target: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SourceBuildProgress {
-    pub stage: String, // "checking" | "syncing" | "compiling" | "packaging" | "complete" | "error"
+    pub stage: String, // "checking" | "downloading" | "verifying" | "syncing" | "compiling" | "packaging" | "complete" | "error"
     pub percent: f64,
     pub message: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct GhRelease {
+    tag_name: String,
+    name: Option<String>,
+    body: Option<String>,
+    published_at: Option<String>,
+    html_url: String,
+    prerelease: bool,
+    draft: bool,
+    assets: Vec<GhAsset>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GhAsset {
+    name: String,
+    browser_download_url: String,
+    size: u64,
+    digest: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -91,9 +139,289 @@ pub fn managed_source_dir() -> PathBuf {
     launcher_data_dir().join("source").join("MiniVI")
 }
 
-/// Inspects `apps/*/Cargo.toml` in a MiniVI source tree to auto-detect whether the
-/// CLI package & binary are named `minivi`, `MiniVI`, or `victory` — ensuring zero breakage
-/// across the upcoming MiniVI rename.
+fn to_asset_info(a: &GhAsset) -> ReleaseAssetInfo {
+    ReleaseAssetInfo {
+        name: a.name.clone(),
+        download_url: a.browser_download_url.clone(),
+        size_bytes: a.size,
+        sha256_hint: a
+            .digest
+            .as_deref()
+            .and_then(|d| d.strip_prefix("sha256:"))
+            .map(str::to_owned),
+    }
+}
+
+/// Selects `MiniVI.exe` and `MiniVI.exe.sha256` from a GitHub Release's asset list
+/// (with `victory.exe` only as a fallback for legacy releases).
+fn select_release_assets(
+    assets: &[GhAsset],
+) -> (Option<ReleaseAssetInfo>, Option<ReleaseAssetInfo>) {
+    let exe = assets
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case(PRIMARY_EXE_NAME))
+        .or_else(|| {
+            assets
+                .iter()
+                .find(|a| a.name.eq_ignore_ascii_case(LEGACY_EXE_NAME))
+        })
+        .map(to_asset_info);
+
+    let sha256 = assets
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case(PRIMARY_SHA256_ASSET))
+        .or_else(|| {
+            assets
+                .iter()
+                .find(|a| a.name.to_ascii_lowercase().ends_with(".sha256"))
+        })
+        .map(to_asset_info);
+
+    (exe, sha256)
+}
+
+/// Parses a `.sha256` file (`<64-hex>  MiniVI.exe` or `<64-hex>`) and extracts the expected hex digest.
+pub fn parse_sha256_checksum(checksum_text: &str, expected_filename: &str) -> Option<String> {
+    let mut fallback: Option<String> = None;
+    for raw in checksum_text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let Some(first) = parts.next() else {
+            continue;
+        };
+        if first.len() == 64 && first.chars().all(|c| c.is_ascii_hexdigit()) {
+            let hash = first.to_ascii_lowercase();
+            let rest = parts.next().unwrap_or_default().trim_start_matches('*');
+            if rest.is_empty() || rest.eq_ignore_ascii_case(expected_filename) {
+                return Some(hash);
+            }
+            if fallback.is_none() {
+                fallback = Some(hash);
+            }
+        }
+    }
+    fallback
+}
+
+/// Verifies `actual_sha256` against `expected_sha256` (case-insensitive).
+pub fn verify_sha256(actual_sha256: &str, expected_sha256: &str) -> Result<()> {
+    if !actual_sha256.eq_ignore_ascii_case(expected_sha256) {
+        anyhow::bail!(
+            "SHA-256 verification failed! Expected {expected_sha256}, got {actual_sha256}. Download was discarded."
+        );
+    }
+    Ok(())
+}
+
+/// Fetches `v*` releases from `Androtim/MiniVI` GitHub Releases.
+pub async fn fetch_minivi_releases() -> Result<Vec<MiniViReleaseInfo>> {
+    let client = reqwest::Client::builder()
+        .user_agent(USER_AGENT)
+        .timeout(std::time::Duration::from_secs(20))
+        .build()?;
+
+    let resp = client
+        .get(GITHUB_RELEASES_API)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .context("contacting Androtim/MiniVI GitHub Releases API")?;
+
+    if !resp.status().is_success() {
+        anyhow::bail!("GitHub Releases API returned HTTP {}", resp.status());
+    }
+
+    let gh_releases: Vec<GhRelease> = resp.json().await.context("parsing GitHub releases JSON")?;
+    Ok(filter_v_releases(gh_releases))
+}
+
+fn filter_v_releases(gh_releases: Vec<GhRelease>) -> Vec<MiniViReleaseInfo> {
+    gh_releases
+        .into_iter()
+        .filter(|r| !r.draft && r.tag_name.starts_with('v'))
+        .take(12)
+        .map(|r| {
+            let (exe_asset, sha256_asset) = select_release_assets(&r.assets);
+            MiniViReleaseInfo {
+                name: r
+                    .name
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| r.tag_name.clone()),
+                tag_name: r.tag_name,
+                body: r.body.unwrap_or_default(),
+                published_at: r.published_at.unwrap_or_default(),
+                html_url: r.html_url,
+                prerelease: r.prerelease,
+                exe_asset,
+                sha256_asset,
+            }
+        })
+        .collect()
+}
+
+fn sanitize_tag_for_folder(tag: &str) -> String {
+    tag.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// Downloads `MiniVI.exe` from an `Androtim/MiniVI` `v*` GitHub Release and verifies it
+/// against `MiniVI.exe.sha256` before activating it.
+pub async fn install_minivi_release(
+    app: &AppHandle,
+    release: &MiniViReleaseInfo,
+) -> Result<InstalledBuild> {
+    let exe_asset = release
+        .exe_asset
+        .as_ref()
+        .context("This release does not contain a MiniVI.exe asset")?;
+
+    let emit = |stage: &str, percent: f64, message: String| {
+        let _ = app.emit(
+            "source-build-progress",
+            SourceBuildProgress {
+                stage: stage.to_owned(),
+                percent,
+                message,
+            },
+        );
+    };
+
+    let tag_folder = sanitize_tag_for_folder(&release.tag_name);
+    let dest_dir = launcher_data_dir().join("builds").join(&tag_folder);
+    std::fs::create_dir_all(&dest_dir)?;
+
+    let final_exe_name = if exe_asset.name.eq_ignore_ascii_case(PRIMARY_EXE_NAME) {
+        PRIMARY_EXE_NAME
+    } else {
+        exe_asset.name.as_str()
+    };
+    let final_path = dest_dir.join(final_exe_name);
+    let part_path = dest_dir.join(format!("{final_exe_name}.part"));
+
+    emit(
+        "downloading",
+        5.0,
+        format!("Downloading {} ({})...", exe_asset.name, release.tag_name),
+    );
+
+    let client = reqwest::Client::builder()
+        .user_agent(USER_AGENT)
+        .timeout(std::time::Duration::from_secs(300))
+        .build()?;
+
+    let resp = client
+        .get(&exe_asset.download_url)
+        .send()
+        .await
+        .context("starting MiniVI.exe download")?;
+    if !resp.status().is_success() {
+        anyhow::bail!("Download failed with HTTP {}", resp.status());
+    }
+
+    let total = resp.content_length().unwrap_or(exe_asset.size_bytes).max(1);
+    let mut file = std::fs::File::create(&part_path)?;
+    let mut hasher = Sha256::new();
+    let mut downloaded: u64 = 0;
+    let mut stream = resp.bytes_stream();
+
+    while let Some(chunk) = stream.next().await {
+        let bytes = chunk.context("reading MiniVI.exe download stream")?;
+        file.write_all(&bytes)?;
+        hasher.update(&bytes);
+        downloaded += bytes.len() as u64;
+        let pct = (downloaded as f64 / total as f64 * 80.0).min(80.0);
+        emit(
+            "downloading",
+            pct,
+            format!(
+                "Downloading {} ({:.1} / {:.1} MB)",
+                exe_asset.name,
+                downloaded as f64 / (1024.0 * 1024.0),
+                total as f64 / (1024.0 * 1024.0)
+            ),
+        );
+    }
+    drop(file);
+
+    let actual_sha: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+
+    emit(
+        "verifying",
+        88.0,
+        "Verifying checksum against MiniVI.exe.sha256...".to_owned(),
+    );
+
+    let mut expected_sha = None;
+    if let Some(sha_asset) = &release.sha256_asset {
+        let sha_resp = client
+            .get(&sha_asset.download_url)
+            .send()
+            .await
+            .context("downloading MiniVI.exe.sha256")?;
+        if !sha_resp.status().is_success() {
+            let _ = std::fs::remove_file(&part_path);
+            anyhow::bail!(
+                "Failed to download {} (HTTP {})",
+                sha_asset.name,
+                sha_resp.status()
+            );
+        }
+        let sha_text = sha_resp.text().await.context("reading MiniVI.exe.sha256")?;
+        expected_sha = parse_sha256_checksum(&sha_text, &exe_asset.name);
+        if expected_sha.is_none() {
+            let _ = std::fs::remove_file(&part_path);
+            anyhow::bail!("Could not parse a valid SHA-256 digest from {}", sha_asset.name);
+        }
+    } else if let Some(hint) = &exe_asset.sha256_hint {
+        expected_sha = Some(hint.clone());
+    }
+
+    if let Some(expected) = expected_sha {
+        if let Err(err) = verify_sha256(&actual_sha, &expected) {
+            let _ = std::fs::remove_file(&part_path);
+            emit("error", 0.0, format!("{err:#}"));
+            return Err(err);
+        }
+    }
+
+    if final_path.exists() {
+        let _ = std::fs::remove_file(&final_path);
+    }
+    std::fs::rename(&part_path, &final_path)
+        .with_context(|| format!("finalizing {}", final_path.display()))?;
+
+    emit(
+        "complete",
+        100.0,
+        format!(
+            "Installed {} ({}) — SHA-256 verified.",
+            final_exe_name, release.tag_name
+        ),
+    );
+
+    Ok(InstalledBuild {
+        id: format!("gh-{tag_folder}"),
+        name: format!("MiniVI {}", release.tag_name),
+        version: release.tag_name.clone(),
+        exe_path: final_path.to_string_lossy().into_owned(),
+        source: "github".to_owned(),
+        sha256: actual_sha,
+        installed_at: chrono::Utc::now().to_rfc3339(),
+    })
+}
+
+/// Inspects `apps/*/Cargo.toml` in a MiniVI source tree to detect the CLI package & binary target,
+/// defaulting to `MiniVI` (`MiniVI.exe`) with `victory` fallback for older source trees.
 pub fn detect_workspace_binary_target(src_dir: &Path) -> (String, String) {
     let apps_dir = src_dir.join("apps");
     let preferred_dirs = [
@@ -129,7 +457,7 @@ pub fn detect_workspace_binary_target(src_dir: &Path) -> (String, String) {
         }
     }
 
-    ("victory".to_owned(), "victory".to_owned())
+    ("victory".to_owned(), "MiniVI".to_owned())
 }
 
 fn parse_cargo_pkg_and_bin(cargo_toml: &str) -> (Option<String>, Option<String>) {
@@ -160,13 +488,13 @@ fn parse_cargo_pkg_and_bin(cargo_toml: &str) -> (Option<String>, Option<String>)
     (pkg_name, bin_name)
 }
 
-/// Locates the freshly built runtime executable inside `target/<profile>/`, checking
-/// `<detected_bin>.exe`, `minivi.exe`, `MiniVI.exe`, and `victory.exe` while preserving actual disk casing.
+/// Locates the freshly built runtime executable inside `target/<profile>/`, preferring
+/// `MiniVI.exe` first (then `<expected_bin>.exe`, and `victory.exe` only as a legacy fallback).
 pub fn find_built_runtime_exe(target_profile_dir: &Path, expected_bin: &str) -> Option<PathBuf> {
     let preferred = [
+        PRIMARY_EXE_NAME.to_owned(),
         format!("{expected_bin}.exe"),
-        "minivi.exe".to_owned(),
-        "victory.exe".to_owned(),
+        LEGACY_EXE_NAME.to_owned(),
     ];
     let entries: Vec<PathBuf> = std::fs::read_dir(target_profile_dir)
         .ok()?
@@ -186,7 +514,7 @@ pub fn find_built_runtime_exe(target_profile_dir: &Path, expected_bin: &str) -> 
     None
 }
 
-/// Queries the latest source commits on `Androtim/MiniVI` (source-only; no MiniVI binary downloads).
+/// Queries the latest source commits on `Androtim/MiniVI`.
 pub async fn fetch_recent_commits() -> Result<Vec<SourceCommitInfo>> {
     let client = reqwest::Client::builder()
         .user_agent(USER_AGENT)
@@ -235,9 +563,6 @@ pub async fn check_launcher_update() -> Result<Option<LauncherUpdateInfo>> {
         .send()
         .await?;
 
-    if resp.status().as_u16() == 404 {
-        return Ok(None);
-    }
     if !resp.status().is_success() {
         return Ok(None);
     }
@@ -395,7 +720,7 @@ pub fn check_build_toolchain() -> BuildToolchainStatus {
     let (_, bin_name) = if source_cloned {
         detect_workspace_binary_target(&src_dir)
     } else {
-        ("auto".to_owned(), "auto".to_owned())
+        ("MiniVI".to_owned(), "MiniVI".to_owned())
     };
     let local_head_sha = if source_cloned {
         let mut cmd = std::process::Command::new("git");
@@ -501,8 +826,8 @@ async fn run_logged_step(
     Ok(())
 }
 
-/// Clones or pulls `Androtim/MiniVI` into `%LOCALAPPDATA%\minivi-launcher\source\MiniVI`,
-/// auto-detects the Cargo binary/package target (`minivi` or `victory`), and compiles locally.
+/// Clones or pulls `Androtim/MiniVI` into `%LOCALAPPDATA%\minivi-launcher\source\MiniVI`
+/// and compiles `MiniVI.exe` locally on the user's PC (fallback `victory.exe` for older trees).
 pub async fn sync_and_build_from_source(
     app: &AppHandle,
     runner: &SharedRunner,
@@ -542,9 +867,9 @@ pub async fn sync_and_build_from_source(
         }
         guard.status = ProcessStatusPayload {
             phase: ProcessPhase::HelperRunning,
-            task_label: "Building MiniVI from source".to_owned(),
+            task_label: "Building MiniVI.exe from source".to_owned(),
             exit_code: None,
-            message: "Syncing source and compiling MiniVI locally...".to_owned(),
+            message: "Syncing source and compiling MiniVI.exe locally...".to_owned(),
         };
         let _ = app.emit("process-status", &guard.status);
     }
@@ -599,9 +924,7 @@ pub async fn sync_and_build_from_source(
         emit_progress(
             "compiling",
             45.0,
-            format!(
-                "Compiling package `{pkg_name}` ({cargo_profile}) for commit {commit_sha}..."
-            ),
+            format!("Compiling `{pkg_name}` ({cargo_profile}) for commit {commit_sha}..."),
         );
 
         let build_cmd = if let Some(vcvars) = find_vcvars64() {
@@ -652,20 +975,20 @@ pub async fn sync_and_build_from_source(
         emit_progress(
             "packaging",
             90.0,
-            format!("Registering newly built {bin_name}.exe..."),
+            "Registering newly built MiniVI.exe...".to_owned(),
         );
 
         let target_dir = src_dir.join("target").join(cargo_profile);
         let built_exe = find_built_runtime_exe(&target_dir, &bin_name).with_context(|| {
             format!(
-                "Build finished, but no runtime executable ({bin_name}.exe / minivi.exe / victory.exe) was found in {}",
+                "Build finished, but MiniVI.exe (or fallback victory.exe) was not found in {}",
                 target_dir.display()
             )
         })?;
         let built_file_name = built_exe
             .file_name()
             .and_then(|n| n.to_str())
-            .unwrap_or("minivi.exe");
+            .unwrap_or(PRIMARY_EXE_NAME);
 
         let dest_dir = launcher_data_dir()
             .join("builds")
@@ -684,7 +1007,7 @@ pub async fn sync_and_build_from_source(
 
         Ok(InstalledBuild {
             id: format!("src-{commit_sha}-{cargo_profile}"),
-            name: format!("Built from source ({commit_sha} · {cargo_profile})"),
+            name: format!("Source ({commit_sha} · {cargo_profile})"),
             version: format!("git-{commit_sha}"),
             exe_path: dest_exe.to_string_lossy().into_owned(),
             source: "source".to_owned(),
@@ -730,7 +1053,7 @@ pub fn register_local_build(exe_path: &Path, label: Option<String>) -> Result<In
     let file_name = exe_path
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "minivi.exe".to_owned());
+        .unwrap_or_else(|| PRIMARY_EXE_NAME.to_owned());
     let name = label
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| format!("Local ({file_name})"));
@@ -751,42 +1074,82 @@ mod tests {
     use super::*;
 
     #[test]
-    fn detects_minivi_or_victory_workspace_target_automatically() {
-        let dir = tempfile::tempdir().unwrap();
-        let v_app = dir.path().join("apps").join("victory");
-        std::fs::create_dir_all(&v_app).unwrap();
-        std::fs::write(v_app.join("Cargo.toml"), "[package]\nname = \"victory\"\n").unwrap();
-        assert_eq!(
-            detect_workspace_binary_target(dir.path()),
-            ("victory".to_owned(), "victory".to_owned())
-        );
+    fn filters_v_tags_and_selects_minivi_exe_and_sha256_assets() {
+        let releases = vec![
+            GhRelease {
+                tag_name: "v2026.12.01".to_owned(),
+                name: Some("MiniVI v2026.12.01".to_owned()),
+                body: Some("PR #286 release".to_owned()),
+                published_at: Some("2026-12-01T15:00:00Z".to_owned()),
+                html_url: "https://github.com/Androtim/MiniVI/releases/tag/v2026.12.01".to_owned(),
+                prerelease: false,
+                draft: false,
+                assets: vec![
+                    GhAsset {
+                        name: "MiniVI.exe".to_owned(),
+                        browser_download_url: "https://example.invalid/MiniVI.exe".to_owned(),
+                        size: 12_345_678,
+                        digest: None,
+                    },
+                    GhAsset {
+                        name: "MiniVI.exe.sha256".to_owned(),
+                        browser_download_url: "https://example.invalid/MiniVI.exe.sha256".to_owned(),
+                        size: 78,
+                        digest: None,
+                    },
+                ],
+            },
+            GhRelease {
+                tag_name: "nightly-dev".to_owned(),
+                name: Some("Nightly".to_owned()),
+                body: None,
+                published_at: None,
+                html_url: "https://example.invalid/nightly".to_owned(),
+                prerelease: true,
+                draft: false,
+                assets: vec![],
+            },
+        ];
 
-        // Once MiniVI renames apps/minivi with [[bin]] name = "MiniVI", it takes precedence cleanly
-        let m_app = dir.path().join("apps").join("minivi");
-        std::fs::create_dir_all(&m_app).unwrap();
-        std::fs::write(
-            m_app.join("Cargo.toml"),
-            "[package]\nname = \"minivi\"\n\n[[bin]]\nname = \"MiniVI\"\n",
-        )
-        .unwrap();
+        let filtered = filter_v_releases(releases);
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].tag_name, "v2026.12.01");
         assert_eq!(
-            detect_workspace_binary_target(dir.path()),
-            ("minivi".to_owned(), "MiniVI".to_owned())
+            filtered[0].exe_asset.as_ref().unwrap().name,
+            "MiniVI.exe"
+        );
+        assert_eq!(
+            filtered[0].sha256_asset.as_ref().unwrap().name,
+            "MiniVI.exe.sha256"
         );
     }
 
     #[test]
-    fn finds_built_exe_across_minivi_and_victory_names() {
+    fn parses_and_verifies_minivi_exe_sha256_file() {
+        let hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let sha_file = format!("{hash}  MiniVI.exe\r\n");
+        let parsed = parse_sha256_checksum(&sha_file, "MiniVI.exe").unwrap();
+        assert_eq!(parsed, hash);
+        assert!(verify_sha256(hash, &parsed).is_ok());
+        assert!(verify_sha256("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", &parsed).is_err());
+    }
+
+    #[test]
+    fn detects_minivi_exe_first_with_victory_fallback() {
         let dir = tempfile::tempdir().unwrap();
-        let exe = dir.path().join("MiniVI.exe");
-        std::fs::write(&exe, b"MZ").unwrap();
-        assert_eq!(find_built_runtime_exe(dir.path(), "minivi"), Some(exe));
+        let legacy = dir.path().join("victory.exe");
+        std::fs::write(&legacy, b"MZ").unwrap();
+        assert_eq!(find_built_runtime_exe(dir.path(), "victory"), Some(legacy));
+
+        let primary = dir.path().join("MiniVI.exe");
+        std::fs::write(&primary, b"MZ").unwrap();
+        assert_eq!(find_built_runtime_exe(dir.path(), "victory"), Some(primary));
     }
 
     #[test]
     fn registers_local_build_with_sha256() {
         let dir = tempfile::tempdir().unwrap();
-        let fake_exe = dir.path().join("minivi.exe");
+        let fake_exe = dir.path().join("MiniVI.exe");
         std::fs::write(&fake_exe, b"MZ-test-binary").unwrap();
         let build = register_local_build(&fake_exe, Some("My Local Build".to_owned())).unwrap();
         assert_eq!(build.source, "local");

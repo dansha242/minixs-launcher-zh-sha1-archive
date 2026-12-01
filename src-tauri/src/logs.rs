@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-use crate::config::runtime_home_candidates;
+use crate::config::victory_home_dir;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LogFileSummary {
@@ -47,20 +47,42 @@ fn fps_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"(?i)\b(\d{1,3}(?:\.\d{1,2})?)\s*fps\b").expect("valid fps regex"))
 }
 
-/// Lists log files across both `%LOCALAPPDATA%\minivi\logs` and `%LOCALAPPDATA%\victory\logs`,
-/// deduplicated and sorted newest-first.
+/// Priority bucket for runtime log names per Androtim/MiniVI PR #286:
+/// 0 = `minivi-play-*.log` (primary), 1 = legacy `victory-play-*.log` / `victory-nvidia-play-*.log`, 2 = other `.log`.
+fn log_name_priority(name: &str) -> u8 {
+    let lower = name.to_ascii_lowercase();
+    if lower.starts_with("minivi-play-") {
+        0
+    } else if lower.starts_with("victory-play-")
+        || lower.starts_with("victory-nvidia-play-")
+        || lower.starts_with("victory-nvidia-")
+        || lower.starts_with("play-")
+    {
+        1
+    } else {
+        2
+    }
+}
+
+/// Lists log files inside `%LOCALAPPDATA%\victory` (both `logs\` and top-level),
+/// prioritizing `minivi-play-*.log` first and keeping legacy `victory-play-*.log` as fallback.
 pub fn list_victory_logs() -> Vec<LogFileSummary> {
+    list_runtime_logs_under(&victory_home_dir())
+}
+
+pub fn list_runtime_logs_under(victory_home: &Path) -> Vec<LogFileSummary> {
     let mut all = Vec::new();
-    for home in runtime_home_candidates(None) {
-        for item in list_victory_logs_in(&home.join("logs")) {
+    for dir in [victory_home.join("logs"), victory_home.to_path_buf()] {
+        for item in list_victory_logs_in(&dir) {
             if !all.iter().any(|existing: &LogFileSummary| existing.path == item.path) {
                 all.push(item);
             }
         }
     }
     all.sort_by(|a, b| {
-        b.modified_epoch_secs
-            .cmp(&a.modified_epoch_secs)
+        log_name_priority(&a.name)
+            .cmp(&log_name_priority(&b.name))
+            .then_with(|| b.modified_epoch_secs.cmp(&a.modified_epoch_secs))
             .then_with(|| b.name.cmp(&a.name))
     });
     all
@@ -82,7 +104,7 @@ pub fn list_victory_logs_in(logs_dir: &Path) -> Vec<LogFileSummary> {
                 .and_then(|s| s.to_str())
                 .unwrap_or_default()
                 .to_ascii_lowercase();
-            if ext != "log" && ext != "txt" {
+            if ext != "log" {
                 return None;
             }
             let meta = e.metadata().ok()?;
@@ -104,8 +126,9 @@ pub fn list_victory_logs_in(logs_dir: &Path) -> Vec<LogFileSummary> {
         })
         .collect();
     files.sort_by(|a, b| {
-        b.modified_epoch_secs
-            .cmp(&a.modified_epoch_secs)
+        log_name_priority(&a.name)
+            .cmp(&log_name_priority(&b.name))
+            .then_with(|| b.modified_epoch_secs.cmp(&a.modified_epoch_secs))
             .then_with(|| b.name.cmp(&a.name))
     });
     files
@@ -130,9 +153,10 @@ pub fn read_log_tail(path: &Path, max_bytes: usize) -> anyhow::Result<String> {
     ))
 }
 
-/// Returns the newest runtime log file path under the given home directory.
+/// Returns the newest runtime log file path under `%LOCALAPPDATA%\victory`
+/// (`minivi-play-*.log` preferred first, legacy `victory-play-*.log` as fallback).
 pub fn newest_victory_log_path(victory_home: &Path) -> Option<PathBuf> {
-    list_victory_logs_in(&victory_home.join("logs"))
+    list_runtime_logs_under(victory_home)
         .into_iter()
         .next()
         .map(|f| PathBuf::from(f.path))
@@ -206,8 +230,8 @@ pub fn analyze_log(text: &str) -> LogAnalysis {
                 "d3d12_sdk_mismatch",
                 DiagnosticSeverity::Error,
                 "D3D12 Agility SDK version mismatch (0x887E0003)",
-                "Windows rejected the D3D12Core.dll placed beside the MiniVI executable.",
-                "Open Setup and click Install / Repair D3D12 SDK to fetch the matching runtime.",
+                "Windows rejected the D3D12Core.dll placed beside MiniVI.exe.",
+                "Open Setup and run MiniVI.exe get-d3d12 to fetch the matching runtime.",
                 line,
             );
         }
@@ -236,7 +260,7 @@ pub fn analyze_log(text: &str) -> LogAnalysis {
                 DiagnosticSeverity::Warning,
                 "Optional or required runtime DLL missing",
                 "A supporting library (such as NVIDIA Streamline DLSS, AMD FSR 3, or D3D12Core.dll) could not be loaded.",
-                "Open Setup to run the one-click dependency check and install any missing SDKs.",
+                "Open Setup to run the one-click dependency helpers.",
                 line,
             );
         }
@@ -300,6 +324,34 @@ pub fn analyze_log(text: &str) -> LogAnalysis {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prioritizes_minivi_play_logs_over_legacy_victory_play_logs() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = dir.path().join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::write(logs.join("victory-play-20261201-120000.log"), "legacy").unwrap();
+        std::fs::write(logs.join("minivi-play-20261201-110000.log"), "new minivi").unwrap();
+
+        let found = list_runtime_logs_under(dir.path());
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].name, "minivi-play-20261201-110000.log");
+        assert_eq!(found[1].name, "victory-play-20261201-120000.log");
+
+        let newest = newest_victory_log_path(dir.path()).unwrap();
+        assert!(newest.ends_with("minivi-play-20261201-110000.log"));
+    }
+
+    #[test]
+    fn falls_back_to_legacy_victory_play_log_when_no_minivi_log_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = dir.path().join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::write(logs.join("victory-play-20261201-120000.log"), "legacy").unwrap();
+
+        let newest = newest_victory_log_path(dir.path()).unwrap();
+        assert!(newest.ends_with("victory-play-20261201-120000.log"));
+    }
 
     #[test]
     fn analyzes_vram_crash_and_fps_metrics() {

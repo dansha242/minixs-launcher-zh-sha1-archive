@@ -16,7 +16,7 @@ use tokio::sync::Mutex;
 
 use crate::config::{
     build_play_args_with_prefix, config_file_path, effective_env_prefix, load_config_from,
-    primary_runtime_home, save_config_to, sync_victory_menu_file, LaunchProfile, LaunchSettings,
+    save_config_to, sync_victory_menu_file, victory_home_dir, LaunchProfile, LaunchSettings,
     LauncherConfig,
 };
 use crate::hardware::{detect_hardware, recommend_settings, HardwareInfo, HardwareRecommendation};
@@ -32,8 +32,9 @@ use crate::runner::{
 };
 use crate::sanitizer::SanitizeContext;
 use crate::updater::{
-    check_build_toolchain, check_launcher_update, fetch_recent_commits, register_local_build,
-    sync_and_build_from_source, BuildToolchainStatus, LauncherUpdateInfo, SourceCommitInfo,
+    check_build_toolchain, check_launcher_update, fetch_minivi_releases, fetch_recent_commits,
+    install_minivi_release, register_local_build, sync_and_build_from_source, BuildToolchainStatus,
+    LauncherUpdateInfo, MiniViReleaseInfo, SourceCommitInfo,
 };
 
 pub struct AppState {
@@ -89,7 +90,6 @@ fn build_sanitize_context(cfg: &LauncherConfig) -> SanitizeContext {
 #[tauri::command]
 async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapState, String> {
     let cfg = state.config.lock().await.clone();
-    let active_exe = cfg.active_build().map(|b| PathBuf::from(&b.exe_path));
     let preflight = run_preflight(
         cfg.title_dir.as_deref(),
         cfg.active_build().map(|b| b.exe_path.as_str()),
@@ -101,7 +101,7 @@ async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapStat
         (r.status.clone(), r.session_logs.clone())
     };
     let victory_logs = list_victory_logs();
-    let runtime_home = primary_runtime_home(active_exe.as_deref());
+    let runtime_home = victory_home_dir();
     let initial_tab = std::env::args()
         .skip_while(|a| a != "--tab")
         .nth(1)
@@ -218,10 +218,7 @@ async fn create_profile(
         return Err("Profile name cannot be empty.".to_owned());
     }
     let mut cfg = state.config.lock().await;
-    let id = format!(
-        "profile-{}",
-        chrono::Utc::now().timestamp_millis()
-    );
+    let id = format!("profile-{}", chrono::Utc::now().timestamp_millis());
     let profile = LaunchProfile {
         id: id.clone(),
         name: clean_name,
@@ -293,6 +290,38 @@ async fn set_custom_redactions(
         .collect();
     save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
     Ok(cfg.clone())
+}
+
+#[tauri::command]
+async fn fetch_releases() -> Result<Vec<MiniViReleaseInfo>, String> {
+    fetch_minivi_releases().await.map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn install_release(
+    release: MiniViReleaseInfo,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<ConfigAndPreflight, String> {
+    let installed = install_minivi_release(&app, &release)
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+
+    let mut cfg = state.config.lock().await;
+    cfg.builds.retain(|b| b.id != installed.id);
+    cfg.active_build_id = Some(installed.id.clone());
+    cfg.builds.insert(0, installed);
+    save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+
+    let preflight = run_preflight(
+        cfg.title_dir.as_deref(),
+        cfg.active_build().map(|b| b.exe_path.as_str()),
+        &state.hardware,
+    );
+    Ok(ConfigAndPreflight {
+        config: cfg.clone(),
+        preflight,
+    })
 }
 
 #[tauri::command]
@@ -403,10 +432,10 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
     let cfg = state.config.lock().await.clone();
     let build = cfg
         .active_build()
-        .ok_or_else(|| "Build from source or select a local runtime executable first.".to_owned())?;
+        .ok_or_else(|| "Download a MiniVI.exe release, build from source, or pick a local executable first.".to_owned())?;
     let build_exe = PathBuf::from(&build.exe_path);
     if !build_exe.is_file() {
-        return Err("The selected build executable is missing on disk.".to_owned());
+        return Err("The selected MiniVI.exe build is missing on disk.".to_owned());
     }
     let title_exe = cfg
         .title_exe_path()
@@ -417,7 +446,7 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
         );
     }
 
-    let runtime_home = primary_runtime_home(Some(&build_exe));
+    let runtime_home = victory_home_dir();
     let _ = sync_victory_menu_file(&runtime_home, &cfg.launch_settings);
     let prefix = effective_env_prefix(&cfg.launch_settings, &runtime_home);
 
@@ -450,7 +479,7 @@ async fn run_helper(
     let cfg = state.config.lock().await.clone();
     let build = cfg
         .active_build()
-        .ok_or_else(|| "Build from source or select a local runtime executable first.".to_owned())?;
+        .ok_or_else(|| "Install or select a MiniVI.exe build first.".to_owned())?;
     let build_exe = PathBuf::from(&build.exe_path);
     if !build_exe.is_file() {
         return Err("The selected build executable is missing on disk.".to_owned());
@@ -465,28 +494,28 @@ async fn run_helper(
             (
                 vec!["preload".to_owned(), title_dir],
                 ProcessPhase::Preloading,
-                "Shader Preload".to_owned(),
+                "MiniVI.exe preload".to_owned(),
             )
         }
         "get-dlss" => (
             vec!["get-dlss".to_owned()],
             ProcessPhase::HelperRunning,
-            "Install NVIDIA DLSS SDK".to_owned(),
+            "MiniVI.exe get-dlss".to_owned(),
         ),
         "get-fsr" => (
             vec!["get-fsr".to_owned()],
             ProcessPhase::HelperRunning,
-            "Install AMD FSR 3 SDK".to_owned(),
+            "MiniVI.exe get-fsr".to_owned(),
         ),
         "get-d3d12" => (
             vec!["get-d3d12".to_owned()],
             ProcessPhase::HelperRunning,
-            "Install D3D12 Agility SDK".to_owned(),
+            "MiniVI.exe get-d3d12".to_owned(),
         ),
         "get-mfg" => (
             vec!["get-mfg".to_owned()],
             ProcessPhase::HelperRunning,
-            "Install MFG Unlocker".to_owned(),
+            "MiniVI.exe get-mfg".to_owned(),
         ),
         other => return Err(format!("Unsupported helper action: {other}")),
     };
@@ -537,14 +566,13 @@ async fn analyze_current_logs(log_text: String) -> Result<LogAnalysis, String> {
 #[tauri::command]
 async fn get_report_preview(state: State<'_, AppState>) -> Result<ReportPreview, String> {
     let cfg = state.config.lock().await.clone();
-    let active_exe = cfg.active_build().map(|b| PathBuf::from(&b.exe_path));
     let preflight = run_preflight(
         cfg.title_dir.as_deref(),
         cfg.active_build().map(|b| b.exe_path.as_str()),
         &state.hardware,
     );
     let session_logs = state.runner.lock().await.session_logs.clone();
-    let runtime_home = primary_runtime_home(active_exe.as_deref());
+    let runtime_home = victory_home_dir();
     let newest_log = list_victory_logs()
         .first()
         .and_then(|f| read_log_tail(Path::new(&f.path), 256 * 1024).ok());
@@ -569,14 +597,13 @@ async fn get_report_preview(state: State<'_, AppState>) -> Result<ReportPreview,
 #[tauri::command]
 async fn export_report_bundle(state: State<'_, AppState>) -> Result<ReportBundleResult, String> {
     let cfg = state.config.lock().await.clone();
-    let active_exe = cfg.active_build().map(|b| PathBuf::from(&b.exe_path));
     let preflight = run_preflight(
         cfg.title_dir.as_deref(),
         cfg.active_build().map(|b| b.exe_path.as_str()),
         &state.hardware,
     );
     let session_logs = state.runner.lock().await.session_logs.clone();
-    let runtime_home = primary_runtime_home(active_exe.as_deref());
+    let runtime_home = victory_home_dir();
     let input = ReportInput {
         hardware: &state.hardware,
         settings: &cfg.launch_settings,
@@ -599,10 +626,8 @@ async fn export_report_bundle(state: State<'_, AppState>) -> Result<ReportBundle
 }
 
 #[tauri::command]
-async fn open_victory_logs_folder(state: State<'_, AppState>) -> Result<(), String> {
-    let cfg = state.config.lock().await;
-    let active_exe = cfg.active_build().map(|b| PathBuf::from(&b.exe_path));
-    let dir = primary_runtime_home(active_exe.as_deref()).join("logs");
+async fn open_victory_logs_folder() -> Result<(), String> {
+    let dir = victory_home_dir().join("logs");
     let _ = std::fs::create_dir_all(&dir);
     #[cfg(windows)]
     {
@@ -649,6 +674,8 @@ pub fn run() {
             reset_to_recommended,
             set_theme,
             set_custom_redactions,
+            fetch_releases,
+            install_release,
             fetch_source_commits,
             build_from_source,
             add_local_build,

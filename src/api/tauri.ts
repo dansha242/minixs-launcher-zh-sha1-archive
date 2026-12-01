@@ -13,6 +13,7 @@ import type {
   LogAnalysis,
   LogFileSummary,
   LogReadResult,
+  MiniViReleaseInfo,
   PreflightReport,
   ProcessLogLine,
   ProcessStatusPayload,
@@ -41,6 +42,9 @@ export const api = {
   setCustomRedactions: (terms: string[]) =>
     invoke<LauncherConfig>("set_custom_redactions", { terms }),
 
+  fetchReleases: () => invoke<MiniViReleaseInfo[]>("fetch_releases"),
+  installRelease: (release: MiniViReleaseInfo) =>
+    invoke<ConfigAndPreflight>("install_release", { release }),
   fetchSourceCommits: () => invoke<SourceCommitInfo[]>("fetch_source_commits"),
   buildFromSource: (profile: "release" | "diag") =>
     invoke<ConfigAndPreflight>("build_from_source", { profile }),
@@ -74,7 +78,7 @@ export const api = {
     const selected = await openDialog({
       directory: false,
       multiple: false,
-      title: "Select local minivi.exe / victory.exe (or test stub)",
+      title: "Select local MiniVI.exe (or legacy victory.exe)",
       filters: [{ name: "Executable or Script", extensions: ["exe", "bat", "cmd"] }],
     });
     return typeof selected === "string" ? selected : null;
