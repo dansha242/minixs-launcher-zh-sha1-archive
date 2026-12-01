@@ -37,6 +37,16 @@ export default function App() {
     useState<LauncherUpdateProgress | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const selfUpdateLockRef = useRef(false);
+  const [splashState, setSplashState] = useState<"visible" | "fading" | "gone">("visible");
+
+  useEffect(() => {
+    const fadeTimer = setTimeout(() => setSplashState("fading"), 650);
+    const doneTimer = setTimeout(() => setSplashState("gone"), 1150);
+    return () => {
+      clearTimeout(fadeTimer);
+      clearTimeout(doneTimer);
+    };
+  }, []);
 
   const [selectedLogPath, setSelectedLogPath] = useState<string>("");
   const [selectedLogContent, setSelectedLogContent] = useState<string>("");
@@ -708,6 +718,15 @@ export default function App() {
       </footer>
 
       {toast && <div className="toast">{toast}</div>}
+
+      {splashState !== "gone" && (
+        <div
+          className={`welcome-splash${splashState === "fading" ? " fading" : ""}`}
+          aria-hidden={splashState === "fading"}
+        >
+          <h1 className="welcome-splash-text">Welcome</h1>
+        </div>
+      )}
     </div>
   );
 }
