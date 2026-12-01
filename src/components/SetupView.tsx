@@ -1,8 +1,10 @@
+import { PreloadProgressBar } from "./PreloadProgressBar";
 import type {
   CheckStatus,
   HardwareInfo,
   LauncherConfig,
   PreflightReport,
+  PreloadProgressPayload,
   ProcessLogLine,
   ProcessStatusPayload,
 } from "../types/launcher";
@@ -12,6 +14,7 @@ interface SetupViewProps {
   config: LauncherConfig;
   preflight: PreflightReport;
   processStatus: ProcessStatusPayload;
+  preloadProgress: PreloadProgressPayload | null;
   sessionLogs: ProcessLogLine[];
   onPickTitleDir: () => void;
   onRefreshPreflight: () => void;
@@ -55,6 +58,7 @@ export function SetupView({
   config,
   preflight,
   processStatus,
+  preloadProgress,
   sessionLogs,
   onPickTitleDir,
   onRefreshPreflight,
@@ -190,6 +194,13 @@ export function SetupView({
           </div>
         )}
       </section>
+
+      {/* Live Shader Preload Progress Bar */}
+      {preloadProgress?.active && (
+        <section className="section-block">
+          <PreloadProgressBar progress={preloadProgress} onStop={onStopProcess} />
+        </section>
+      )}
 
       {/* Inline Output Drawer when running helpers/preload */}
       {(isBusy || recentLogs.length > 0) && (

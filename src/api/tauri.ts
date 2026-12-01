@@ -16,6 +16,7 @@ import type {
   LogReadResult,
   MiniViReleaseInfo,
   PreflightReport,
+  PreloadProgressPayload,
   ProcessLogLine,
   ProcessStatusPayload,
   ReportBundleResult,
@@ -102,4 +103,7 @@ export const api = {
 
   onLauncherUpdateProgress: (cb: (ev: LauncherUpdateProgress) => void): Promise<UnlistenFn> =>
     listen<LauncherUpdateProgress>("launcher-update-progress", (e) => cb(e.payload)),
+
+  onPreloadProgress: (cb: (ev: PreloadProgressPayload | null) => void): Promise<UnlistenFn> =>
+    listen<PreloadProgressPayload | null>("preload-progress", (e) => cb(e.payload)),
 };

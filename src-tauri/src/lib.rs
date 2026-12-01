@@ -31,8 +31,8 @@ use crate::report::{
     ReportInput,
 };
 use crate::runner::{
-    spawn_managed_process, stop_active_process, ProcessLogLine, ProcessPhase, ProcessStatusPayload,
-    RunnerState, SharedRunner,
+    spawn_managed_process, stop_active_process, PreloadProgressPayload, ProcessLogLine,
+    ProcessPhase, ProcessStatusPayload, RunnerState, SharedRunner,
 };
 use crate::sanitizer::SanitizeContext;
 use crate::updater::{
@@ -57,6 +57,7 @@ pub struct BootstrapState {
     pub preflight: PreflightReport,
     pub toolchain: BuildToolchainStatus,
     pub process_status: ProcessStatusPayload,
+    pub preload_progress: Option<PreloadProgressPayload>,
     pub session_logs: Vec<ProcessLogLine>,
     pub victory_logs: Vec<LogFileSummary>,
     pub victory_home_path: String,
@@ -106,9 +107,13 @@ async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapStat
         &state.hardware,
     );
     let toolchain = check_build_toolchain();
-    let (status, session_logs) = {
+    let (status, preload_progress, session_logs) = {
         let r = state.runner.lock().await;
-        (r.status.clone(), r.session_logs.clone())
+        (
+            r.status.clone(),
+            r.preload_progress.clone(),
+            r.session_logs.clone(),
+        )
     };
     let victory_logs = list_victory_logs();
     let runtime_home = victory_home_dir();
@@ -133,6 +138,7 @@ async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapStat
         preflight,
         toolchain,
         process_status: status,
+        preload_progress,
         session_logs,
         victory_logs,
         victory_home_path: runtime_home.to_string_lossy().into_owned(),

@@ -172,6 +172,12 @@ export default function App() {
           }
         })
       );
+
+      unlisteners.push(
+        await api.onPreloadProgress((ev) => {
+          setState((prev) => (prev ? { ...prev, preload_progress: ev } : prev));
+        })
+      );
     })();
 
     refreshReleases();
@@ -546,6 +552,7 @@ export default function App() {
               preflight={state.preflight}
               toolchain={state.toolchain}
               processStatus={state.process_status}
+              preloadProgress={state.preload_progress}
               releases={releases}
               releasesLoading={releasesLoading}
               releasesError={releasesError}
@@ -578,6 +585,7 @@ export default function App() {
               config={state.config}
               preflight={state.preflight}
               processStatus={state.process_status}
+              preloadProgress={state.preload_progress}
               sessionLogs={state.session_logs}
               onPickTitleDir={handlePickTitleDir}
               onRefreshPreflight={async () => {

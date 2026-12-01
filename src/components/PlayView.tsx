@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { FolderOpen, Play, Square, Trash2 } from "lucide-react";
 
+import { PreloadProgressBar } from "./PreloadProgressBar";
 import type {
   BuildToolchainStatus,
   HardwareInfo,
@@ -10,6 +11,7 @@ import type {
   MiniViReleaseInfo,
   NavTab,
   PreflightReport,
+  PreloadProgressPayload,
   ProcessStatusPayload,
   SourceBuildProgress,
   SourceCommitInfo,
@@ -21,6 +23,7 @@ interface PlayViewProps {
   preflight: PreflightReport;
   toolchain: BuildToolchainStatus;
   processStatus: ProcessStatusPayload;
+  preloadProgress: PreloadProgressPayload | null;
   releases: MiniViReleaseInfo[];
   releasesLoading: boolean;
   releasesError: string | null;
@@ -72,6 +75,7 @@ export function PlayView({
   preflight,
   toolchain,
   processStatus,
+  preloadProgress,
   releases,
   releasesLoading,
   releasesError,
@@ -300,6 +304,12 @@ export function PlayView({
           )}
         </div>
       </section>
+
+      {preloadProgress?.active && (
+        <div style={{ padding: "12px 24px 0" }}>
+          <PreloadProgressBar progress={preloadProgress} onStop={onStopProcess} />
+        </div>
+      )}
 
       {/* Split Lower Workspace: Releases/Source (Left) + Preflight & Local Builds (Right) */}
       <div className="play-split">

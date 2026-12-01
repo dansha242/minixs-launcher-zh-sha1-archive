@@ -143,6 +143,20 @@ export interface ProcessLogLine {
   text: string;
 }
 
+export interface PreloadProgressPayload {
+  active: boolean;
+  stage_index: number;
+  stage_total: number;
+  stage_label: string;
+  stage_percent: number | null;
+  overall_percent: number | null;
+  completed: number | null;
+  total: number | null;
+  detail: string;
+  elapsed_secs: number;
+  eta_secs: number | null;
+}
+
 export interface LogFileSummary {
   name: string;
   path: string;
@@ -249,6 +263,7 @@ export interface BootstrapState {
   preflight: PreflightReport;
   toolchain: BuildToolchainStatus;
   process_status: ProcessStatusPayload;
+  preload_progress: PreloadProgressPayload | null;
   session_logs: ProcessLogLine[];
   victory_logs: LogFileSummary[];
   victory_home_path: string;

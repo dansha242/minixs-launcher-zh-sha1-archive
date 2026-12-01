@@ -1,8 +1,9 @@
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use anyhow::{Context, Result};
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -38,10 +39,44 @@ pub struct ProcessLogLine {
     pub text: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PreloadProgressPayload {
+    pub active: bool,
+    pub stage_index: u8,
+    pub stage_total: u8,
+    pub stage_label: String,
+    pub stage_percent: Option<f64>,
+    pub overall_percent: Option<f64>,
+    pub completed: Option<u64>,
+    pub total: Option<u64>,
+    pub detail: String,
+    pub elapsed_secs: u64,
+    pub eta_secs: Option<u64>,
+}
+
+impl PreloadProgressPayload {
+    pub fn initial() -> Self {
+        Self {
+            active: true,
+            stage_index: 1,
+            stage_total: 3,
+            stage_label: "Scanning & translating shaders".to_owned(),
+            stage_percent: None,
+            overall_percent: None,
+            completed: None,
+            total: None,
+            detail: "Indexing title archives — first update appears after 1,000 shaders.".to_owned(),
+            elapsed_secs: 0,
+            eta_secs: None,
+        }
+    }
+}
+
 pub struct RunnerState {
     pub status: ProcessStatusPayload,
     pub active_pid: Option<u32>,
     pub session_logs: Vec<ProcessLogLine>,
+    pub preload_progress: Option<PreloadProgressPayload>,
 }
 
 impl Default for RunnerState {
@@ -55,11 +90,316 @@ impl Default for RunnerState {
             },
             active_pid: None,
             session_logs: Vec::new(),
+            preload_progress: None,
         }
     }
 }
 
 pub type SharedRunner = Arc<Mutex<RunnerState>>;
+
+fn preload_shader_progress_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)^(\d+)\s+shaders in the cache,\s+file\s+(\d+)\s+of\s+(\d+)\s+\((\d+)\s*%,\s*(\d+)\s*%\s+of bytes\),\s+(\d+)\s*s\b",
+        )
+        .expect("valid shader preload progress regex")
+    })
+}
+
+fn preload_shader_done_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)^(\d+)\s+shaders in the cache,\s+(\d+)\s+do not translate,\s+(\d+)\s*s\b",
+        )
+        .expect("valid shader preload done regex")
+    })
+}
+
+fn preload_warm_header_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)^(\d+)\s+pipelines known,.*?;?\s*(\d+)\s+to make,\s+(\d+)\s+process")
+            .expect("valid warm header regex")
+    })
+}
+
+fn preload_warm_progress_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)^(\d+)\s+of\s+(\d+),\s+(\d+)\s*s\b").expect("valid warm progress regex")
+    })
+}
+
+fn preload_warm_done_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)^(\d+)\s+made in\s+(\d+)\s*s\b").expect("valid warm done regex")
+    })
+}
+
+fn preload_lib_header_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)^into the pipeline library:\s+(\d+)\s+pipelines")
+            .expect("valid lib header regex")
+    })
+}
+
+fn preload_lib_progress_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)^(\d+)\s+of\s+(\d+)\s+in the library,\s+(\d+)\s*s\b")
+            .expect("valid lib progress regex")
+    })
+}
+
+fn preload_lib_done_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)^(\d+)\s+of\s+(\d+)\s+in the pipeline library in\s+(\d+)\s*s\b")
+            .expect("valid lib done regex")
+    })
+}
+
+fn preload_generic_ratio_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)\b(\d+)\s*/\s*(\d+)\s*\((\d+(?:\.\d+)?)\s*%\)")
+            .expect("valid generic preload ratio regex")
+    })
+}
+
+fn estimate_eta(elapsed_secs: u64, pct: f64) -> Option<u64> {
+    if elapsed_secs == 0 || pct <= 0.5 || pct >= 100.0 {
+        return None;
+    }
+    let remaining = (elapsed_secs as f64) * (100.0 - pct) / pct;
+    if remaining.is_finite() && remaining >= 1.0 {
+        Some(remaining.round() as u64)
+    } else {
+        None
+    }
+}
+
+/// Parses real `MiniVI.exe preload` stdout lines across all 3 stages:
+/// 1) Translating shaders (`translate::precompile`)
+/// 2) Building GPU pipelines (`warm::run`)
+/// 3) Packing pipeline library (`warm::into_library`)
+/// plus generic `done/total (pct%)` fallback.
+pub fn parse_preload_progress(
+    raw_line: &str,
+    _prev: Option<&PreloadProgressPayload>,
+) -> Option<PreloadProgressPayload> {
+    let line = raw_line.trim();
+    if line.is_empty() {
+        return None;
+    }
+
+    // Stage 1: Translating shaders progress
+    if let Some(c) = preload_shader_progress_re().captures(line) {
+        let shaders: u64 = c[1].parse().ok()?;
+        let file: u64 = c[2].parse().ok()?;
+        let files: u64 = c[3].parse().ok()?;
+        let file_pct: f64 = c[4].parse().ok()?;
+        let bytes_pct: f64 = c[5].parse().ok()?;
+        let secs: u64 = c[6].parse().ok()?;
+        let pct = (if bytes_pct > 0.0 { bytes_pct } else { file_pct }).clamp(0.0, 100.0);
+        return Some(PreloadProgressPayload {
+            active: true,
+            stage_index: 1,
+            stage_total: 3,
+            stage_label: "Translating shaders".to_owned(),
+            stage_percent: Some(pct),
+            overall_percent: Some((pct * 0.55).clamp(0.0, 55.0)),
+            completed: Some(shaders),
+            total: None,
+            detail: format!("{shaders} shaders cached · file {file} / {files}"),
+            elapsed_secs: secs,
+            eta_secs: estimate_eta(secs, pct),
+        });
+    }
+
+    // Stage 1 complete
+    if let Some(c) = preload_shader_done_re().captures(line) {
+        let shaders: u64 = c[1].parse().ok()?;
+        let failed: u64 = c[2].parse().ok()?;
+        let secs: u64 = c[3].parse().ok()?;
+        return Some(PreloadProgressPayload {
+            active: true,
+            stage_index: 1,
+            stage_total: 3,
+            stage_label: "Shaders translated".to_owned(),
+            stage_percent: Some(100.0),
+            overall_percent: Some(55.0),
+            completed: Some(shaders),
+            total: Some(shaders),
+            detail: format!("{shaders} shaders cached ({failed} skipped) in {secs}s"),
+            elapsed_secs: secs,
+            eta_secs: None,
+        });
+    }
+
+    // Stage 2 start header
+    if let Some(c) = preload_warm_header_re().captures(line) {
+        let known: u64 = c[1].parse().ok()?;
+        let to_make: u64 = c[2].parse().ok()?;
+        let procs: u64 = c[3].parse().ok()?;
+        let pct = if to_make == 0 { 100.0 } else { 0.0 };
+        return Some(PreloadProgressPayload {
+            active: true,
+            stage_index: 2,
+            stage_total: 3,
+            stage_label: "Building GPU pipelines".to_owned(),
+            stage_percent: Some(pct),
+            overall_percent: Some(55.0 + pct * 0.35),
+            completed: Some(0),
+            total: Some(to_make),
+            detail: if to_make == 0 {
+                format!("All {known} known pipelines already cached")
+            } else {
+                format!("0 / {to_make} pipelines ({procs} workers)")
+            },
+            elapsed_secs: 0,
+            eta_secs: None,
+        });
+    }
+
+    // Stage 2 progress
+    if let Some(c) = preload_warm_progress_re().captures(line) {
+        let done: u64 = c[1].parse().ok()?;
+        let total: u64 = c[2].parse().ok()?;
+        let secs: u64 = c[3].parse().ok()?;
+        let pct = if total > 0 {
+            ((done as f64 / total as f64) * 100.0).clamp(0.0, 100.0)
+        } else {
+            0.0
+        };
+        return Some(PreloadProgressPayload {
+            active: true,
+            stage_index: 2,
+            stage_total: 3,
+            stage_label: "Building GPU pipelines".to_owned(),
+            stage_percent: Some(pct),
+            overall_percent: Some((55.0 + pct * 0.35).clamp(55.0, 90.0)),
+            completed: Some(done),
+            total: Some(total),
+            detail: format!("{done} / {total} pipelines compiled"),
+            elapsed_secs: secs,
+            eta_secs: estimate_eta(secs, pct),
+        });
+    }
+
+    // Stage 2 done
+    if let Some(c) = preload_warm_done_re().captures(line) {
+        let made: u64 = c[1].parse().ok()?;
+        let secs: u64 = c[2].parse().ok()?;
+        return Some(PreloadProgressPayload {
+            active: true,
+            stage_index: 2,
+            stage_total: 3,
+            stage_label: "GPU pipelines built".to_owned(),
+            stage_percent: Some(100.0),
+            overall_percent: Some(90.0),
+            completed: Some(made),
+            total: Some(made),
+            detail: format!("{made} pipelines compiled in {secs}s"),
+            elapsed_secs: secs,
+            eta_secs: None,
+        });
+    }
+
+    // Stage 3 start header
+    if let Some(c) = preload_lib_header_re().captures(line) {
+        let total: u64 = c[1].parse().ok()?;
+        let pct = if total == 0 { 100.0 } else { 0.0 };
+        return Some(PreloadProgressPayload {
+            active: true,
+            stage_index: 3,
+            stage_total: 3,
+            stage_label: "Packing pipeline library".to_owned(),
+            stage_percent: Some(pct),
+            overall_percent: Some(90.0 + pct * 0.10),
+            completed: Some(0),
+            total: Some(total),
+            detail: if total == 0 {
+                "No loading/slow pipelines to pack".to_owned()
+            } else {
+                format!("0 / {total} loading & slow pipelines")
+            },
+            elapsed_secs: 0,
+            eta_secs: None,
+        });
+    }
+
+    // Stage 3 progress
+    if let Some(c) = preload_lib_progress_re().captures(line) {
+        let done: u64 = c[1].parse().ok()?;
+        let total: u64 = c[2].parse().ok()?;
+        let secs: u64 = c[3].parse().ok()?;
+        let pct = if total > 0 {
+            ((done as f64 / total as f64) * 100.0).clamp(0.0, 100.0)
+        } else {
+            0.0
+        };
+        return Some(PreloadProgressPayload {
+            active: true,
+            stage_index: 3,
+            stage_total: 3,
+            stage_label: "Packing pipeline library".to_owned(),
+            stage_percent: Some(pct),
+            overall_percent: Some((90.0 + pct * 0.10).clamp(90.0, 100.0)),
+            completed: Some(done),
+            total: Some(total),
+            detail: format!("{done} / {total} packed in library"),
+            elapsed_secs: secs,
+            eta_secs: estimate_eta(secs, pct),
+        });
+    }
+
+    // Stage 3 done
+    if let Some(c) = preload_lib_done_re().captures(line) {
+        let done: u64 = c[1].parse().ok()?;
+        let total: u64 = c[2].parse().ok()?;
+        let secs: u64 = c[3].parse().ok()?;
+        return Some(PreloadProgressPayload {
+            active: true,
+            stage_index: 3,
+            stage_total: 3,
+            stage_label: "Pipeline library ready".to_owned(),
+            stage_percent: Some(100.0),
+            overall_percent: Some(100.0),
+            completed: Some(done),
+            total: Some(total),
+            detail: format!("{done} / {total} packed in {secs}s"),
+            elapsed_secs: secs,
+            eta_secs: None,
+        });
+    }
+
+    // Generic fallback (`120/480 (25%)`)
+    if let Some(c) = preload_generic_ratio_re().captures(line) {
+        let done: u64 = c[1].parse().ok()?;
+        let total: u64 = c[2].parse().ok()?;
+        let pct: f64 = c[3].parse::<f64>().ok()?.clamp(0.0, 100.0);
+        return Some(PreloadProgressPayload {
+            active: true,
+            stage_index: 1,
+            stage_total: 1,
+            stage_label: "Preloading shaders".to_owned(),
+            stage_percent: Some(pct),
+            overall_percent: Some(pct),
+            completed: Some(done),
+            total: Some(total),
+            detail: line.chars().take(120).collect(),
+            elapsed_secs: 0,
+            eta_secs: None,
+        });
+    }
+
+    None
+}
 
 /// Builds a Tokio command that executes either a native `.exe` directly or a `.bat`/`.cmd`
 /// mock stub cleanly via `cmd.exe /C`, with `CREATE_NO_WINDOW` on Windows.
@@ -186,6 +526,15 @@ pub async fn spawn_managed_process(
             message: format!("{task_label} in progress..."),
         };
         let _ = app.emit("process-status", &guard.status);
+
+        if phase == ProcessPhase::Preloading {
+            let init = PreloadProgressPayload::initial();
+            guard.preload_progress = Some(init.clone());
+            let _ = app.emit("preload-progress", Some(&init));
+        } else {
+            guard.preload_progress = None;
+            let _ = app.emit("preload-progress", Option::<&PreloadProgressPayload>::None);
+        }
     }
 
     let working_dir = exe_path.parent().map(Path::to_path_buf);
@@ -197,6 +546,8 @@ pub async fn spawn_managed_process(
         Ok(c) => c,
         Err(e) => {
             let mut guard = runner.lock().await;
+            guard.preload_progress = None;
+            let _ = app.emit("preload-progress", Option::<&PreloadProgressPayload>::None);
             guard.status = ProcessStatusPayload {
                 phase: ProcessPhase::ExitedWithError,
                 task_label,
@@ -228,6 +579,8 @@ pub async fn spawn_managed_process(
                     stream: "stdout".to_owned(),
                     text: line,
                 };
+                let mut emit_preload: Option<Option<PreloadProgressPayload>> = None;
+                let mut emit_status: Option<ProcessStatusPayload> = None;
                 {
                     let mut g = runner_out.lock().await;
                     g.session_logs.push(entry.clone());
@@ -235,8 +588,28 @@ pub async fn spawn_managed_process(
                         let excess = g.session_logs.len() - 8000;
                         g.session_logs.drain(0..excess);
                     }
+                    if g.status.phase == ProcessPhase::Preloading {
+                        if entry.text.contains("Starting the game.") {
+                            g.preload_progress = None;
+                            emit_preload = Some(None);
+                            g.status.phase = ProcessPhase::Running;
+                            g.status.message = format!("{} running...", g.status.task_label);
+                            emit_status = Some(g.status.clone());
+                        } else if let Some(prog) =
+                            parse_preload_progress(&entry.text, g.preload_progress.as_ref())
+                        {
+                            g.preload_progress = Some(prog.clone());
+                            emit_preload = Some(Some(prog));
+                        }
+                    }
                 }
                 let _ = app_out.emit("process-log", &entry);
+                if let Some(p) = emit_preload {
+                    let _ = app_out.emit("preload-progress", p);
+                }
+                if let Some(st) = emit_status {
+                    let _ = app_out.emit("process-status", st);
+                }
             }
         }
     });
@@ -272,6 +645,8 @@ pub async fn spawn_managed_process(
 
         let mut guard = runner.lock().await;
         guard.active_pid = None;
+        guard.preload_progress = None;
+        let _ = app.emit("preload-progress", Option::<&PreloadProgressPayload>::None);
 
         let (final_phase, exit_code, message) = match wait_result {
             Ok(st) if st.success() => (
@@ -380,5 +755,64 @@ mod tests {
         assert!(lines
             .iter()
             .any(|l| l.stream == "stderr" && l.text.contains("DXGI_ERROR_DEVICE_REMOVED")));
+    }
+
+    #[test]
+    fn parses_all_three_real_minivi_preload_stages_and_eta() {
+        // Stage 1: translate::precompile
+        let s1 = parse_preload_progress(
+            "25000 shaders in the cache, file 812 of 2410 (33 %, 41 % of bytes), 173 s",
+            None,
+        )
+        .unwrap();
+        assert_eq!(s1.stage_index, 1);
+        assert_eq!(s1.stage_percent, Some(41.0));
+        assert_eq!(s1.completed, Some(25000));
+        assert_eq!(s1.elapsed_secs, 173);
+        assert!(s1.eta_secs.unwrap() > 200);
+
+        let s1_done = parse_preload_progress(
+            "84210 shaders in the cache, 12 do not translate, 420 s",
+            Some(&s1),
+        )
+        .unwrap();
+        assert_eq!(s1_done.stage_percent, Some(100.0));
+        assert_eq!(s1_done.overall_percent, Some(55.0));
+
+        // Stage 2: warm::run
+        let s2_hdr = parse_preload_progress(
+            "18500 pipelines known, 12000 made before (abcd1234abcd1234), 4 bad; 6496 to make, 8 processes",
+            Some(&s1_done),
+        )
+        .unwrap();
+        assert_eq!(s2_hdr.stage_index, 2);
+        assert_eq!(s2_hdr.total, Some(6496));
+
+        let s2 = parse_preload_progress("3000 of 6496, 92 s", Some(&s2_hdr)).unwrap();
+        assert_eq!(s2.stage_index, 2);
+        assert_eq!(s2.completed, Some(3000));
+        assert_eq!(s2.total, Some(6496));
+        assert!(s2.stage_percent.unwrap() > 46.0 && s2.stage_percent.unwrap() < 46.5);
+        assert!(s2.eta_secs.unwrap() >= 100);
+
+        // Stage 3: warm::into_library
+        let s3_hdr = parse_preload_progress(
+            "into the pipeline library: 2400 pipelines (loading and slow ones), 8 threads",
+            Some(&s2),
+        )
+        .unwrap();
+        assert_eq!(s3_hdr.stage_index, 3);
+        assert_eq!(s3_hdr.total, Some(2400));
+
+        let s3 = parse_preload_progress("1500 of 2400 in the library, 18 s", Some(&s3_hdr))
+            .unwrap();
+        assert_eq!(s3.stage_index, 3);
+        assert_eq!(s3.stage_percent, Some(62.5));
+        assert_eq!(s3.eta_secs, Some(11));
+
+        let s3_done =
+            parse_preload_progress("2400 of 2400 in the pipeline library in 29 s", Some(&s3))
+                .unwrap();
+        assert_eq!(s3_done.overall_percent, Some(100.0));
     }
 }
