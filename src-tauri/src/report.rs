@@ -7,12 +7,14 @@ use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
 
 use crate::config::{
-    launcher_data_dir, resolve_data_dir, victory_home_dir, InstalledBuild, LaunchSettings,
+    launcher_data_dir, normalize_env_override, resolve_data_dir, victory_home_dir, InstalledBuild,
+    LaunchSettings,
 };
 use crate::hardware::HardwareInfo;
 use crate::logs::{
-    analyze_log, find_latest_crashes_log, newest_victory_log_path, read_log_for_analysis,
-    read_log_tail, DiagnosticSeverity, LogAnalysis, LogDiagnostic,
+    analyze_log, filter_crashes_log_since, find_latest_crashes_log, newest_victory_log_path,
+    parse_log_filename_epoch_secs, read_log_for_analysis, read_log_tail, DiagnosticSeverity,
+    LogAnalysis, LogDiagnostic,
 };
 use crate::preflight::PreflightReport;
 use crate::runner::ProcessLogLine;
@@ -124,6 +126,10 @@ pub struct ReportInput<'a> {
     pub session_logs: &'a [ProcessLogLine],
     pub victory_home: PathBuf,
     pub sanitize_ctx: SanitizeContext,
+    /// Unix epoch seconds when the current Play session launched (`None` if no run started yet).
+    /// Used to filter `crashes.log` entries in Highlighted Findings so old crashes from previous days
+    /// don't pollute clean runs (the full `crashes.log` is still attached in the exported `.zip`).
+    pub session_start_epoch_secs: Option<u64>,
 }
 
 /// Formats session log lines as plain text.
@@ -171,48 +177,10 @@ pub fn generate_markdown_summary(input: &ReportInput<'_>, latest_victory_log: Op
         _ => session_analysis,
     };
 
-    // Also inspect any non-empty `crashes.log` written by MiniVI under the active data/saves folder
-    // so GPU OOM or native faults recorded there are never reported as "0 errors / No known fatal patterns".
-    let resolved_data = resolve_data_dir(&input.victory_home, input.settings);
-    if let Some(crashes_path) = find_latest_crashes_log(&input.victory_home, Some(&resolved_data)) {
-        if let Ok(crashes_text) = read_log_tail(&crashes_path, 64 * 1024) {
-            if !crashes_text.trim().is_empty() {
-                let crash_analysis = analyze_log(&crashes_text);
-                analysis.error_count += crash_analysis.error_count.max(1);
-                let mut added_any = false;
-                for diag in crash_analysis.diagnostics {
-                    if !analysis.diagnostics.iter().any(|d| d.id == diag.id) {
-                        analysis.diagnostics.push(diag);
-                        added_any = true;
-                    }
-                }
-                if !added_any
-                    && !analysis
-                        .diagnostics
-                        .iter()
-                        .any(|d| d.id == "crashes_log_present" || d.id == "crash_exception")
-                {
-                    let last_line = crashes_text
-                        .lines()
-                        .rev()
-                        .find(|l| !l.trim().is_empty())
-                        .unwrap_or("crashes.log contains crash entries")
-                        .trim()
-                        .chars()
-                        .take(240)
-                        .collect();
-                    analysis.diagnostics.push(LogDiagnostic {
-                        id: "crashes_log_present".to_owned(),
-                        severity: DiagnosticSeverity::Error,
-                        title: "Runtime crash recorded in crashes.log".to_owned(),
-                        explanation: "MiniVI wrote a fault entry to crashes.log in the active save/data folder.".to_owned(),
-                        suggestion: "Attach the exported report .zip (which includes sanitized crashes.log) to your bug report.".to_owned(),
-                        sample_line: last_line,
-                    });
-                }
-            }
-        }
-    }
+    // Inspect `crashes.log` entries belonging to the current session only (unix time >= launch ts),
+    // so crashes from earlier days don't cause false flags on clean runs (the full `crashes.log`
+    // is still attached intact in the exported report `.zip`).
+    let _ = merge_session_crashes_log(input, &mut analysis);
 
     let build_label = match input.active_build {
         Some(b) => {
@@ -302,8 +270,9 @@ pub fn generate_markdown_summary(input: &ReportInput<'_>, latest_victory_log: Op
         .settings
         .extra_vars
         .iter()
-        .filter(|v| v.enabled && !v.key.trim().is_empty())
-        .map(|v| format!("`{}={}`", v.key.trim(), v.value.trim()))
+        .filter(|v| v.enabled)
+        .filter_map(|v| normalize_env_override(&v.key, &v.value))
+        .map(|(k, val)| format!("`{k}={val}`"))
         .collect();
     if !enabled_overrides.is_empty() {
         md.push_str(&format!(
@@ -541,6 +510,74 @@ pub fn cap_tail_utf8(text: &str, max_bytes: usize) -> String {
     }
 }
 
+fn effective_session_start_secs(input: &ReportInput<'_>) -> Option<u64> {
+    if let Some(ts) = input.session_start_epoch_secs {
+        return Some(ts);
+    }
+    newest_victory_log_path(&input.victory_home)
+        .as_deref()
+        .and_then(parse_log_filename_epoch_secs)
+}
+
+/// Inspects `crashes.log` entries from the current session (`unix time >= session_start_secs`)
+/// and merges any matching crash diagnostics into `analysis`. Returns the current-session crash
+/// text (if any) for JSON report log tails.
+fn merge_session_crashes_log(
+    input: &ReportInput<'_>,
+    analysis: &mut LogAnalysis,
+) -> Option<String> {
+    let resolved_data = resolve_data_dir(&input.victory_home, input.settings);
+    let crashes_path = find_latest_crashes_log(&input.victory_home, Some(&resolved_data))?;
+    let crashes_text = read_log_tail(&crashes_path, 64 * 1024).ok()?;
+    if crashes_text.trim().is_empty() {
+        return None;
+    }
+
+    let relevant_text = match effective_session_start_secs(input) {
+        Some(since_ts) => filter_crashes_log_since(&crashes_text, since_ts),
+        None => crashes_text,
+    };
+    if relevant_text.trim().is_empty() {
+        return None;
+    }
+
+    let crash_analysis = analyze_log(&relevant_text);
+    analysis.error_count += crash_analysis.error_count.max(1);
+    let mut added_any = false;
+    for diag in crash_analysis.diagnostics {
+        if !analysis.diagnostics.iter().any(|d| d.id == diag.id) {
+            analysis.diagnostics.push(diag);
+            added_any = true;
+        }
+    }
+    if !added_any
+        && !analysis
+            .diagnostics
+            .iter()
+            .any(|d| d.id == "crashes_log_present" || d.id == "crash_exception")
+    {
+        let last_line = relevant_text
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("crashes.log contains crash entries")
+            .trim()
+            .chars()
+            .take(240)
+            .collect();
+        analysis.diagnostics.push(LogDiagnostic {
+            id: "crashes_log_present".to_owned(),
+            severity: DiagnosticSeverity::Error,
+            title: "Runtime crash recorded in crashes.log".to_owned(),
+            explanation: "MiniVI wrote a fault entry to crashes.log in the active save/data folder.".to_owned(),
+            suggestion: "Attach the exported report .zip (which includes sanitized crashes.log) to your bug report.".to_owned(),
+            sample_line: last_line,
+        });
+    }
+
+    Some(relevant_text)
+}
+
 fn analyze_report_sources(
     input: &ReportInput<'_>,
     latest_victory_log: Option<&str>,
@@ -576,49 +613,7 @@ fn analyze_report_sources(
         _ => session_analysis,
     };
 
-    let resolved_data = resolve_data_dir(&input.victory_home, input.settings);
-    let mut crashes_tail_opt: Option<String> = None;
-    if let Some(crashes_path) = find_latest_crashes_log(&input.victory_home, Some(&resolved_data)) {
-        if let Ok(crashes_text) = read_log_tail(&crashes_path, 64 * 1024) {
-            if !crashes_text.trim().is_empty() {
-                let crash_analysis = analyze_log(&crashes_text);
-                analysis.error_count += crash_analysis.error_count.max(1);
-                let mut added_any = false;
-                for diag in crash_analysis.diagnostics {
-                    if !analysis.diagnostics.iter().any(|d| d.id == diag.id) {
-                        analysis.diagnostics.push(diag);
-                        added_any = true;
-                    }
-                }
-                if !added_any
-                    && !analysis
-                        .diagnostics
-                        .iter()
-                        .any(|d| d.id == "crashes_log_present" || d.id == "crash_exception")
-                {
-                    let last_line = crashes_text
-                        .lines()
-                        .rev()
-                        .find(|l| !l.trim().is_empty())
-                        .unwrap_or("crashes.log contains crash entries")
-                        .trim()
-                        .chars()
-                        .take(240)
-                        .collect();
-                    analysis.diagnostics.push(LogDiagnostic {
-                        id: "crashes_log_present".to_owned(),
-                        severity: DiagnosticSeverity::Error,
-                        title: "Runtime crash recorded in crashes.log".to_owned(),
-                        explanation: "MiniVI wrote a fault entry to crashes.log in the active save/data folder.".to_owned(),
-                        suggestion: "Attach the exported report .zip (which includes sanitized crashes.log) to your bug report.".to_owned(),
-                        sample_line: last_line,
-                    });
-                }
-                crashes_tail_opt = Some(crashes_text);
-            }
-        }
-    }
-
+    let crashes_tail_opt = merge_session_crashes_log(input, &mut analysis);
     (analysis, crashes_tail_opt)
 }
 
@@ -681,8 +676,9 @@ pub fn build_sanitized_report_payload(
         .settings
         .extra_vars
         .iter()
-        .filter(|v| v.enabled && !v.key.trim().is_empty())
-        .map(|v| sanitize_text(&format!("{}={}", v.key.trim(), v.value.trim()), &input.sanitize_ctx))
+        .filter(|v| v.enabled)
+        .filter_map(|v| normalize_env_override(&v.key, &v.value))
+        .map(|(k, val)| sanitize_text(&format!("{k}={val}"), &input.sanitize_ctx))
         .collect();
 
     SanitizedReportPayload {
@@ -882,6 +878,7 @@ mod tests {
                 username: Some("PrivateUser".to_owned()),
                 computer_name: Some("MY-SECRET-PC".to_owned()),
             },
+            session_start_epoch_secs: None,
         };
 
         let result = export_report_zip(&input, Some(temp.path())).unwrap();
@@ -959,6 +956,7 @@ mod tests {
                 username: Some("PrivateUser".to_owned()),
                 ..Default::default()
             },
+            session_start_epoch_secs: None,
         };
 
         let result = export_report_zip(&input, Some(temp.path())).unwrap();
@@ -979,5 +977,71 @@ mod tests {
         assert!(!payload.sanitized_log_tail.contains("PrivateUser"));
         assert!(payload.summary.crash_line.is_some());
         assert_eq!(payload.summary.in_world_fps_median, Some(14.0));
+    }
+
+    #[test]
+    fn ignores_stale_crashes_log_entries_in_highlights_but_keeps_full_file_in_zip() {
+        let temp = tempfile::tempdir().unwrap();
+        let fake_home = temp.path().join("victory");
+        let logs_dir = fake_home.join("logs");
+        let data_dir = fake_home.join("data").join("4D530842");
+        std::fs::create_dir_all(&logs_dir).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        // Clean current-session play log
+        std::fs::write(
+            logs_dir.join("minivi-play-20261202-150000-1234.log"),
+            "INFO victory_gpu::host: 60.0 fps, 16.6 ms/frame (2.0 preparing; 10.0 on the GPU; 0.5 copying back), 1500 draws/frame\n",
+        )
+        .unwrap();
+
+        // Old crash from days ago (`unix time 1700000000`)
+        std::fs::write(
+            data_dir.join("crashes.log"),
+            "unix time 1700000000, process 999\nEXCEPTION_ACCESS_VIOLATION stale old crash\n",
+        )
+        .unwrap();
+
+        let gpu = make_gpu_info("NVIDIA GeForce RTX 4070".to_owned(), 0x10DE, 0, 12 * 1024, 8192);
+        let hw = HardwareInfo {
+            gpu: gpu.clone(),
+            all_gpus: vec![gpu],
+            system_ram_mb: 32 * 1024,
+            system_ram_gb_label: "32 GB".to_owned(),
+            cpu_logical_cores: 16,
+            os_name: "Windows 11".to_owned(),
+            os_build: 26100,
+            is_windows_10: false,
+        };
+        let settings = LaunchSettings::default();
+        let preflight = run_preflight_with_home(None, None, None, &hw, &fake_home);
+        let input = ReportInput {
+            hardware: &hw,
+            settings: &settings,
+            active_build: None,
+            preflight: &preflight,
+            session_logs: &[],
+            victory_home: fake_home.clone(),
+            sanitize_ctx: SanitizeContext::default(),
+            session_start_epoch_secs: Some(1760000000),
+        };
+
+        let result = export_report_zip(&input, Some(temp.path())).unwrap();
+        // Full crashes.log is still attached in the zip
+        assert!(result.included_files.contains(&"crashes.log".to_owned()));
+        // Highlighted Findings must NOT flag the stale old crash
+        assert!(result.markdown_summary.contains("0 error line(s)"));
+        assert!(result.markdown_summary.contains("No known fatal patterns"));
+        assert!(!result.markdown_summary.contains("stale old crash"));
+
+        // Now append a current-session crash (`unix time 1760000042 >= 1760000000`)
+        std::fs::write(
+            data_dir.join("crashes.log"),
+            "unix time 1700000000, process 999\nEXCEPTION_ACCESS_VIOLATION stale old crash\nunix time 1760000042, process 2000\nEXCEPTION_ACCESS_VIOLATION fresh current crash\n",
+        )
+        .unwrap();
+        let fresh_md = generate_markdown_summary(&input, None);
+        assert!(fresh_md.contains("fresh current crash"));
+        assert!(!fresh_md.contains("stale old crash"));
     }
 }

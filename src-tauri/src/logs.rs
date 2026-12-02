@@ -517,6 +517,58 @@ pub fn find_latest_crashes_log(victory_home: &Path, data_dir: Option<&Path>) -> 
         .map(|(_, p)| p)
 }
 
+fn parse_crash_record_unix_time(line: &str) -> Option<u64> {
+    let trimmed = line.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = lower.strip_prefix("unix time ")?;
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse::<u64>().ok()
+}
+
+/// Filters a MiniVI `crashes.log` (whose records start with `unix time <ts>, process <pid>`)
+/// down to records occurring at or after `since_epoch_secs`.
+/// If the file contains no `unix time <ts>` headers at all, returns the original text unchanged.
+pub fn filter_crashes_log_since(crashes_text: &str, since_epoch_secs: u64) -> String {
+    let mut saw_any_header = false;
+    let mut current_included = false;
+    let mut kept: Vec<&str> = Vec::new();
+
+    for line in crashes_text.lines() {
+        if let Some(ts) = parse_crash_record_unix_time(line) {
+            saw_any_header = true;
+            current_included = ts >= since_epoch_secs;
+            if current_included {
+                kept.push(line);
+            }
+        } else if saw_any_header && current_included {
+            kept.push(line);
+        }
+    }
+
+    if !saw_any_header {
+        return crashes_text.to_owned();
+    }
+    kept.join("\n")
+}
+
+/// Extracts the local launch epoch seconds from a runtime log filename such as
+/// `minivi-play-20261202-153000-1234.log` or `victory-play-20261202-153000.log`.
+pub fn parse_log_filename_epoch_secs(path: &Path) -> Option<u64> {
+    let name = path.file_name()?.to_str()?;
+    static STAMP_RE: OnceLock<Regex> = OnceLock::new();
+    let re = STAMP_RE
+        .get_or_init(|| Regex::new(r"(\d{8})-(\d{6})").expect("valid log stamp regex"));
+    let cap = re.captures(name)?;
+    let combined = format!("{}-{}", &cap[1], &cap[2]);
+    let naive = chrono::NaiveDateTime::parse_from_str(&combined, "%Y%m%d-%H%M%S").ok()?;
+    use chrono::TimeZone;
+    let local_dt = chrono::Local
+        .from_local_datetime(&naive)
+        .earliest()?;
+    let secs = local_dt.timestamp();
+    (secs >= 0).then_some(secs as u64)
+}
+
 /// Scans log text for plain-English error patterns, in-world FPS windows (skipping
 /// loading/menu lines where `draws < 500`), peak VRAM vs budget, and median
 /// `preparing` / `GPU` / `copyback` frame timings.
@@ -969,5 +1021,29 @@ INFO victory_gpu::host: the texture queue's room: 5315 MB in use - 120 MB free i
         );
         assert_eq!(a.peak_vram_mb, Some(5315));
         assert_eq!(a.vram_budget_mb, Some(15419));
+    }
+
+    #[test]
+    fn filters_crashes_log_records_by_session_unix_timestamp() {
+        let crashes = "\
+unix time 1700000000, process 1111
+EXCEPTION_ACCESS_VIOLATION old crash from last week
+unix time 1760000042, process 2222
+OUTOFMEMORY current session crash
+stack line 2
+";
+        // Session started after all crashes -> empty
+        assert!(filter_crashes_log_since(crashes, 1760000100).trim().is_empty());
+
+        // Session started between old and current -> keeps ONLY current crash
+        let current = filter_crashes_log_since(crashes, 1760000000);
+        assert!(!current.contains("old crash from last week"));
+        assert!(current.contains("unix time 1760000042, process 2222"));
+        assert!(current.contains("OUTOFMEMORY current session crash"));
+        assert!(current.contains("stack line 2"));
+
+        // Non-timestamped legacy crash log stays intact
+        let legacy = "EXCEPTION_ACCESS_VIOLATION at 0x0\n";
+        assert_eq!(filter_crashes_log_since(legacy, 1760000000), legacy);
     }
 }

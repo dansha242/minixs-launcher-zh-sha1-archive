@@ -730,6 +730,44 @@ pub fn file_sha256(path: &Path) -> Result<String> {
     Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// Normalizes a user-entered environment override, automatically splitting `KEY=VALUE` pasted
+/// into the key box (e.g. `key="VICTORY_WAVE_WIDE=0"`, `value="1"` -> `("VICTORY_WAVE_WIDE", "0")`),
+/// uppercasing the key, and rejecting any `=` or whitespace inside the final key name.
+pub fn normalize_env_override(raw_key: &str, raw_value: &str) -> Option<(String, String)> {
+    let trimmed_key = raw_key.trim();
+    let (key_part, val_part) = match trimmed_key.split_once('=') {
+        Some((k, v)) => (k.trim(), v.trim()),
+        None => (trimmed_key, raw_value.trim()),
+    };
+    let clean_key = key_part.to_ascii_uppercase();
+    if clean_key.is_empty()
+        || clean_key == "VICTORY_"
+        || clean_key == "MINIVI_"
+        || clean_key.contains('=')
+        || clean_key.chars().any(char::is_whitespace)
+        || !(clean_key.starts_with("VICTORY_") || clean_key.starts_with("MINIVI_"))
+    {
+        return None;
+    }
+    Some((clean_key, val_part.to_owned()))
+}
+
+/// Sanitizes and deduplicates a list of `EnvOverride` entries (auto-splitting `KEY=VALUE` keys).
+pub fn sanitize_extra_vars(vars: &[EnvOverride]) -> Vec<EnvOverride> {
+    let mut out: Vec<EnvOverride> = Vec::new();
+    for ov in vars {
+        if let Some((clean_key, clean_val)) = normalize_env_override(&ov.key, &ov.value) {
+            out.retain(|existing| existing.key != clean_key);
+            out.push(EnvOverride {
+                key: clean_key,
+                value: clean_val,
+                enabled: ov.enabled,
+            });
+        }
+    }
+    out
+}
+
 /// Translates `LaunchSettings` into exact `MiniVI.exe play` CLI arguments.
 pub fn build_play_args(title_exe: &Path, settings: &LaunchSettings) -> Vec<String> {
     build_play_args_with_prefix(title_exe, settings, "VICTORY_")
@@ -863,13 +901,12 @@ pub fn build_play_args_with_prefix(
     }
 
     for ov in &settings.extra_vars {
-        let key = ov.key.trim();
-        if ov.enabled
-            && !key.is_empty()
-            && (key.starts_with("VICTORY_") || key.starts_with("MINIVI_"))
-        {
+        if !ov.enabled {
+            continue;
+        }
+        if let Some((key, val)) = normalize_env_override(&ov.key, &ov.value) {
             args.push("--set".to_owned());
-            args.push(format!("{key}={}", ov.value.trim()));
+            args.push(format!("{key}={val}"));
         }
     }
 
@@ -1156,5 +1193,33 @@ mod tests {
         );
         assert!(looks_like_title_executable(&manifest_target, None));
         assert!(!looks_like_title_executable(&dir.path().join("MiniVI.exe"), Some(&manifest_target)));
+    }
+
+    #[test]
+    fn auto_splits_key_equals_value_env_overrides_and_prevents_double_equals() {
+        // User pastes `VICTORY_WAVE_WIDE=0` into the key box while value still defaults to `1`
+        assert_eq!(
+            normalize_env_override("VICTORY_WAVE_WIDE=0", "1"),
+            Some(("VICTORY_WAVE_WIDE".to_owned(), "0".to_owned()))
+        );
+        // Preserves `=` in value if value itself contains one (splits on FIRST `=`)
+        assert_eq!(
+            normalize_env_override("victory_custom=a=b", "1"),
+            Some(("VICTORY_CUSTOM".to_owned(), "a=b".to_owned()))
+        );
+        // Rejects invalid / bare prefix / non-prefixed keys
+        assert_eq!(normalize_env_override("VICTORY_", "1"), None);
+        assert_eq!(normalize_env_override("FOO_BAR=1", "1"), None);
+        assert_eq!(normalize_env_override("VICTORY_BAD KEY", "1"), None);
+
+        let mut s = LaunchSettings::default();
+        s.extra_vars.push(EnvOverride {
+            key: "VICTORY_WAVE_WIDE=0".to_owned(),
+            value: "1".to_owned(),
+            enabled: true,
+        });
+        let args = build_play_args(Path::new(r"D:\Title\sample_title.exe"), &s);
+        assert!(args.contains(&"VICTORY_WAVE_WIDE=0".to_owned()));
+        assert!(!args.iter().any(|a| a.contains("VICTORY_WAVE_WIDE=0=1")));
     }
 }

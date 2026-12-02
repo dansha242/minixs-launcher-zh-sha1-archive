@@ -1,10 +1,13 @@
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex as StdMutex, OnceLock};
 
 use anyhow::{Context, Result};
 use futures_util::StreamExt;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter};
@@ -16,15 +19,25 @@ use crate::runner::{ProcessLogLine, ProcessPhase, ProcessStatusPayload, SharedRu
 
 pub const GITHUB_REPO_URL: &str = "https://github.com/Androtim/MiniVI.git";
 pub const GITHUB_RELEASES_API: &str = "https://api.github.com/repos/Androtim/MiniVI/releases";
+pub const GITHUB_RELEASES_ATOM: &str = "https://github.com/Androtim/MiniVI/releases.atom";
+pub const GITHUB_RELEASES_LATEST_WEB: &str = "https://github.com/Androtim/MiniVI/releases/latest";
+pub const GITHUB_RELEASES_DOWNLOAD_BASE: &str = "https://github.com/Androtim/MiniVI/releases/download";
 /// Optional multi-host fallback release feeds (Forgejo/Codeberg REST Releases API or static `releases.json`)
-/// queried automatically if GitHub Releases returns HTTP 404/451 or is unreachable.
+/// queried automatically if GitHub Releases returns HTTP 403/404/429/451 or is unreachable.
 pub const FALLBACK_RELEASE_FEEDS: &[&str] = &[];
 pub const GITHUB_COMMITS_API: &str =
     "https://api.github.com/repos/Androtim/MiniVI/commits?per_page=10";
+pub const GITHUB_COMMITS_ATOM: &str = "https://github.com/Androtim/MiniVI/commits/main.atom";
 pub const LAUNCHER_LATEST_RELEASE_API: &str =
     "https://api.github.com/repos/Androtim/MiniVI-Launcher/releases/latest";
+pub const LAUNCHER_RELEASES_LATEST_WEB: &str =
+    "https://github.com/Androtim/MiniVI-Launcher/releases/latest";
+pub const LAUNCHER_RELEASES_DOWNLOAD_BASE: &str =
+    "https://github.com/Androtim/MiniVI-Launcher/releases/download";
 pub const LAUNCHER_VERSION: &str = env!("CARGO_PKG_VERSION");
 const USER_AGENT: &str = concat!("MiniVI-Launcher/", env!("CARGO_PKG_VERSION"));
+/// Default cache TTL for GitHub API & Atom feeds (5 minutes) so tab switches don't burn quota.
+pub const GITHUB_CACHE_TTL_SECS: u64 = 300;
 
 pub const PRIMARY_EXE_NAME: &str = "MiniVI.exe";
 pub const LEGACY_EXE_NAME: &str = "victory.exe";
@@ -134,12 +147,32 @@ struct GhRelease {
 #[derive(Debug, Deserialize)]
 struct GhAsset {
     name: String,
-    #[serde(alias = "download_url", alias = "url")]
-    browser_download_url: String,
+    #[serde(default)]
+    browser_download_url: Option<String>,
+    #[serde(default)]
+    download_url: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
     #[serde(default, alias = "size_bytes")]
     size: u64,
     #[serde(default, alias = "sha256")]
     digest: Option<String>,
+}
+
+impl GhAsset {
+    /// Resolves the actual file download URL, strictly preferring `browser_download_url`
+    /// (GitHub/Forgejo direct asset download) over custom-manifest `download_url` and only
+    /// falling back to `url` when both are absent (never selecting GitHub's API metadata `url`
+    /// over `browser_download_url`).
+    fn resolved_download_url(&self) -> Option<String> {
+        self.browser_download_url
+            .as_deref()
+            .or(self.download_url.as_deref())
+            .or(self.url.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -179,19 +212,20 @@ pub fn managed_source_dir() -> PathBuf {
     launcher_data_dir().join("source").join("MiniVI")
 }
 
-fn to_asset_info(a: &GhAsset) -> ReleaseAssetInfo {
+fn to_asset_info(a: &GhAsset) -> Option<ReleaseAssetInfo> {
+    let download_url = a.resolved_download_url()?;
     let sha256_hint = a.digest.as_deref().and_then(|d| {
         let trimmed = d.trim();
         let hex = trimmed.strip_prefix("sha256:").unwrap_or(trimmed);
         (hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit()))
             .then(|| hex.to_ascii_lowercase())
     });
-    ReleaseAssetInfo {
+    Some(ReleaseAssetInfo {
         name: a.name.clone(),
-        download_url: a.browser_download_url.clone(),
+        download_url,
         size_bytes: a.size,
         sha256_hint,
-    }
+    })
 }
 
 /// Selects `MiniVI.exe` and `MiniVI.exe.sha256` from a GitHub Release's asset list
@@ -207,7 +241,7 @@ fn select_release_assets(
                 .iter()
                 .find(|a| a.name.eq_ignore_ascii_case(LEGACY_EXE_NAME))
         })
-        .map(to_asset_info);
+        .and_then(to_asset_info);
 
     let sha256 = assets
         .iter()
@@ -217,7 +251,7 @@ fn select_release_assets(
                 .iter()
                 .find(|a| a.name.to_ascii_lowercase().ends_with(".sha256"))
         })
-        .map(to_asset_info);
+        .and_then(to_asset_info);
 
     (exe, sha256)
 }
@@ -318,6 +352,465 @@ pub fn verify_sha256(actual_sha256: &str, expected_sha256: &str) -> Result<()> {
     Ok(())
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CachedHttpEntry {
+    body: String,
+    etag: Option<String>,
+    fetched_at_epoch_secs: u64,
+}
+
+enum CachedFetchError {
+    Status(u16, String),
+    Network(String),
+}
+
+impl std::fmt::Display for CachedFetchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Status(code, msg) => write!(f, "HTTP {code} ({msg})"),
+            Self::Network(msg) => write!(f, "{msg}"),
+        }
+    }
+}
+
+fn now_epoch_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn http_cache_file_path() -> PathBuf {
+    launcher_data_dir().join("http-cache.json")
+}
+
+fn http_cache_store() -> &'static StdMutex<HashMap<String, CachedHttpEntry>> {
+    static CACHE: OnceLock<StdMutex<HashMap<String, CachedHttpEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        let initial = std::fs::read_to_string(http_cache_file_path())
+            .ok()
+            .and_then(|s| serde_json::from_str::<HashMap<String, CachedHttpEntry>>(&s).ok())
+            .unwrap_or_default();
+        StdMutex::new(initial)
+    })
+}
+
+fn persist_http_cache(map: &HashMap<String, CachedHttpEntry>) {
+    let path = http_cache_file_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string(map) {
+        let _ = std::fs::write(&path, json);
+    }
+}
+
+fn get_cached_entry(url: &str) -> Option<CachedHttpEntry> {
+    http_cache_store()
+        .lock()
+        .ok()
+        .and_then(|m| m.get(url).cloned())
+}
+
+fn put_cached_entry(url: &str, body: String, etag: Option<String>) {
+    if let Ok(mut map) = http_cache_store().lock() {
+        map.insert(
+            url.to_owned(),
+            CachedHttpEntry {
+                body,
+                etag,
+                fetched_at_epoch_secs: now_epoch_secs(),
+            },
+        );
+        // Keep cache file bounded
+        if map.len() > 24 {
+            let mut oldest: Option<(String, u64)> = None;
+            for (k, v) in map.iter() {
+                if oldest
+                    .as_ref()
+                    .is_none_or(|(_, ts)| v.fetched_at_epoch_secs < *ts)
+                {
+                    oldest = Some((k.clone(), v.fetched_at_epoch_secs));
+                }
+            }
+            if let Some((k, _)) = oldest {
+                map.remove(&k);
+            }
+        }
+        persist_http_cache(&map);
+    }
+}
+
+fn touch_cached_entry(url: &str) {
+    if let Ok(mut map) = http_cache_store().lock() {
+        if let Some(entry) = map.get_mut(url) {
+            entry.fetched_at_epoch_secs = now_epoch_secs();
+            persist_http_cache(&map);
+        }
+    }
+}
+
+/// Fetches a URL using an in-memory + disk ETag & 5-minute TTL cache so repeated UI refreshes
+/// and `304 Not Modified` responses do not burn GitHub's unauthenticated 60 req/hr quota.
+async fn fetch_url_with_cache(
+    client: &reqwest::Client,
+    url: &str,
+    accept: &str,
+) -> std::result::Result<String, CachedFetchError> {
+    let now = now_epoch_secs();
+    let cached = get_cached_entry(url);
+    if let Some(ref entry) = cached {
+        if now.saturating_sub(entry.fetched_at_epoch_secs) < GITHUB_CACHE_TTL_SECS {
+            return Ok(entry.body.clone());
+        }
+    }
+
+    let mut req = client.get(url).header("Accept", accept);
+    if let Some(ref etag) = cached.as_ref().and_then(|e| e.etag.clone()) {
+        req = req.header("If-None-Match", etag);
+    }
+
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| CachedFetchError::Network(e.to_string()))?;
+
+    let status = resp.status();
+    if status == reqwest::StatusCode::NOT_MODIFIED {
+        if let Some(entry) = cached {
+            touch_cached_entry(url);
+            return Ok(entry.body);
+        }
+    }
+
+    if !status.is_success() {
+        return Err(CachedFetchError::Status(
+            status.as_u16(),
+            status.to_string(),
+        ));
+    }
+
+    let new_etag = resp
+        .headers()
+        .get(reqwest::header::ETAG)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned)
+        .or_else(|| cached.and_then(|e| e.etag));
+
+    let body = resp
+        .text()
+        .await
+        .map_err(|e| CachedFetchError::Network(e.to_string()))?;
+
+    put_cached_entry(url, body.clone(), new_etag);
+    Ok(body)
+}
+
+fn unescape_xml_entities(input: &str) -> String {
+    input
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&#x2F;", "/")
+        .replace("&#x27;", "'")
+}
+
+fn strip_html_tags(input: &str) -> String {
+    let with_newlines = input
+        .replace("<br>", "\n")
+        .replace("<br/>", "\n")
+        .replace("<br />", "\n")
+        .replace("</p>", "\n")
+        .replace("</li>", "\n");
+    static TAG_RE: OnceLock<Regex> = OnceLock::new();
+    let re = TAG_RE.get_or_init(|| Regex::new(r"<[^>]+>").expect("valid html tag regex"));
+    let stripped = re.replace_all(&with_newlines, "");
+    stripped
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn extract_xml_tag_content(block: &str, tag: &str) -> Option<String> {
+    let open_prefix = format!("<{tag}");
+    let start_idx = block.find(&open_prefix)?;
+    let after_open = &block[start_idx + open_prefix.len()..];
+    // Ensure we matched the exact tag name (followed by `>`, whitespace, or `/`)
+    let next_ch = after_open.chars().next()?;
+    if !matches!(next_ch, '>' | ' ' | '\t' | '\r' | '\n' | '/') {
+        return None;
+    }
+    let gt_pos = after_open.find('>')?;
+    if after_open[..gt_pos].trim_end().ends_with('/') {
+        return Some(String::new());
+    }
+    let content_start = &after_open[gt_pos + 1..];
+    let close_tag = format!("</{tag}>");
+    let end_idx = content_start.find(&close_tag)?;
+    Some(content_start[..end_idx].to_owned())
+}
+
+fn extract_xml_link_href(block: &str) -> Option<String> {
+    static LINK_RE: OnceLock<Regex> = OnceLock::new();
+    let re = LINK_RE.get_or_init(|| {
+        Regex::new(r#"<link\b[^>]*\bhref\s*=\s*["']([^"']+)["']"#).expect("valid atom link regex")
+    });
+    re.captures(block)
+        .and_then(|c| c.get(1))
+        .map(|m| unescape_xml_entities(m.as_str().trim()))
+}
+
+/// Extracts a release tag from a GitHub release web URL such as
+/// `https://github.com/Androtim/MiniVI/releases/tag/v2026.12.02`.
+pub fn extract_tag_from_release_url(url: &str) -> Option<String> {
+    let marker = "/releases/tag/";
+    let idx = url.find(marker)?;
+    let tail = &url[idx + marker.len()..];
+    let tag = tail
+        .split(['?', '#', '/'])
+        .next()
+        .map(str::trim)
+        .unwrap_or_default();
+    if tag.is_empty() {
+        None
+    } else {
+        Some(tag.to_owned())
+    }
+}
+
+/// Builds a deterministic `MiniViReleaseInfo` for a `v*` tag on `Androtim/MiniVI`
+/// without calling `api.github.com` (zero rate limit).
+pub fn build_minivi_release_from_tag(
+    tag: &str,
+    name: Option<String>,
+    body: Option<String>,
+    published_at: Option<String>,
+    html_url: Option<String>,
+) -> MiniViReleaseInfo {
+    let clean_tag = tag.trim().to_owned();
+    let download_dir = format!("{GITHUB_RELEASES_DOWNLOAD_BASE}/{clean_tag}");
+    MiniViReleaseInfo {
+        name: name
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| clean_tag.clone()),
+        tag_name: clean_tag.clone(),
+        body: body.unwrap_or_default(),
+        published_at: published_at.unwrap_or_default(),
+        html_url: html_url
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("https://github.com/Androtim/MiniVI/releases/tag/{clean_tag}")),
+        prerelease: clean_tag.contains('-'),
+        exe_asset: Some(ReleaseAssetInfo {
+            name: PRIMARY_EXE_NAME.to_owned(),
+            download_url: format!("{download_dir}/{PRIMARY_EXE_NAME}"),
+            size_bytes: 0,
+            sha256_hint: None,
+        }),
+        sha256_asset: Some(ReleaseAssetInfo {
+            name: PRIMARY_SHA256_ASSET.to_owned(),
+            download_url: format!("{download_dir}/{PRIMARY_SHA256_ASSET}"),
+            size_bytes: 0,
+            sha256_hint: None,
+        }),
+    }
+}
+
+/// Parses GitHub's zero-rate-limit `releases.atom` feed into `MiniViReleaseInfo` entries
+/// with deterministic `MiniVI.exe` and `MiniVI.exe.sha256` download URLs.
+pub fn parse_github_releases_atom(xml: &str) -> Vec<MiniViReleaseInfo> {
+    let mut out = Vec::new();
+    for part in xml.split("<entry>").skip(1) {
+        let Some(end) = part.find("</entry>") else {
+            continue;
+        };
+        let entry = &part[..end];
+        let href = extract_xml_link_href(entry);
+        let id_text = extract_xml_tag_content(entry, "id").map(|s| unescape_xml_entities(s.trim()));
+        let title = extract_xml_tag_content(entry, "title")
+            .map(|s| unescape_xml_entities(s.trim()))
+            .filter(|s| !s.is_empty());
+
+        let tag = href
+            .as_deref()
+            .and_then(extract_tag_from_release_url)
+            .or_else(|| {
+                id_text.as_deref().and_then(|id| {
+                    id.rsplit('/')
+                        .next()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                })
+            })
+            .or_else(|| title.clone());
+
+        let Some(tag) = tag else {
+            continue;
+        };
+        if !tag.starts_with('v') {
+            continue;
+        }
+
+        let updated = extract_xml_tag_content(entry, "updated")
+            .map(|s| unescape_xml_entities(s.trim()));
+        let content_raw = extract_xml_tag_content(entry, "content")
+            .map(|s| strip_html_tags(&unescape_xml_entities(&s)));
+
+        out.push(build_minivi_release_from_tag(
+            &tag,
+            title,
+            content_raw,
+            updated,
+            href,
+        ));
+        if out.len() >= 12 {
+            break;
+        }
+    }
+    out
+}
+
+/// Parses GitHub's zero-rate-limit `commits/main.atom` feed into `SourceCommitInfo` entries.
+pub fn parse_github_commits_atom(xml: &str) -> Vec<SourceCommitInfo> {
+    static COMMIT_SHA_RE: OnceLock<Regex> = OnceLock::new();
+    let sha_re = COMMIT_SHA_RE.get_or_init(|| {
+        Regex::new(r"(?i)(?:/commit/|Commit/)([0-9a-f]{7,64})\b").expect("valid commit sha regex")
+    });
+
+    let mut out = Vec::new();
+    for part in xml.split("<entry>").skip(1) {
+        let Some(end) = part.find("</entry>") else {
+            continue;
+        };
+        let entry = &part[..end];
+        let href = extract_xml_link_href(entry).unwrap_or_default();
+        let id_text = extract_xml_tag_content(entry, "id").unwrap_or_default();
+        let sha = sha_re
+            .captures(&href)
+            .or_else(|| sha_re.captures(&id_text))
+            .and_then(|c| c.get(1))
+            .map(|m| m.as_str().to_owned());
+        let Some(sha) = sha else {
+            continue;
+        };
+        let short_sha: String = sha.chars().take(7).collect();
+        let title = extract_xml_tag_content(entry, "title")
+            .map(|s| unescape_xml_entities(s.trim()))
+            .unwrap_or_default();
+        let first_line = title.lines().next().unwrap_or("").trim().to_owned();
+        let author = extract_xml_tag_content(entry, "author")
+            .and_then(|a| extract_xml_tag_content(&a, "name"))
+            .map(|s| unescape_xml_entities(s.trim()))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Contributor".to_owned());
+        let date = extract_xml_tag_content(entry, "updated")
+            .map(|s| unescape_xml_entities(s.trim()))
+            .unwrap_or_default();
+        let html_url = if href.is_empty() {
+            format!("https://github.com/Androtim/MiniVI/commit/{sha}")
+        } else {
+            href
+        };
+
+        out.push(SourceCommitInfo {
+            sha,
+            short_sha,
+            message: first_line,
+            author,
+            date,
+            html_url,
+        });
+        if out.len() >= 10 {
+            break;
+        }
+    }
+    out
+}
+
+/// Builds a `LauncherUpdateInfo` from a release tag resolved via `/releases/latest` redirect
+/// (zero GitHub API calls), keeping full SHA-256 verification via `SHA256SUMS.txt`.
+pub fn build_launcher_update_from_tag(
+    tag: &str,
+    release_url: &str,
+    install_mode: &str,
+) -> LauncherUpdateInfo {
+    let clean_tag = tag.trim();
+    let latest_clean = clean_tag.trim_start_matches(['v', 'V']).to_owned();
+    let update_available = is_newer_version(LAUNCHER_VERSION, &latest_clean);
+    let dl_base = format!("{LAUNCHER_RELEASES_DOWNLOAD_BASE}/{clean_tag}");
+    LauncherUpdateInfo {
+        current_version: LAUNCHER_VERSION.to_owned(),
+        latest_version: latest_clean,
+        update_available,
+        release_url: release_url.to_owned(),
+        notes: String::new(),
+        install_mode: install_mode.to_owned(),
+        setup_download_url: Some(format!("{dl_base}/{LAUNCHER_SETUP_ASSET}")),
+        portable_download_url: Some(format!("{dl_base}/{LAUNCHER_PORTABLE_ASSET}")),
+        checksums_url: Some(format!("{dl_base}/{LAUNCHER_SHA256SUMS_ASSET}")),
+        asset_size_bytes: None,
+        can_auto_update: true,
+    }
+}
+
+/// Follows a GitHub `/releases/latest` web redirect (zero API quota) to discover the latest tag.
+async fn resolve_latest_release_tag_via_web(latest_web_url: &str) -> Result<(String, String)> {
+    let cache_key = format!("web-latest:{latest_web_url}");
+    if let Some(entry) = get_cached_entry(&cache_key) {
+        if now_epoch_secs().saturating_sub(entry.fetched_at_epoch_secs) < GITHUB_CACHE_TTL_SECS {
+            if let Some((tag, url)) = entry.body.split_once('\n') {
+                return Ok((tag.to_owned(), url.to_owned()));
+            }
+        }
+    }
+
+    // Fast path: HEAD request with no redirects -> inspect `Location` header
+    let no_redirect_client = reqwest::Client::builder()
+        .user_agent(USER_AGENT)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(15))
+        .build()?;
+
+    if let Ok(resp) = no_redirect_client.head(latest_web_url).send().await {
+        if let Some(loc) = resp
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+        {
+            let full_url = if loc.starts_with('/') {
+                format!("https://github.com{loc}")
+            } else {
+                loc.to_owned()
+            };
+            if let Some(tag) = extract_tag_from_release_url(&full_url) {
+                put_cached_entry(&cache_key, format!("{tag}\n{full_url}"), None);
+                return Ok((tag, full_url));
+            }
+        }
+    }
+
+    // Fallback: standard GET following redirects -> read final URL
+    let follow_client = reqwest::Client::builder()
+        .user_agent(USER_AGENT)
+        .timeout(std::time::Duration::from_secs(15))
+        .build()?;
+    let resp = follow_client
+        .get(latest_web_url)
+        .send()
+        .await
+        .with_context(|| format!("following {latest_web_url}"))?;
+    let final_url = resp.url().to_string();
+    let tag = extract_tag_from_release_url(&final_url)
+        .with_context(|| format!("could not extract release tag from {final_url}"))?;
+    put_cached_entry(&cache_key, format!("{tag}\n{final_url}"), None);
+    Ok((tag, final_url))
+}
+
 /// Parses a release feed response from GitHub Releases API, Forgejo/Codeberg REST Releases API
 /// (JSON array), or a custom `{ "releases": [...] }` `releases.json` manifest.
 pub fn parse_releases_feed(body: &str) -> Result<Vec<MiniViReleaseInfo>> {
@@ -330,15 +823,15 @@ pub fn parse_releases_feed(body: &str) -> Result<Vec<MiniViReleaseInfo>> {
     anyhow::bail!("Release feed JSON did not match GitHub/Forgejo array or custom releases.json schema")
 }
 
-/// Returns `true` for HTTP statuses (e.g. 404 Not Found, 451 Unavailable For Legal Reasons,
-/// 403 rate-limit, 5xx) that should trigger fallback to the next configured release host.
+/// Returns `true` for HTTP statuses (e.g. 403 rate-limit, 404 Not Found, 429 Too Many Requests,
+/// 451 Unavailable For Legal Reasons, 5xx) that should trigger fallback to the next release source.
 pub fn should_fallback_on_status(status_code: u16) -> bool {
     matches!(status_code, 403 | 404 | 410 | 429 | 451) || status_code >= 500
 }
 
-/// Fetches `v*` releases from `Androtim/MiniVI` GitHub Releases with automatic multi-host
-/// fallback to a user-configured `custom_feed_url` (Forgejo/Codeberg API or custom `releases.json`)
-/// and built-in `FALLBACK_RELEASE_FEEDS` when GitHub returns 404/451 or is unreachable.
+/// Fetches `v*` releases from `Androtim/MiniVI` using ETag+TTL caching, automatic multi-host
+/// fallback (`custom_feed_url` / `FALLBACK_RELEASE_FEEDS`), and zero-rate-limit GitHub web
+/// fallbacks (`releases.atom` and `/releases/latest` redirect) when `api.github.com` returns 403/429.
 pub async fn fetch_minivi_releases(custom_feed_url: Option<&str>) -> Result<Vec<MiniViReleaseInfo>> {
     let client = reqwest::Client::builder()
         .user_agent(USER_AGENT)
@@ -364,33 +857,60 @@ pub async fn fetch_minivi_releases(custom_feed_url: Option<&str>) -> Result<Vec<
 
     let mut errors: Vec<String> = Vec::new();
     for url in &feed_urls {
-        let mut req = client.get(url);
-        if url.contains("api.github.com") {
-            req = req.header("Accept", "application/vnd.github+json");
+        let accept = if url.contains("api.github.com") {
+            "application/vnd.github+json"
         } else {
-            req = req.header("Accept", "application/json");
-        }
+            "application/json"
+        };
 
-        match req.send().await {
-            Ok(resp) => {
-                let status = resp.status();
-                if status.is_success() {
-                    let body = resp.text().await.context("reading release feed body")?;
-                    match parse_releases_feed(&body) {
-                        Ok(releases) => return Ok(releases),
-                        Err(e) => errors.push(format!("{url}: {e}")),
-                    }
-                } else {
-                    let code = status.as_u16();
-                    errors.push(format!("{url}: HTTP {status}"));
-                    if !should_fallback_on_status(code) {
-                        break;
-                    }
+        match fetch_url_with_cache(&client, url, accept).await {
+            Ok(body) => match parse_releases_feed(&body) {
+                Ok(releases) => return Ok(releases),
+                Err(e) => errors.push(format!("{url}: {e}")),
+            },
+            Err(CachedFetchError::Status(code, msg)) => {
+                errors.push(format!("{url}: HTTP {msg}"));
+                if !should_fallback_on_status(code) {
+                    break;
                 }
             }
-            Err(e) => {
-                errors.push(format!("{url}: {e}"));
+            Err(CachedFetchError::Network(msg)) => {
+                errors.push(format!("{url}: {msg}"));
             }
+        }
+    }
+
+    // Zero-rate-limit GitHub web fallback #1: Atom XML feed (`releases.atom`)
+    match fetch_url_with_cache(&client, GITHUB_RELEASES_ATOM, "application/atom+xml, application/xml").await {
+        Ok(xml) => {
+            let releases = parse_github_releases_atom(&xml);
+            if !releases.is_empty() {
+                return Ok(releases);
+            }
+            errors.push("releases.atom contained no v* tags".to_owned());
+        }
+        Err(e) => errors.push(format!("{GITHUB_RELEASES_ATOM}: {e}")),
+    }
+
+    // Zero-rate-limit GitHub web fallback #2: `/releases/latest` HTTP redirect
+    match resolve_latest_release_tag_via_web(GITHUB_RELEASES_LATEST_WEB).await {
+        Ok((tag, html_url)) if tag.starts_with('v') => {
+            return Ok(vec![build_minivi_release_from_tag(
+                &tag,
+                None,
+                None,
+                None,
+                Some(html_url),
+            )]);
+        }
+        Ok((tag, _)) => errors.push(format!("latest web tag '{tag}' does not start with v")),
+        Err(e) => errors.push(format!("{GITHUB_RELEASES_LATEST_WEB}: {e}")),
+    }
+
+    // Last-resort stale cache if completely offline
+    if let Some(stale) = get_cached_entry(GITHUB_RELEASES_API) {
+        if let Ok(releases) = parse_releases_feed(&stale.body) {
+            return Ok(releases);
         }
     }
 
@@ -683,91 +1203,157 @@ pub async fn fetch_recent_commits() -> Result<Vec<SourceCommitInfo>> {
         .timeout(std::time::Duration::from_secs(20))
         .build()?;
 
-    let resp = client
-        .get(GITHUB_COMMITS_API)
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .await
-        .context("contacting GitHub Commits API")?;
-
-    if !resp.status().is_success() {
-        anyhow::bail!("GitHub Commits API returned HTTP {}", resp.status());
+    let mut errors: Vec<String> = Vec::new();
+    match fetch_url_with_cache(&client, GITHUB_COMMITS_API, "application/vnd.github+json").await {
+        Ok(body) => match serde_json::from_str::<Vec<GhCommit>>(&body) {
+            Ok(commits) => {
+                return Ok(commits
+                    .into_iter()
+                    .map(|c| {
+                        let short_sha = c.sha.chars().take(7).collect::<String>();
+                        let first_line = c
+                            .commit
+                            .message
+                            .lines()
+                            .next()
+                            .unwrap_or("")
+                            .trim()
+                            .to_owned();
+                        SourceCommitInfo {
+                            sha: c.sha,
+                            short_sha,
+                            message: first_line,
+                            author: c.commit.author.name,
+                            date: c.commit.author.date,
+                            html_url: c.html_url,
+                        }
+                    })
+                    .collect());
+            }
+            Err(e) => errors.push(format!("parsing GitHub commits JSON: {e}")),
+        },
+        Err(e) => errors.push(format!("GitHub Commits API: {e}")),
     }
 
-    let commits: Vec<GhCommit> = resp.json().await.context("parsing GitHub commits JSON")?;
-    Ok(commits
-        .into_iter()
-        .map(|c| {
-            let short_sha = c.sha.chars().take(7).collect::<String>();
-            let first_line = c.commit.message.lines().next().unwrap_or("").trim().to_owned();
-            SourceCommitInfo {
-                sha: c.sha,
-                short_sha,
-                message: first_line,
-                author: c.commit.author.name,
-                date: c.commit.author.date,
-                html_url: c.html_url,
+    // Zero-rate-limit fallback: `commits/main.atom`
+    match fetch_url_with_cache(
+        &client,
+        GITHUB_COMMITS_ATOM,
+        "application/atom+xml, application/xml",
+    )
+    .await
+    {
+        Ok(xml) => {
+            let commits = parse_github_commits_atom(&xml);
+            if !commits.is_empty() {
+                return Ok(commits);
             }
-        })
-        .collect())
+            errors.push("commits/main.atom contained no commits".to_owned());
+        }
+        Err(e) => errors.push(format!("{GITHUB_COMMITS_ATOM}: {e}")),
+    }
+
+    if let Some(stale) = get_cached_entry(GITHUB_COMMITS_API) {
+        if let Ok(commits) = serde_json::from_str::<Vec<GhCommit>>(&stale.body) {
+            return Ok(commits
+                .into_iter()
+                .map(|c| {
+                    let short_sha = c.sha.chars().take(7).collect::<String>();
+                    let first_line = c
+                        .commit
+                        .message
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .to_owned();
+                    SourceCommitInfo {
+                        sha: c.sha,
+                        short_sha,
+                        message: first_line,
+                        author: c.commit.author.name,
+                        date: c.commit.author.date,
+                        html_url: c.html_url,
+                    }
+                })
+                .collect());
+        }
+    }
+
+    anyhow::bail!("Could not fetch recent commits ({})", errors.join("; "))
 }
 
-/// Checks `Androtim/MiniVI-Launcher` GitHub Releases for a newer version of the Launcher app itself.
+/// Checks `Androtim/MiniVI-Launcher` GitHub Releases for a newer version of the Launcher app itself,
+/// using ETag+TTL caching and falling back to `/releases/latest` redirect when `api.github.com` is rate-limited.
 pub async fn check_launcher_update() -> Result<Option<LauncherUpdateInfo>> {
     let client = reqwest::Client::builder()
         .user_agent(USER_AGENT)
         .timeout(std::time::Duration::from_secs(12))
         .build()?;
 
-    let resp = client
-        .get(LAUNCHER_LATEST_RELEASE_API)
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .await?;
-
-    if !resp.status().is_success() {
-        return Ok(None);
-    }
-
-    let rel: GhLatestRelease = resp.json().await?;
-    let latest_clean = rel.tag_name.trim_start_matches(['v', 'V']).to_owned();
-    let update_available = is_newer_version(LAUNCHER_VERSION, &latest_clean);
-
     let current_exe = std::env::current_exe().unwrap_or_default();
     let install_mode = detect_launcher_install_mode(&current_exe).to_owned();
 
-    let setup_asset = rel
-        .assets
-        .iter()
-        .find(|a| a.name.eq_ignore_ascii_case(LAUNCHER_SETUP_ASSET));
-    let portable_asset = rel
-        .assets
-        .iter()
-        .find(|a| a.name.eq_ignore_ascii_case(LAUNCHER_PORTABLE_ASSET));
-    let checksums_asset = rel
-        .assets
-        .iter()
-        .find(|a| a.name.eq_ignore_ascii_case(LAUNCHER_SHA256SUMS_ASSET));
+    if let Ok(body) = fetch_url_with_cache(
+        &client,
+        LAUNCHER_LATEST_RELEASE_API,
+        "application/vnd.github+json",
+    )
+    .await
+    {
+        if let Ok(rel) = serde_json::from_str::<GhLatestRelease>(&body) {
+            let latest_clean = rel.tag_name.trim_start_matches(['v', 'V']).to_owned();
+            let update_available = is_newer_version(LAUNCHER_VERSION, &latest_clean);
 
-    let chosen_asset = if install_mode == "installed" {
-        setup_asset.or(portable_asset)
-    } else {
-        portable_asset.or(setup_asset)
-    };
+            let setup_asset = rel
+                .assets
+                .iter()
+                .find(|a| a.name.eq_ignore_ascii_case(LAUNCHER_SETUP_ASSET));
+            let portable_asset = rel
+                .assets
+                .iter()
+                .find(|a| a.name.eq_ignore_ascii_case(LAUNCHER_PORTABLE_ASSET));
+            let checksums_asset = rel
+                .assets
+                .iter()
+                .find(|a| a.name.eq_ignore_ascii_case(LAUNCHER_SHA256SUMS_ASSET));
 
-    Ok(Some(LauncherUpdateInfo {
-        current_version: LAUNCHER_VERSION.to_owned(),
-        latest_version: latest_clean,
-        update_available,
-        release_url: rel.html_url,
-        notes: rel.body.unwrap_or_default(),
-        install_mode,
-        setup_download_url: setup_asset.map(|a| a.browser_download_url.clone()),
-        portable_download_url: portable_asset.map(|a| a.browser_download_url.clone()),
-        checksums_url: checksums_asset.map(|a| a.browser_download_url.clone()),
-        asset_size_bytes: chosen_asset.map(|a| a.size),
-        can_auto_update: chosen_asset.is_some(),
-    }))
+            let chosen_asset = if install_mode == "installed" {
+                setup_asset.or(portable_asset)
+            } else {
+                portable_asset.or(setup_asset)
+            };
+
+            return Ok(Some(LauncherUpdateInfo {
+                current_version: LAUNCHER_VERSION.to_owned(),
+                latest_version: latest_clean,
+                update_available,
+                release_url: rel.html_url,
+                notes: rel.body.unwrap_or_default(),
+                install_mode,
+                setup_download_url: setup_asset.and_then(GhAsset::resolved_download_url),
+                portable_download_url: portable_asset.and_then(GhAsset::resolved_download_url),
+                checksums_url: checksums_asset.and_then(GhAsset::resolved_download_url),
+                asset_size_bytes: chosen_asset.map(|a| a.size),
+                can_auto_update: chosen_asset
+                    .and_then(GhAsset::resolved_download_url)
+                    .is_some(),
+            }));
+        }
+    }
+
+    // Zero-rate-limit fallback: follow `https://github.com/Androtim/MiniVI-Launcher/releases/latest`
+    if let Ok((tag, release_url)) =
+        resolve_latest_release_tag_via_web(LAUNCHER_RELEASES_LATEST_WEB).await
+    {
+        return Ok(Some(build_launcher_update_from_tag(
+            &tag,
+            &release_url,
+            &install_mode,
+        )));
+    }
+
+    Ok(None)
 }
 
 /// Generates a self-cleaning Windows `.cmd` helper that waits until no `minivi-launcher.exe`
@@ -1292,6 +1878,15 @@ async fn run_logged_step(
     Ok(())
 }
 
+/// Builds a Windows `.cmd` helper script that loads Visual Studio's `vcvars64.bat` cleanly
+/// without `cmd.exe /C` inner-quote escaping issues (`\"C:\Program Files\...\vcvars64.bat\"`).
+pub fn build_msvc_cargo_cmd_script(vcvars: &Path, cargo_profile: &str, pkg_name: &str) -> String {
+    let vcvars_escaped = vcvars.to_string_lossy().replace('%', "%%");
+    format!(
+        "@echo off\r\ncall \"{vcvars_escaped}\" >nul || exit /b 1\r\ncargo build --locked --profile {cargo_profile} -p {pkg_name}\r\n"
+    )
+}
+
 /// Clones or pulls `Androtim/MiniVI` into `%LOCALAPPDATA%\minivi-launcher\source\MiniVI`
 /// and compiles `MiniVI.exe` locally on the user's PC (fallback `victory.exe` for older trees).
 pub async fn sync_and_build_from_source(
@@ -1393,15 +1988,20 @@ pub async fn sync_and_build_from_source(
             format!("Compiling `{pkg_name}` ({cargo_profile}) for commit {commit_sha}..."),
         );
 
+        let mut temp_build_cmd_path: Option<PathBuf> = None;
         let build_cmd = if let Some(vcvars) = find_vcvars64() {
+            let script_path = launcher_data_dir()
+                .join("source")
+                .join(format!("msvc-build-{commit_sha}-{}.cmd", std::process::id()));
+            if let Some(parent) = script_path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let script_body = build_msvc_cargo_cmd_script(&vcvars, cargo_profile, &pkg_name);
+            std::fs::write(&script_path, script_body)
+                .with_context(|| format!("writing {}", script_path.display()))?;
             let mut c = Command::new("cmd.exe");
-            let script = format!(
-                "call \"{}\" >nul && cargo build --locked --profile {} -p {}",
-                vcvars.display(),
-                cargo_profile,
-                pkg_name
-            );
-            c.args(["/C", &script]).current_dir(&src_dir);
+            c.arg("/C").arg(&script_path).current_dir(&src_dir);
+            temp_build_cmd_path = Some(script_path);
             c
         } else if tc.linker_kind == "mingw" {
             let mut c = Command::new("cargo");
@@ -1436,7 +2036,11 @@ pub async fn sync_and_build_from_source(
             c
         };
 
-        run_logged_step(app, runner, build_cmd, "cargo build").await?;
+        let build_step_res = run_logged_step(app, runner, build_cmd, "cargo build").await;
+        if let Some(ref script_path) = temp_build_cmd_path {
+            let _ = std::fs::remove_file(script_path);
+        }
+        build_step_res?;
 
         emit_progress(
             "packaging",
@@ -1561,13 +2165,17 @@ mod tests {
                 assets: vec![
                     GhAsset {
                         name: "MiniVI.exe".to_owned(),
-                        browser_download_url: "https://example.invalid/MiniVI.exe".to_owned(),
+                        browser_download_url: Some("https://example.invalid/MiniVI.exe".to_owned()),
+                        download_url: None,
+                        url: Some("https://api.github.com/repos/Androtim/MiniVI/releases/assets/1".to_owned()),
                         size: 12_345_678,
                         digest: None,
                     },
                     GhAsset {
                         name: "MiniVI.exe.sha256".to_owned(),
-                        browser_download_url: "https://example.invalid/MiniVI.exe.sha256".to_owned(),
+                        browser_download_url: Some("https://example.invalid/MiniVI.exe.sha256".to_owned()),
+                        download_url: None,
+                        url: Some("https://api.github.com/repos/Androtim/MiniVI/releases/assets/2".to_owned()),
                         size: 78,
                         digest: None,
                     },
@@ -1776,5 +2384,165 @@ mod tests {
         assert!(setup_script.contains("/S"));
         assert!(setup_script.contains("start \"\""));
         assert!(setup_script.contains("update.log"));
+    }
+
+    #[test]
+    fn parses_real_github_release_json_with_both_url_and_browser_download_url() {
+        // Real GitHub Releases API JSON ALWAYS contains BOTH `url` (API metadata URL) and
+        // `browser_download_url` (actual binary URL). Regression test for duplicate-field bug.
+        let real_gh_releases_json = r#"[
+          {
+            "url": "https://api.github.com/repos/Androtim/MiniVI/releases/12345",
+            "html_url": "https://github.com/Androtim/MiniVI/releases/tag/v2026.12.02",
+            "tag_name": "v2026.12.02",
+            "name": "MiniVI v2026.12.02",
+            "draft": false,
+            "prerelease": false,
+            "published_at": "2026-12-02T12:00:00Z",
+            "body": "Performance & stability fixes",
+            "assets": [
+              {
+                "url": "https://api.github.com/repos/Androtim/MiniVI/releases/assets/999001",
+                "id": 999001,
+                "name": "MiniVI.exe",
+                "size": 14500000,
+                "browser_download_url": "https://github.com/Androtim/MiniVI/releases/download/v2026.12.02/MiniVI.exe"
+              },
+              {
+                "url": "https://api.github.com/repos/Androtim/MiniVI/releases/assets/999002",
+                "id": 999002,
+                "name": "MiniVI.exe.sha256",
+                "size": 78,
+                "browser_download_url": "https://github.com/Androtim/MiniVI/releases/download/v2026.12.02/MiniVI.exe.sha256"
+              }
+            ]
+          }
+        ]"#;
+
+        let parsed = parse_releases_feed(real_gh_releases_json).expect("real GitHub JSON must parse");
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].tag_name, "v2026.12.02");
+        assert_eq!(
+            parsed[0].exe_asset.as_ref().unwrap().download_url,
+            "https://github.com/Androtim/MiniVI/releases/download/v2026.12.02/MiniVI.exe"
+        );
+        assert_eq!(
+            parsed[0].sha256_asset.as_ref().unwrap().download_url,
+            "https://github.com/Androtim/MiniVI/releases/download/v2026.12.02/MiniVI.exe.sha256"
+        );
+
+        // Also verify GhLatestRelease (used by check_launcher_update) with both `url` and `browser_download_url`
+        let real_launcher_latest = r#"{
+          "url": "https://api.github.com/repos/Androtim/MiniVI-Launcher/releases/555",
+          "html_url": "https://github.com/Androtim/MiniVI-Launcher/releases/tag/v0.1.12",
+          "tag_name": "v0.1.12",
+          "body": "Hotfix release",
+          "assets": [
+            {
+              "url": "https://api.github.com/repos/Androtim/MiniVI-Launcher/releases/assets/101",
+              "name": "MiniVI-Launcher-setup.exe",
+              "size": 4074938,
+              "browser_download_url": "https://github.com/Androtim/MiniVI-Launcher/releases/download/v0.1.12/MiniVI-Launcher-setup.exe"
+            },
+            {
+              "url": "https://api.github.com/repos/Androtim/MiniVI-Launcher/releases/assets/102",
+              "name": "SHA256SUMS.txt",
+              "size": 189,
+              "browser_download_url": "https://github.com/Androtim/MiniVI-Launcher/releases/download/v0.1.12/SHA256SUMS.txt"
+            }
+          ]
+        }"#;
+        let rel: GhLatestRelease =
+            serde_json::from_str(real_launcher_latest).expect("real launcher latest JSON must parse");
+        assert_eq!(
+            rel.assets[0].resolved_download_url().as_deref(),
+            Some("https://github.com/Androtim/MiniVI-Launcher/releases/download/v0.1.12/MiniVI-Launcher-setup.exe")
+        );
+    }
+
+    #[test]
+    fn parses_github_atom_feeds_redirect_urls_and_rate_limit_fallback() {
+        assert!(should_fallback_on_status(403));
+        assert!(should_fallback_on_status(429));
+
+        let releases_atom = r#"<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>tag:github.com,2008:Repository/123/v2026.12.02</id>
+    <updated>2026-12-02T14:00:00Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/Androtim/MiniVI/releases/tag/v2026.12.02"/>
+    <title>MiniVI v2026.12.02 &amp; Hotfix</title>
+    <content type="html">&lt;p&gt;Faster shaders &amp;amp; better VRAM&lt;/p&gt;</content>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/123/nightly</id>
+    <updated>2026-12-01T14:00:00Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/Androtim/MiniVI/releases/tag/nightly"/>
+    <title>Nightly</title>
+  </entry>
+</feed>"#;
+        let releases = parse_github_releases_atom(releases_atom);
+        assert_eq!(releases.len(), 1);
+        assert_eq!(releases[0].tag_name, "v2026.12.02");
+        assert_eq!(releases[0].name, "MiniVI v2026.12.02 & Hotfix");
+        assert_eq!(
+            releases[0].exe_asset.as_ref().unwrap().download_url,
+            "https://github.com/Androtim/MiniVI/releases/download/v2026.12.02/MiniVI.exe"
+        );
+        assert_eq!(
+            releases[0].sha256_asset.as_ref().unwrap().download_url,
+            "https://github.com/Androtim/MiniVI/releases/download/v2026.12.02/MiniVI.exe.sha256"
+        );
+
+        let commits_atom = r#"<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>tag:github.com,2008:Grit::Commit/abcdef1234567890abcdef1234567890abcdef12</id>
+    <link type="text/html" rel="alternate" href="https://github.com/Androtim/MiniVI/commit/abcdef1234567890abcdef1234567890abcdef12"/>
+    <title>Optimize pipeline cache</title>
+    <updated>2026-12-02T13:30:00Z</updated>
+    <author><name>Androtim</name></author>
+  </entry>
+</feed>"#;
+        let commits = parse_github_commits_atom(commits_atom);
+        assert_eq!(commits.len(), 1);
+        assert_eq!(commits[0].short_sha, "abcdef1");
+        assert_eq!(commits[0].message, "Optimize pipeline cache");
+        assert_eq!(commits[0].author, "Androtim");
+
+        let tag = extract_tag_from_release_url(
+            "https://github.com/Androtim/MiniVI-Launcher/releases/tag/v9.9.9?utm=1",
+        )
+        .unwrap();
+        assert_eq!(tag, "v9.9.9");
+        let upd = build_launcher_update_from_tag(
+            &tag,
+            "https://github.com/Androtim/MiniVI-Launcher/releases/tag/v9.9.9",
+            "installed",
+        );
+        assert!(upd.update_available);
+        assert!(upd.can_auto_update);
+        assert_eq!(
+            upd.setup_download_url.as_deref(),
+            Some("https://github.com/Androtim/MiniVI-Launcher/releases/download/v9.9.9/MiniVI-Launcher-setup.exe")
+        );
+        assert_eq!(
+            upd.checksums_url.as_deref(),
+            Some("https://github.com/Androtim/MiniVI-Launcher/releases/download/v9.9.9/SHA256SUMS.txt")
+        );
+    }
+
+    #[test]
+    fn builds_msvc_vcvars_batch_script_without_escaped_quotes() {
+        let vcvars = Path::new(
+            r"C:\Program Files\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat",
+        );
+        let script = build_msvc_cargo_cmd_script(vcvars, "release", "victory");
+        assert!(script.starts_with("@echo off\r\n"));
+        assert!(script.contains(
+            "call \"C:\\Program Files\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Auxiliary\\Build\\vcvars64.bat\" >nul || exit /b 1\r\n"
+        ));
+        assert!(script.contains("cargo build --locked --profile release -p victory\r\n"));
+        assert!(!script.contains("\\\""));
     }
 }

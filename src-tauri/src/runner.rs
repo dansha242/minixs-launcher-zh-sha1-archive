@@ -90,6 +90,7 @@ pub struct RunnerState {
     pub preload_progress: Option<PreloadProgressPayload>,
     pub pending_play: Option<PendingPlayLaunch>,
     pub skipping_warmup: bool,
+    pub last_launch_epoch_secs: Option<u64>,
 }
 
 impl Default for RunnerState {
@@ -106,6 +107,7 @@ impl Default for RunnerState {
             preload_progress: None,
             pending_play: None,
             skipping_warmup: false,
+            last_launch_epoch_secs: None,
         }
     }
 }
@@ -592,6 +594,13 @@ fn spawn_managed_process_inner(
         }
         if clear_logs {
             guard.session_logs.clear();
+            if matches!(phase, ProcessPhase::Running | ProcessPhase::Preloading) {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                guard.last_launch_epoch_secs = Some(now);
+            }
         }
         guard.pending_play = followup_play;
         guard.skipping_warmup = false;

@@ -98,9 +98,30 @@ export function SettingsView({
 
   const prefix = settings.env_prefix === "MINIVI_" ? "MINIVI_" : "VICTORY_";
 
+  const handleKeyInputChange = (raw: string) => {
+    const eqIdx = raw.indexOf("=");
+    if (eqIdx !== -1) {
+      const left = raw.slice(0, eqIdx).trim().toUpperCase();
+      const right = raw.slice(eqIdx + 1).trim();
+      setNewKey(left);
+      setNewVal(right);
+    } else {
+      setNewKey(raw);
+    }
+  };
+
   const addOverride = (key: string, value: string) => {
-    const cleanKey = key.trim().toUpperCase();
+    let rawKey = key.trim();
+    let rawVal = value.trim();
+    const eqIdx = rawKey.indexOf("=");
+    if (eqIdx !== -1) {
+      rawVal = rawKey.slice(eqIdx + 1).trim();
+      rawKey = rawKey.slice(0, eqIdx).trim();
+    }
+    const cleanKey = rawKey.toUpperCase();
     if (
+      cleanKey.includes("=") ||
+      /\s/.test(cleanKey) ||
       (!cleanKey.startsWith("VICTORY_") && !cleanKey.startsWith("MINIVI_")) ||
       cleanKey === "VICTORY_" ||
       cleanKey === "MINIVI_"
@@ -110,7 +131,7 @@ export function SettingsView({
     const existing = settings.extra_vars.filter((v) => v.key !== cleanKey);
     const next: EnvOverride[] = [
       ...existing,
-      { key: cleanKey, value: value.trim(), enabled: true },
+      { key: cleanKey, value: rawVal, enabled: true },
     ];
     patch({ extra_vars: next });
     setNewKey(prefix);
@@ -836,23 +857,43 @@ export function SettingsView({
               ))}
             </div>
 
-            <div style={{ display: "flex", gap: 8 }}>
-              <input
-                type="text"
-                className="input mono"
-                style={{ flex: 2 }}
-                value={newKey}
-                onChange={(e) => setNewKey(e.target.value)}
-                placeholder="VICTORY_SWITCH or MINIVI_SWITCH"
-              />
-              <input
-                type="text"
-                className="input mono"
-                style={{ flex: 1 }}
-                value={newVal}
-                onChange={(e) => setNewVal(e.target.value)}
-                placeholder="1"
-              />
+            <div style={{ display: "flex", gap: 8, alignItems: "flex-end" }}>
+              <label style={{ display: "flex", flexDirection: "column", gap: 3, flex: 2 }}>
+                <span style={{ fontSize: 11, color: "var(--text-muted)", fontWeight: 500 }}>
+                  Key (pasting KEY=VALUE auto-splits)
+                </span>
+                <input
+                  type="text"
+                  className="input mono"
+                  value={newKey}
+                  onChange={(e) => handleKeyInputChange(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      addOverride(newKey, newVal);
+                    }
+                  }}
+                  placeholder="VICTORY_WAVE_WIDE"
+                />
+              </label>
+              <label style={{ display: "flex", flexDirection: "column", gap: 3, flex: 1 }}>
+                <span style={{ fontSize: 11, color: "var(--text-muted)", fontWeight: 500 }}>
+                  Value
+                </span>
+                <input
+                  type="text"
+                  className="input mono"
+                  value={newVal}
+                  onChange={(e) => setNewVal(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      addOverride(newKey, newVal);
+                    }
+                  }}
+                  placeholder="0 or 1"
+                />
+              </label>
               <button
                 type="button"
                 className="btn btn-primary"

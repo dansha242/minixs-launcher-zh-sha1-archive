@@ -18,8 +18,9 @@ use tokio::sync::Mutex;
 use crate::config::{
     build_play_args_with_prefix, build_storage_env, config_file_path, default_cache_dir,
     default_data_dir, discover_save_folders, effective_env_prefix, is_minivi_or_launcher_exe_name,
-    is_shader_cache_cold_for_build, load_config_from, save_config_to, sync_victory_menu_file,
-    victory_home_dir, LaunchProfile, LaunchSettings, LauncherConfig, SaveFolderInfo,
+    is_shader_cache_cold_for_build, load_config_from, sanitize_extra_vars, save_config_to,
+    sync_victory_menu_file, victory_home_dir, LaunchProfile, LaunchSettings, LauncherConfig,
+    SaveFolderInfo,
 };
 use crate::hardware::{detect_hardware, recommend_settings, HardwareInfo, HardwareRecommendation};
 use crate::logs::{
@@ -268,9 +269,10 @@ async fn set_title_exe(
 
 #[tauri::command]
 async fn save_launch_settings(
-    settings: LaunchSettings,
+    mut settings: LaunchSettings,
     state: State<'_, AppState>,
 ) -> Result<LauncherConfig, String> {
+    settings.extra_vars = sanitize_extra_vars(&settings.extra_vars);
     let mut cfg = state.config.lock().await;
     cfg.launch_settings = settings.clone();
     cfg.auto_settings_applied = true;
@@ -760,7 +762,10 @@ async fn analyze_current_logs(log_text: String) -> Result<LogAnalysis, String> {
 async fn get_report_preview(state: State<'_, AppState>) -> Result<ReportPreview, String> {
     let cfg = state.config.lock().await.clone();
     let preflight = preflight_for_cfg(&cfg, &state.hardware);
-    let session_logs = state.runner.lock().await.session_logs.clone();
+    let (session_logs, session_start_epoch_secs) = {
+        let r = state.runner.lock().await;
+        (r.session_logs.clone(), r.last_launch_epoch_secs)
+    };
     let runtime_home = victory_home_dir();
     let newest_log = list_victory_logs()
         .first()
@@ -774,6 +779,7 @@ async fn get_report_preview(state: State<'_, AppState>) -> Result<ReportPreview,
         session_logs: &session_logs,
         victory_home: runtime_home,
         sanitize_ctx: build_sanitize_context(&cfg),
+        session_start_epoch_secs,
     };
     let payload = build_sanitized_report_payload(&input, newest_log.as_deref(), "manual");
     let markdown_summary = payload.markdown_summary.clone();
@@ -801,7 +807,10 @@ async fn send_report(
             .to_owned()
     })?;
     let preflight = preflight_for_cfg(&cfg, &state.hardware);
-    let session_logs = state.runner.lock().await.session_logs.clone();
+    let (session_logs, session_start_epoch_secs) = {
+        let r = state.runner.lock().await;
+        (r.session_logs.clone(), r.last_launch_epoch_secs)
+    };
     let runtime_home = victory_home_dir();
     let newest_log = list_victory_logs()
         .first()
@@ -815,6 +824,7 @@ async fn send_report(
         session_logs: &session_logs,
         victory_home: runtime_home,
         sanitize_ctx: build_sanitize_context(&cfg),
+        session_start_epoch_secs,
     };
     let trig = trigger.unwrap_or_else(|| "manual".to_owned());
     let payload = build_sanitized_report_payload(&input, newest_log.as_deref(), &trig);
@@ -827,7 +837,10 @@ async fn send_report(
 async fn export_report_bundle(state: State<'_, AppState>) -> Result<ReportBundleResult, String> {
     let cfg = state.config.lock().await.clone();
     let preflight = preflight_for_cfg(&cfg, &state.hardware);
-    let session_logs = state.runner.lock().await.session_logs.clone();
+    let (session_logs, session_start_epoch_secs) = {
+        let r = state.runner.lock().await;
+        (r.session_logs.clone(), r.last_launch_epoch_secs)
+    };
     let runtime_home = victory_home_dir();
     let input = ReportInput {
         hardware: &state.hardware,
@@ -837,6 +850,7 @@ async fn export_report_bundle(state: State<'_, AppState>) -> Result<ReportBundle
         session_logs: &session_logs,
         victory_home: runtime_home,
         sanitize_ctx: build_sanitize_context(&cfg),
+        session_start_epoch_secs,
     };
     let result = export_report_zip(&input, None).map_err(|e| format!("{e:#}"))?;
 
