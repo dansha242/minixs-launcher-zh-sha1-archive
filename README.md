@@ -36,3 +36,7 @@ npx tauri build
 ## Safe Testing
 
 Select `scripts\mock-victory.bat` via **Local Exe** to test launching, live log streaming, shader preload, simulated crashes (`MOCK_VICTORY_FAIL=1`), and `.zip` report bundling safely.
+
+## Non-Commercial & Rights-Holder Notice
+
+MiniVI-Launcher is a strictly non-commercial, open-source companion launcher (no donations, ads, or paid access) containing zero proprietary game files, binaries, assets, or decryption keys. If any rights holder has concerns or requests removal of any material, please contact minivi.landmine288@passmail.com and we will comply promptly and without dispute.
