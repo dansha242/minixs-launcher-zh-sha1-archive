@@ -9,6 +9,7 @@ import { SetupView } from "./components/SetupView";
 import { Sidebar } from "./components/Sidebar";
 import type {
   BootstrapState,
+  LauncherAdvisories,
   LauncherUpdateInfo,
   LauncherUpdateProgress,
   LaunchSettings,
@@ -35,6 +36,7 @@ export default function App() {
   const [commitsError, setCommitsError] = useState<string | null>(null);
   const [buildProgress, setBuildProgress] = useState<SourceBuildProgress | null>(null);
   const [launcherUpdate, setLauncherUpdate] = useState<LauncherUpdateInfo | null>(null);
+  const [advisories, setAdvisories] = useState<LauncherAdvisories | null>(null);
   const [launcherUpdateProgress, setLauncherUpdateProgress] =
     useState<LauncherUpdateProgress | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -114,11 +116,21 @@ export default function App() {
     let active = true;
     const unlisteners: (() => void)[] = [];
 
+    const refreshAdvisories = (force = false) => {
+      api
+        .fetchAdvisories(force)
+        .then((adv) => {
+          if (active) setAdvisories(adv);
+        })
+        .catch(() => {});
+    };
+
     const silentCheckForUpdate = async (
       allowAutoInstall: boolean,
       autoInstallEnabled: boolean,
       forceRevalidate = false
     ) => {
+      refreshAdvisories(forceRevalidate);
       if (selfUpdateLockRef.current) return;
       lastUpdateCheckRef.current = Date.now();
       try {
@@ -619,6 +631,7 @@ export default function App() {
 
   const handleCheckSelfUpdate = async () => {
     setCheckingUpdate(true);
+    api.fetchAdvisories(true).then(setAdvisories).catch(() => {});
     try {
       const info = await api.checkSelfUpdate(true);
       if (info?.update_available) {
@@ -723,6 +736,8 @@ export default function App() {
               commitsLoading={commitsLoading}
               commitsError={commitsError}
               buildProgress={buildProgress}
+              advisories={advisories}
+              launcherVersion={state.launcher_version}
               launcherUpdate={launcherUpdate}
               launcherUpdateProgress={launcherUpdateProgress}
               onInstallSelfUpdate={handleInstallSelfUpdate}
@@ -735,7 +750,10 @@ export default function App() {
               onSelectProfile={handleSelectProfile}
               onAddLocalBuild={handleAddLocalBuild}
               onRemoveBuild={handleRemoveBuild}
-              onFetchReleases={() => refreshReleases(true)}
+              onFetchReleases={() => {
+                refreshReleases(true);
+                api.fetchAdvisories(true).then(setAdvisories).catch(() => {});
+              }}
               onInstallRelease={handleInstallRelease}
               onFetchCommits={() => refreshCommits(true)}
               onBuildFromSource={handleBuildFromSource}

@@ -6,6 +6,7 @@ import type {
   BootstrapState,
   BuildToolchainStatus,
   ConfigAndPreflight,
+  LauncherAdvisories,
   LauncherConfig,
   LauncherUpdateInfo,
   LauncherUpdateProgress,
@@ -30,6 +31,8 @@ import type {
 export const api = {
   getBootstrapState: () => invoke<BootstrapState>("get_bootstrap_state"),
   listSaveFolders: () => invoke<SaveFolderInfo[]>("list_save_folders"),
+  fetchAdvisories: (force = false) =>
+    invoke<LauncherAdvisories>("fetch_advisories", { force }),
   checkSelfUpdate: (force = false) =>
     invoke<LauncherUpdateInfo | null>("check_self_update", { force }),
   installSelfUpdate: (update: LauncherUpdateInfo) =>

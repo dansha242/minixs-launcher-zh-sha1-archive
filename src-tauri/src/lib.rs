@@ -49,9 +49,9 @@ use crate::screenshots::{
 };
 use crate::updater::{
     check_build_toolchain, check_launcher_update, fetch_minivi_releases, fetch_recent_commits,
-    install_launcher_update, install_minivi_release, register_local_build,
-    sync_and_build_from_source, BuildToolchainStatus, LauncherUpdateInfo, MiniViReleaseInfo,
-    SourceCommitInfo,
+    fetch_remote_advisories, install_launcher_update, install_minivi_release, register_local_build,
+    sync_and_build_from_source, BuildToolchainStatus, LauncherAdvisories, LauncherUpdateInfo,
+    MiniViReleaseInfo, SourceCommitInfo,
 };
 
 pub struct AppState {
@@ -182,6 +182,11 @@ async fn list_save_folders(state: State<'_, AppState>) -> Result<Vec<SaveFolderI
         &runtime_home,
         cfg.launch_settings.data_dir.as_deref(),
     ))
+}
+
+#[tauri::command]
+async fn fetch_advisories(force: Option<bool>) -> Result<LauncherAdvisories, String> {
+    Ok(fetch_remote_advisories(force.unwrap_or(false)).await)
 }
 
 #[tauri::command]
@@ -1004,6 +1009,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_bootstrap_state,
             list_save_folders,
+            fetch_advisories,
             check_self_update,
             install_self_update,
             refresh_preflight,

@@ -257,6 +257,20 @@ export interface LauncherUpdateProgress {
   message: string;
 }
 
+export interface AdvisoryBanner {
+  severity: "info" | "warn" | "error" | string;
+  title: string;
+  message: string;
+}
+
+export interface LauncherAdvisories {
+  global_banner: AdvisoryBanner | null;
+  recommended_minivi_tag: string | null;
+  recalled_builds: Record<string, string>;
+  recalled_shas: Record<string, string>;
+  launcher_warnings: Record<string, string>;
+}
+
 export interface BuildToolchainStatus {
   git_available: boolean;
   git_version: string | null;

@@ -34,6 +34,11 @@ pub const LAUNCHER_RELEASES_LATEST_WEB: &str =
     "https://github.com/Androtim/MiniVI-Launcher/releases/latest";
 pub const LAUNCHER_RELEASES_DOWNLOAD_BASE: &str =
     "https://github.com/Androtim/MiniVI-Launcher/releases/download";
+/// Remote live advisories JSON hosted on `raw.githubusercontent.com` (zero GitHub API rate limit).
+/// Editing `advisories.json` on `main` broadcasts build recalls / warnings to all users without
+/// shipping a launcher update.
+pub const ADVISORIES_RAW_URL: &str =
+    "https://raw.githubusercontent.com/Androtim/MiniVI-Launcher/main/advisories.json";
 pub const LAUNCHER_VERSION: &str = env!("CARGO_PKG_VERSION");
 const USER_AGENT: &str = concat!("MiniVI-Launcher/", env!("CARGO_PKG_VERSION"));
 /// Default cache TTL for GitHub API & Atom feeds (5 minutes) so tab switches don't burn quota.
@@ -124,6 +129,30 @@ pub struct SourceBuildProgress {
     pub stage: String, // "checking" | "downloading" | "verifying" | "syncing" | "compiling" | "packaging" | "complete" | "error"
     pub percent: f64,
     pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdvisoryBanner {
+    #[serde(default = "default_advisory_severity")]
+    pub severity: String, // "info" | "warn" | "error"
+    #[serde(default)]
+    pub title: String,
+    pub message: String,
+}
+
+fn default_advisory_severity() -> String {
+    "warn".to_owned()
+}
+
+/// Remote live build/launcher advisories fetched from `advisories.json` (zero launcher update needed).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LauncherAdvisories {
+    pub global_banner: Option<AdvisoryBanner>,
+    pub recommended_minivi_tag: Option<String>,
+    pub recalled_builds: HashMap<String, String>,
+    pub recalled_shas: HashMap<String, String>,
+    pub launcher_warnings: HashMap<String, String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1479,6 +1508,45 @@ pub async fn check_launcher_update(
     Ok(None)
 }
 
+/// Parses a remote `advisories.json` payload safely (all fields optional).
+pub fn parse_advisories_json(body: &str) -> Result<LauncherAdvisories> {
+    serde_json::from_str::<LauncherAdvisories>(body).context("parsing advisories.json")
+}
+
+/// Fetches remote live advisories from `raw.githubusercontent.com` (zero GitHub API rate limit,
+/// ETag-cached) so broken/recalled builds can be flagged immediately without a launcher update.
+/// Never fails hard if offline — returns empty advisories on network error.
+pub async fn fetch_remote_advisories(force_revalidate: bool) -> LauncherAdvisories {
+    let Ok(client) = reqwest::Client::builder()
+        .user_agent(USER_AGENT)
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+    else {
+        return LauncherAdvisories::default();
+    };
+
+    if let Ok(body) = fetch_url_with_cache(
+        &client,
+        ADVISORIES_RAW_URL,
+        "application/json",
+        force_revalidate,
+    )
+    .await
+    {
+        if let Ok(parsed) = parse_advisories_json(&body) {
+            return parsed;
+        }
+    }
+
+    if let Some(stale) = get_cached_entry(ADVISORIES_RAW_URL) {
+        if let Ok(parsed) = parse_advisories_json(&stale.body) {
+            return parsed;
+        }
+    }
+
+    LauncherAdvisories::default()
+}
+
 /// Generates a self-cleaning Windows `.cmd` helper that waits until no `minivi-launcher.exe`
 /// process remains, runs the verified NSIS installer (`start "" /WAIT "<setup>" /S`) or portable
 /// swap, logs every step to `updates/update.log`, and relaunches the updated app.
@@ -2789,6 +2857,46 @@ mod tests {
 
         let rec = select_recommended_release(&releases).expect("recommended release");
         assert_eq!(rec.tag_name, "v2026.12.02.09");
+    }
+
+    #[test]
+    fn parses_remote_advisories_json_with_global_recalled_builds_and_shas() {
+        let empty = parse_advisories_json("{}").unwrap();
+        assert!(empty.global_banner.is_none());
+        assert!(empty.recalled_builds.is_empty());
+
+        let sample = r#"{
+          "global_banner": {
+            "severity": "error",
+            "title": "Build recall notice",
+            "message": "Hold off on v2026.12.02.12 — use v2026.12.02.09."
+          },
+          "recommended_minivi_tag": "v2026.12.02.09",
+          "recalled_builds": {
+            "v2026.12.02.12": "HOLD OFF: startup regression."
+          },
+          "recalled_shas": {
+            "abcdef123456": "Recalled local build."
+          },
+          "launcher_warnings": {
+            "0.1.11": "Please update launcher manually to restore auto-updates."
+          }
+        }"#;
+        let adv = parse_advisories_json(sample).unwrap();
+        assert_eq!(adv.global_banner.as_ref().unwrap().severity, "error");
+        assert_eq!(
+            adv.recommended_minivi_tag.as_deref(),
+            Some("v2026.12.02.09")
+        );
+        assert_eq!(
+            adv.recalled_builds.get("v2026.12.02.12").map(String::as_str),
+            Some("HOLD OFF: startup regression.")
+        );
+        assert_eq!(
+            adv.recalled_shas.get("abcdef123456").map(String::as_str),
+            Some("Recalled local build.")
+        );
+        assert!(adv.launcher_warnings.contains_key("0.1.11"));
     }
 
     #[tokio::test]

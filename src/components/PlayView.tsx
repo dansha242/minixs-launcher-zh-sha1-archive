@@ -5,6 +5,7 @@ import { PreloadProgressBar } from "./PreloadProgressBar";
 import type {
   BuildToolchainStatus,
   HardwareInfo,
+  LauncherAdvisories,
   LauncherConfig,
   LauncherUpdateInfo,
   LauncherUpdateProgress,
@@ -31,6 +32,8 @@ interface PlayViewProps {
   commitsLoading: boolean;
   commitsError: string | null;
   buildProgress: SourceBuildProgress | null;
+  advisories: LauncherAdvisories | null;
+  launcherVersion: string;
   launcherUpdate: LauncherUpdateInfo | null;
   launcherUpdateProgress: LauncherUpdateProgress | null;
   onInstallSelfUpdate: () => void;
@@ -86,6 +89,8 @@ export function PlayView({
   commitsLoading,
   commitsError,
   buildProgress,
+  advisories,
+  launcherVersion,
   launcherUpdate,
   launcherUpdateProgress,
   onInstallSelfUpdate,
@@ -116,20 +121,54 @@ export function PlayView({
     processStatus.phase === "helper_running";
 
   const activeBuild = config.builds.find((b) => b.id === config.active_build_id) ?? null;
+
+  // Merge live remote advisories (`advisories.json`) with release metadata so broken/recalled
+  // builds or SHA-256 hashes can be flagged instantly without shipping a launcher update.
+  const effectiveReleases = releases.map((r) => {
+    const remoteWarning = advisories?.recalled_builds?.[r.tag_name] ?? null;
+    if (remoteWarning && !r.warning) {
+      return { ...r, warning: remoteWarning };
+    }
+    return r;
+  });
+
+  const pinnedTag = advisories?.recommended_minivi_tag?.trim() || null;
   const recommendedRelease =
-    releases.find((r) => !r.prerelease && !r.warning) ??
-    releases.find((r) => !r.prerelease) ??
-    releases[0] ??
+    (pinnedTag ? effectiveReleases.find((r) => r.tag_name === pinnedTag) : null) ??
+    effectiveReleases.find((r) => !r.prerelease && !r.warning) ??
+    effectiveReleases.find((r) => !r.prerelease) ??
+    effectiveReleases[0] ??
     null;
   const activeRelease =
-    releases.find((r) => r.tag_name === selectedTag) ?? recommendedRelease;
+    effectiveReleases.find((r) => r.tag_name === selectedTag) ?? recommendedRelease;
   const installedActiveRelease =
     activeBuild != null
-      ? releases.find((r) => r.tag_name === activeBuild.version) ?? null
+      ? effectiveReleases.find((r) => r.tag_name === activeBuild.version) ?? null
       : null;
+
+  const activeShaWarning = (() => {
+    if (!activeBuild || !advisories) return null;
+    const tagMatch = advisories.recalled_builds?.[activeBuild.version];
+    if (tagMatch) return tagMatch;
+    const shaLower = activeBuild.sha256.toLowerCase();
+    for (const [prefix, msg] of Object.entries(advisories.recalled_shas ?? {})) {
+      if (prefix && shaLower.startsWith(prefix.toLowerCase())) {
+        return msg;
+      }
+    }
+    return null;
+  })();
+
+  const activeBuildWarningText = activeShaWarning ?? installedActiveRelease?.warning ?? null;
   const isActiveBuildWarnedOrPrerelease =
-    installedActiveRelease != null &&
-    (installedActiveRelease.prerelease || Boolean(installedActiveRelease.warning));
+    activeBuild != null &&
+    (Boolean(activeBuildWarningText) || Boolean(installedActiveRelease?.prerelease));
+
+  const launcherSelfWarning =
+    advisories?.launcher_warnings?.[launcherVersion] ??
+    advisories?.launcher_warnings?.[`v${launcherVersion}`] ??
+    null;
+
   const installedRecommendedBuild =
     recommendedRelease != null
       ? config.builds.find((b) => b.version === recommendedRelease.tag_name) ?? null
@@ -368,20 +407,66 @@ export function PlayView({
         </div>
       </section>
 
-      {isActiveBuildWarnedOrPrerelease && activeBuild && installedActiveRelease && (
+      {advisories?.global_banner?.message && (
         <div style={{ padding: "10px 24px 0" }}>
           <div
-            className={`notice-strip ${installedActiveRelease.warning ? "err" : "warn"}`}
+            className={`notice-strip ${
+              advisories.global_banner.severity === "error"
+                ? "err"
+                : advisories.global_banner.severity === "warn"
+                ? "warn"
+                : ""
+            }`}
+            style={{ flexDirection: "column", alignItems: "flex-start", gap: 2 }}
+          >
+            {advisories.global_banner.title && <strong>{advisories.global_banner.title}</strong>}
+            <span style={{ color: "var(--text-secondary)", fontSize: 12 }}>
+              {advisories.global_banner.message}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {launcherSelfWarning && (
+        <div style={{ padding: "10px 24px 0" }}>
+          <div
+            className="notice-strip err"
+            style={{ justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}
+          >
+            <div style={{ display: "flex", flexDirection: "column", gap: 2, flex: 1 }}>
+              <strong>Launcher Advisory (v{launcherVersion})</strong>
+              <span style={{ color: "var(--text-secondary)", fontSize: 12 }}>
+                {launcherSelfWarning}
+              </span>
+            </div>
+            {launcherUpdate?.update_available && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={launcherUpdateProgress != null}
+                onClick={onInstallSelfUpdate}
+              >
+                Update to v{launcherUpdate.latest_version}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {isActiveBuildWarnedOrPrerelease && activeBuild && (
+        <div style={{ padding: "10px 24px 0" }}>
+          <div
+            className={`notice-strip ${activeBuildWarningText ? "err" : "warn"}`}
             style={{ justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}
           >
             <div style={{ display: "flex", flexDirection: "column", gap: 2, flex: 1, minWidth: 260 }}>
               <strong>
-                {installedActiveRelease.warning
+                {activeBuildWarningText
                   ? `Warning: Installed build ${activeBuild.version} has a recall / hold-off notice`
                   : `Caution: Installed build ${activeBuild.version} is marked as a pre-release`}
               </strong>
               <span style={{ color: "var(--text-secondary)", fontSize: 12 }}>
-                {installedActiveRelease.warning ??
+                {activeBuildWarningText ??
                   "Pre-release builds are not recommended for regular play and may contain regressions."}
               </span>
             </div>
@@ -527,7 +612,7 @@ export function PlayView({
                       value={activeRelease.tag_name}
                       onChange={(e) => setSelectedTag(e.target.value)}
                     >
-                      {releases.map((r) => {
+                      {effectiveReleases.map((r) => {
                         const isRec = recommendedRelease?.tag_name === r.tag_name;
                         const suffix = isRec
                           ? " (recommended)"
