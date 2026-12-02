@@ -476,6 +476,8 @@ mod tests {
         assert_eq!(rec.settings.upscaler, "dlss");
         assert_eq!(rec.settings.dlss_mode, "quality");
         assert_eq!(rec.settings.dred_mode, "off");
+        assert!(rec.settings.mouse_keyboard);
+        assert!(rec.settings.auto_preload_first_run);
         assert!(hw.gpu.supports_dlss_fg);
     }
 

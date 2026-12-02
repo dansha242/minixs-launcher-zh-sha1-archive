@@ -93,6 +93,7 @@ export interface InstalledBuild {
 
 export interface LauncherConfig {
   title_dir: string | null;
+  title_exe: string | null;
   active_build_id: string | null;
   builds: InstalledBuild[];
   launch_settings: LaunchSettings;
@@ -103,6 +104,8 @@ export interface LauncherConfig {
   auto_update_launcher: boolean;
   auto_send_reports: boolean;
   report_endpoint_url: string | null;
+  release_feed_url: string | null;
+  warmed_build_shas: string[];
   custom_redactions: string[];
 }
 

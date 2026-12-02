@@ -46,7 +46,7 @@ export function PreloadProgressBar({ progress, onStop, onSkip }: PreloadProgress
             color: "var(--accent)",
           }}
         >
-          First-time shader warmup (one-time, prevents gameplay freezes)
+          First-time shader warmup (prevents gameplay freezes)
         </div>
       )}
       <div className="preload-banner-top">

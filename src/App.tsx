@@ -322,7 +322,9 @@ export default function App() {
   };
 
   const handlePickTitleDir = async () => {
-    const dir = await api.pickFolder("Select folder containing game_scarlett_master.exe");
+    const dir = await api.pickFolder(
+      "Select title folder (containing MicrosoftGame.config or title .exe)"
+    );
     if (!dir) return;
     try {
       const res = await api.setTitleDir(dir);
@@ -332,23 +334,34 @@ export default function App() {
       showToast(
         res.preflight.title_dir_valid
           ? "Title folder verified."
-          : "game_scarlett_master.exe was not found in that folder."
+          : "No title executable was detected in that folder — try Pick .exe... instead."
       );
     } catch (e) {
       showToast(`Could not save folder: ${e}`);
     }
   };
 
+  const handlePickTitleExe = async () => {
+    const exe = await api.pickTitleExe();
+    if (!exe) return;
+    try {
+      const res = await api.setTitleExe(exe);
+      setState((prev) =>
+        prev ? { ...prev, config: res.config, preflight: res.preflight } : prev
+      );
+      showToast(
+        res.preflight.title_dir_valid
+          ? "Title executable verified."
+          : "Selected executable could not be verified."
+      );
+    } catch (e) {
+      showToast(`Could not save title executable: ${e}`);
+    }
+  };
+
   const handleAddLocalBuild = async () => {
     const file = await api.pickBuildExe();
     if (!file) return;
-    const baseName = file.split(/[\\/]/).pop()?.toLowerCase() ?? "";
-    if (baseName === "game_scarlett_master.exe") {
-      showToast(
-        "Pick MiniVI.exe here — game_scarlett_master.exe goes in Setup -> Title Folder."
-      );
-      return;
-    }
     try {
       const res = await api.addLocalBuild(file);
       setState((prev) =>
@@ -687,6 +700,7 @@ export default function App() {
               preloadProgress={state.preload_progress}
               sessionLogs={state.session_logs}
               onPickTitleDir={handlePickTitleDir}
+              onPickTitleExe={handlePickTitleExe}
               onRefreshPreflight={async () => {
                 const preflight = await api.refreshPreflight();
                 setState((prev) => (prev ? { ...prev, preflight } : prev));
@@ -725,6 +739,13 @@ export default function App() {
                 setState((prev) => (prev ? { ...prev, config } : prev));
                 refreshReportPreview();
                 showToast("Report submission settings saved.");
+              }}
+              releaseFeedUrl={state.config.release_feed_url}
+              onUpdateReleaseFeedUrl={async (url) => {
+                const config = await api.setReleaseFeedUrl(url);
+                setState((prev) => (prev ? { ...prev, config } : prev));
+                showToast(url ? "Fallback release feed saved." : "Fallback release feed cleared.");
+                refreshReleases();
               }}
               onUpdateSettings={async (next) => {
                 await handleUpdateSettings(next);

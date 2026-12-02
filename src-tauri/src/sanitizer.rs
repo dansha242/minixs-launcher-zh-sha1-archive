@@ -213,11 +213,11 @@ mod tests {
             username: Some("Tester".to_owned()),
             ..Default::default()
         };
-        let raw = r"Launching D:\XboxDumps\SampleRetailTitleFolder\game_scarlett_master.exe (folder SampleRetailTitleFolder)";
+        let raw = r"Launching D:\XboxDumps\SampleRetailTitleFolder\sample_title.exe (folder SampleRetailTitleFolder)";
         let clean = sanitize_text(raw, &ctx);
         assert!(!clean.contains("SampleRetailTitleFolder"));
         assert!(!clean.contains("XboxDumps"));
-        assert!(clean.contains(r"<TITLE_DIR>\game_scarlett_master.exe"));
+        assert!(clean.contains(r"<TITLE_DIR>\sample_title.exe"));
     }
 
     #[test]

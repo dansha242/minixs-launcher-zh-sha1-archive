@@ -84,7 +84,7 @@ impl Default for LaunchSettings {
             log_level: "info".to_owned(),
             gpu_adapter: None,
             skip_intro: false,
-            mouse_keyboard: false,
+            mouse_keyboard: true,
             cache_dir: None,
             data_dir: None,
             env_prefix: "auto".to_owned(),
@@ -127,6 +127,7 @@ pub struct InstalledBuild {
 #[serde(default)]
 pub struct LauncherConfig {
     pub title_dir: Option<String>,
+    pub title_exe: Option<String>,
     pub active_build_id: Option<String>,
     pub builds: Vec<InstalledBuild>,
     pub launch_settings: LaunchSettings,
@@ -137,6 +138,8 @@ pub struct LauncherConfig {
     pub auto_update_launcher: bool,
     pub auto_send_reports: bool,
     pub report_endpoint_url: Option<String>,
+    pub release_feed_url: Option<String>,
+    pub warmed_build_shas: Vec<String>,
     pub custom_redactions: Vec<String>,
 }
 
@@ -144,6 +147,7 @@ impl Default for LauncherConfig {
     fn default() -> Self {
         Self {
             title_dir: None,
+            title_exe: None,
             active_build_id: None,
             builds: Vec::new(),
             launch_settings: LaunchSettings::default(),
@@ -159,9 +163,147 @@ impl Default for LauncherConfig {
             auto_update_launcher: false,
             auto_send_reports: false,
             report_endpoint_url: None,
+            release_feed_url: None,
+            warmed_build_shas: Vec::new(),
             custom_redactions: Vec::new(),
         }
     }
+}
+
+/// Parses `<Executable Name="..."/>` from a `MicrosoftGame.config` XML manifest in `dir`,
+/// returning the declared `.exe` filename if present.
+pub fn parse_microsoft_game_config_exe(dir: &Path) -> Option<String> {
+    let manifest_path = dir.join("MicrosoftGame.config");
+    let xml = std::fs::read_to_string(&manifest_path).ok()?;
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(r#"(?i)<Executable\b[^>]*\bName\s*=\s*["']([^"']+\.exe)["']"#)
+            .expect("valid MicrosoftGame.config Executable regex")
+    });
+    let cap = re.captures(&xml)?;
+    let raw = cap.get(1)?.as_str().trim();
+    let clean = raw
+        .trim_start_matches("./")
+        .trim_start_matches(".\\")
+        .trim();
+    if clean.is_empty() {
+        None
+    } else {
+        Some(clean.to_owned())
+    }
+}
+
+/// Returns `true` if `file_name` is a MiniVI runtime or launcher executable that must not be
+/// selected as a title executable.
+pub fn is_minivi_or_launcher_exe_name(file_name: &str) -> bool {
+    let lower = file_name.trim().to_ascii_lowercase();
+    lower == "minivi.exe"
+        || lower == "victory.exe"
+        || lower.starts_with("minivi-launcher")
+}
+
+fn is_ignored_title_candidate_name(file_name: &str) -> bool {
+    let lower = file_name.trim().to_ascii_lowercase();
+    is_minivi_or_launcher_exe_name(&lower)
+        || lower.starts_with("unins")
+        || lower == "uninstall.exe"
+        || lower.starts_with("vc_redist")
+        || lower.starts_with("vcredist")
+        || lower.starts_with("dxsetup")
+        || lower.starts_with("crashhandler")
+        || lower.starts_with("crashreporter")
+}
+
+/// Detects the title executable generically inside `dir`:
+/// 1) Checks `MicrosoftGame.config` (`<Executable Name="..."/>`) if present.
+/// 2) Falls back to any non-MiniVI / non-launcher `.exe` in `dir` (preferring the largest `.exe`).
+pub fn detect_title_executable(dir: &Path) -> Option<PathBuf> {
+    if !dir.is_dir() {
+        return None;
+    }
+    if let Some(rel_name) = parse_microsoft_game_config_exe(dir) {
+        let candidate = dir.join(&rel_name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut best: Option<(u64, PathBuf)> = None;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let is_exe = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("exe"));
+        if !is_exe {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if is_ignored_title_candidate_name(name) {
+            continue;
+        }
+        let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+        if best.as_ref().is_none_or(|(best_sz, _)| size > *best_sz) {
+            best = Some((size, path));
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+/// Returns `true` if `exe_path` appears to be a title executable (either matching the configured
+/// title executable or declared in a sibling `MicrosoftGame.config`) rather than `MiniVI.exe`.
+pub fn looks_like_title_executable(exe_path: &Path, configured_title_exe: Option<&Path>) -> bool {
+    let Some(file_name) = exe_path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    if is_minivi_or_launcher_exe_name(file_name) {
+        return false;
+    }
+    if let Some(cfg_exe) = configured_title_exe {
+        if exe_path
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&cfg_exe.to_string_lossy())
+        {
+            return true;
+        }
+    }
+    if let Some(parent) = exe_path.parent() {
+        if let Some(manifest_exe) = parse_microsoft_game_config_exe(parent) {
+            let manifest_file = Path::new(&manifest_exe)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&manifest_exe);
+            if file_name.eq_ignore_ascii_case(manifest_file) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Resolves the configured title executable from an explicit `title_exe` override or by scanning `title_dir`.
+pub fn resolve_title_executable(
+    title_dir: Option<&str>,
+    title_exe: Option<&str>,
+) -> Option<PathBuf> {
+    if let Some(explicit) = title_exe.map(str::trim).filter(|s| !s.is_empty()) {
+        let p = PathBuf::from(explicit);
+        if p.is_absolute() {
+            return Some(p);
+        }
+        if let Some(dir) = title_dir.map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(Path::new(dir).join(p));
+        }
+        return Some(p);
+    }
+    let dir = title_dir.map(str::trim).filter(|s| !s.is_empty())?;
+    detect_title_executable(Path::new(dir))
 }
 
 impl LauncherConfig {
@@ -171,9 +313,26 @@ impl LauncherConfig {
     }
 
     pub fn title_exe_path(&self) -> Option<PathBuf> {
-        let dir = self.title_dir.as_deref()?;
-        Some(PathBuf::from(dir).join("game_scarlett_master.exe"))
+        resolve_title_executable(self.title_dir.as_deref(), self.title_exe.as_deref())
     }
+}
+
+/// Records `build_sha` as having completed shader warmup (capped to the 32 most recent builds).
+pub fn record_warmed_build_sha(cfg: &mut LauncherConfig, build_sha: &str) -> bool {
+    let sha = build_sha.trim();
+    if sha.is_empty() {
+        return false;
+    }
+    if cfg
+        .warmed_build_shas
+        .iter()
+        .any(|existing| existing.eq_ignore_ascii_case(sha))
+    {
+        return false;
+    }
+    cfg.warmed_build_shas.insert(0, sha.to_owned());
+    cfg.warmed_build_shas.truncate(32);
+    true
 }
 
 /// Returns `%LOCALAPPDATA%\minivi-launcher` (or temp fallback).
@@ -224,10 +383,15 @@ pub fn resolve_cache_dir(runtime_home: &Path, settings: &LaunchSettings) -> Path
         .unwrap_or_else(|| default_cache_dir(runtime_home))
 }
 
-fn dir_has_any_file(root: &Path, depth: u8) -> bool {
+/// Minimum translated shader files required to consider an unrecorded build's cache already warm
+/// (prevents a handful of stray files from a short crash from falsely skipping first-run warmup).
+pub const MIN_WARM_SHADER_FILES: usize = 100;
+
+fn count_files_up_to(root: &Path, depth: u8, limit: usize) -> usize {
     let Ok(entries) = std::fs::read_dir(root) else {
-        return false;
+        return 0;
     };
+    let mut count = 0usize;
     for entry in entries.flatten() {
         let Ok(ft) = entry.file_type() else {
             continue;
@@ -236,28 +400,72 @@ fn dir_has_any_file(root: &Path, depth: u8) -> bool {
             continue;
         }
         if ft.is_file() {
-            return true;
-        }
-        if ft.is_dir() && depth > 0 && dir_has_any_file(&entry.path(), depth - 1) {
-            return true;
+            count += 1;
+            if count >= limit {
+                return count;
+            }
+        } else if ft.is_dir() && depth > 0 {
+            count += count_files_up_to(&entry.path(), depth - 1, limit.saturating_sub(count));
+            if count >= limit {
+                return count;
+            }
         }
     }
-    false
+    count
 }
 
-/// Returns `true` when the shader cache directory (`<cache_dir>\shaders`) is missing or empty,
-/// meaning first-time shader warmup (`MiniVI.exe preload`) has not warmed shaders yet.
-pub fn is_shader_cache_cold(runtime_home: &Path, settings: &LaunchSettings) -> bool {
+/// Returns `true` when the shader/pipeline cache for the active build is missing, empty, or
+/// only sparsely populated (and this build SHA has not completed warmup yet).
+pub fn is_shader_cache_cold_for_build(
+    runtime_home: &Path,
+    settings: &LaunchSettings,
+    build_sha: Option<&str>,
+    warmed_build_shas: &[String],
+) -> bool {
     let cache_dir = resolve_cache_dir(runtime_home, settings);
     let shaders_dir = cache_dir.join("shaders");
-    if shaders_dir.is_dir() && dir_has_any_file(&shaders_dir, 2) {
+    let pipelines_dir = cache_dir.join("pipelines");
+
+    let shader_files = if shaders_dir.is_dir() {
+        count_files_up_to(&shaders_dir, 2, MIN_WARM_SHADER_FILES)
+    } else {
+        0
+    };
+    let pipeline_files = if pipelines_dir.is_dir() {
+        count_files_up_to(&pipelines_dir, 2, 10)
+    } else {
+        0
+    };
+
+    // Completely empty shader + pipeline cache is always cold (even if warmed previously,
+    // e.g. when the user wipes their cache folder or switches to a fresh cache directory).
+    if shader_files == 0 && pipeline_files == 0 {
+        return true;
+    }
+
+    // If this exact build SHA already completed warmup cleanly, don't force it again.
+    if let Some(sha) = build_sha.map(str::trim).filter(|s| !s.is_empty()) {
+        if warmed_build_shas
+            .iter()
+            .any(|recorded| recorded.eq_ignore_ascii_case(sha))
+        {
+            return false;
+        }
+    }
+
+    // If a real prior preload already populated >= 100 shader files (e.g. run from CLI),
+    // treat the cache as warm.
+    if shader_files >= MIN_WARM_SHADER_FILES {
         return false;
     }
-    // Also recognize legacy/alternative cache layouts if files exist directly inside `<cache_dir>`.
-    if cache_dir.is_dir() && dir_has_any_file(&cache_dir, 1) {
-        return false;
-    }
+
     true
+}
+
+/// Returns `true` when the shader cache directory (`<cache_dir>\shaders`) is missing, empty,
+/// or sparsely populated without a completed warmup record.
+pub fn is_shader_cache_cold(runtime_home: &Path, settings: &LaunchSettings) -> bool {
+    is_shader_cache_cold_for_build(runtime_home, settings, None, &[])
 }
 
 /// Resolves the active saves/data directory (`settings.data_dir` or `%LOCALAPPDATA%\victory\data`).
@@ -799,7 +1007,7 @@ mod tests {
             enabled: false,
         });
 
-        let args = build_play_args(Path::new(r"D:\Title\game_scarlett_master.exe"), &s);
+        let args = build_play_args(Path::new(r"D:\Title\sample_title.exe"), &s);
         assert_eq!(args[0], "play");
         assert!(args.windows(2).any(|w| w == ["--res", "4k"]));
         assert!(args.windows(2).any(|w| w == ["--dlss", "quality"]));
@@ -874,23 +1082,79 @@ mod tests {
     }
 
     #[test]
-    fn auto_preload_first_run_defaults_true_and_detects_cold_vs_warm_cache() {
-        // Legacy JSON without `auto_preload_first_run` must default to true
+    fn auto_preload_first_run_and_mnk_default_true_and_detect_cold_vs_warm_cache() {
+        // Legacy JSON without `auto_preload_first_run` or `mouse_keyboard` must default both to true
         let legacy: LaunchSettings = serde_json::from_str("{}").unwrap();
         assert!(legacy.auto_preload_first_run);
+        assert!(legacy.mouse_keyboard);
 
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("victory");
         let s = LaunchSettings::default();
-        assert!(is_shader_cache_cold(&home, &s));
+        assert!(s.mouse_keyboard);
+        assert!(is_shader_cache_cold_for_build(&home, &s, Some("sha-aaa"), &[]));
 
-        // Empty shaders folder is still cold
-        let shaders = home.join("cache").join("shaders");
+        // Stray non-shader file inside `cache/` (e.g. image cache or quick crash) must STILL be cold!
+        let cache_dir = home.join("cache");
+        std::fs::create_dir_all(cache_dir.join("images")).unwrap();
+        std::fs::write(cache_dir.join("images").join("thumb.bin"), b"img").unwrap();
+        assert!(is_shader_cache_cold_for_build(&home, &s, Some("sha-aaa"), &[]));
+
+        // Empty shaders folder or only a few stray shader files (< 100) without a recorded warmup is still cold
+        let shaders = cache_dir.join("shaders");
         std::fs::create_dir_all(&shaders).unwrap();
-        assert!(is_shader_cache_cold(&home, &s));
+        for i in 0..5 {
+            std::fs::write(shaders.join(format!("s{i}.dxil")), b"DXBC").unwrap();
+        }
+        assert!(is_shader_cache_cold_for_build(&home, &s, Some("sha-aaa"), &[]));
 
-        // Populated shaders folder is warm
-        std::fs::write(shaders.join("abcd1234.dxil"), b"DXBC").unwrap();
-        assert!(!is_shader_cache_cold(&home, &s));
+        // Recording the build SHA after warmup completes marks it warm for that build
+        let mut cfg = LauncherConfig::default();
+        assert!(record_warmed_build_sha(&mut cfg, "sha-aaa"));
+        assert!(!is_shader_cache_cold_for_build(
+            &home,
+            &s,
+            Some("sha-aaa"),
+            &cfg.warmed_build_shas
+        ));
+
+        // A fully populated shader cache (>= 100 files) is warm even without a recorded SHA
+        for i in 5..105 {
+            std::fs::write(shaders.join(format!("s{i}.dxil")), b"DXBC").unwrap();
+        }
+        assert!(!is_shader_cache_cold_for_build(&home, &s, Some("sha-bbb"), &[]));
+    }
+
+    #[test]
+    fn detects_title_executable_from_microsoft_game_config_and_generic_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        // Empty folder -> None
+        assert!(detect_title_executable(dir.path()).is_none());
+
+        // Only MiniVI.exe -> ignored as title candidate
+        std::fs::write(dir.path().join("MiniVI.exe"), b"MZ-runtime").unwrap();
+        assert!(detect_title_executable(dir.path()).is_none());
+
+        // Generic fallback picks largest non-MiniVI .exe
+        let small = dir.path().join("helper_tool.exe");
+        let big = dir.path().join("sample_title.exe");
+        std::fs::write(&small, vec![0u8; 64]).unwrap();
+        std::fs::write(&big, vec![0u8; 512]).unwrap();
+        assert_eq!(detect_title_executable(dir.path()), Some(big.clone()));
+
+        // MicrosoftGame.config takes priority over largest file
+        let manifest_target = dir.path().join("declared_title.exe");
+        std::fs::write(&manifest_target, vec![0u8; 32]).unwrap();
+        std::fs::write(
+            dir.path().join("MicrosoftGame.config"),
+            r#"<Game configVersion="1"><ExecutableList><Executable Name="declared_title.exe" Id="Title" /></ExecutableList></Game>"#,
+        )
+        .unwrap();
+        assert_eq!(
+            detect_title_executable(dir.path()),
+            Some(manifest_target.clone())
+        );
+        assert!(looks_like_title_executable(&manifest_target, None));
+        assert!(!looks_like_title_executable(&dir.path().join("MiniVI.exe"), Some(&manifest_target)));
     }
 }

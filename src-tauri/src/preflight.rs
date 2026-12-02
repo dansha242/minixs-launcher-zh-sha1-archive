@@ -2,10 +2,12 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::victory_home_dir;
+use crate::config::{
+    is_minivi_or_launcher_exe_name, looks_like_title_executable, resolve_title_executable,
+    victory_home_dir,
+};
 use crate::hardware::HardwareInfo;
 
-const TITLE_EXE_NAME: &str = "game_scarlett_master.exe";
 const FSR_FILES: [&str; 2] = [
     "amd_fidelityfx_loader_dx12.dll",
     "amd_fidelityfx_framegeneration_dx12.dll",
@@ -124,55 +126,75 @@ fn find_fsr(victory_home: &Path, build_dir: Option<&Path>) -> Option<PathBuf> {
 
 pub fn run_preflight(
     title_dir: Option<&str>,
+    title_exe: Option<&str>,
     build_exe: Option<&str>,
     hw: &HardwareInfo,
 ) -> PreflightReport {
-    run_preflight_with_home(title_dir, build_exe, hw, &victory_home_dir())
+    run_preflight_with_home(title_dir, title_exe, build_exe, hw, &victory_home_dir())
 }
 
 pub fn run_preflight_with_home(
     title_dir: Option<&str>,
+    title_exe: Option<&str>,
     build_exe: Option<&str>,
     hw: &HardwareInfo,
     victory_home: &Path,
 ) -> PreflightReport {
     let mut items = Vec::new();
 
-    // 1. Title folder check (strictly read-only check for game_scarlett_master.exe)
-    let title_dir_valid = match title_dir.filter(|s| !s.trim().is_empty()) {
-        Some(dir) => {
-            let exe = Path::new(dir).join(TITLE_EXE_NAME);
-            if exe.is_file() {
+    // 1. Title folder / executable check (strictly read-only; detects via MicrosoftGame.config or generic .exe)
+    let has_title_input = title_dir.is_some_and(|s| !s.trim().is_empty())
+        || title_exe.is_some_and(|s| !s.trim().is_empty());
+    let resolved_title_exe = resolve_title_executable(title_dir, title_exe);
+    let title_dir_valid = match &resolved_title_exe {
+        Some(exe) if exe.is_file() => {
+            let exe_name = exe
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "title executable".to_owned());
+            if is_minivi_or_launcher_exe_name(&exe_name) {
                 items.push(PreflightItem {
                     id: "title_dir".to_owned(),
-                    label: "Title Folder".to_owned(),
+                    label: "Title Executable".to_owned(),
+                    status: CheckStatus::Corrupt,
+                    summary: format!("{exe_name} is the MiniVI runtime/launcher, not a title executable"),
+                    detail: "Pick your title folder (with MicrosoftGame.config) or choose any non-MiniVI.exe title executable in Setup."
+                        .to_owned(),
+                    helper_action: None,
+                });
+                false
+            } else {
+                items.push(PreflightItem {
+                    id: "title_dir".to_owned(),
+                    label: "Title Executable".to_owned(),
                     status: CheckStatus::Ok,
-                    summary: format!("Found {TITLE_EXE_NAME} (read-only verified)"),
+                    summary: format!("Found {exe_name} (read-only verified)"),
                     detail: "Your title files are never copied or modified by the launcher."
                         .to_owned(),
                     helper_action: None,
                 });
                 true
-            } else {
-                items.push(PreflightItem {
-                    id: "title_dir".to_owned(),
-                    label: "Title Folder".to_owned(),
-                    status: CheckStatus::Missing,
-                    summary: format!("{TITLE_EXE_NAME} was not found in the selected folder"),
-                    detail: "Pick the folder that directly contains game_scarlett_master.exe."
-                        .to_owned(),
-                    helper_action: None,
-                });
-                false
             }
         }
-        None => {
+        _ if has_title_input => {
             items.push(PreflightItem {
                 id: "title_dir".to_owned(),
-                label: "Title Folder".to_owned(),
+                label: "Title Executable".to_owned(),
                 status: CheckStatus::Missing,
-                summary: "No title folder selected yet".to_owned(),
-                detail: "Choose the folder containing your game_scarlett_master.exe dump."
+                summary: "No valid title .exe was found in the selected folder".to_owned(),
+                detail: "Pick a folder containing MicrosoftGame.config or a non-MiniVI .exe, or click Pick .exe... in Setup."
+                    .to_owned(),
+                helper_action: None,
+            });
+            false
+        }
+        _ => {
+            items.push(PreflightItem {
+                id: "title_dir".to_owned(),
+                label: "Title Executable".to_owned(),
+                status: CheckStatus::Missing,
+                summary: "No title folder or executable selected yet".to_owned(),
+                detail: "Choose your title folder (auto-detects from MicrosoftGame.config) or pick any non-MiniVI .exe in Setup."
                     .to_owned(),
                 helper_action: None,
             });
@@ -190,13 +212,15 @@ pub fn run_preflight_with_home(
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned();
-            if bin_name.eq_ignore_ascii_case(TITLE_EXE_NAME) {
+            if looks_like_title_executable(p, resolved_title_exe.as_deref()) {
                 items.push(PreflightItem {
                     id: "victory_build".to_owned(),
                     label: "MiniVI.exe Build".to_owned(),
                     status: CheckStatus::Corrupt,
-                    summary: "Wrong executable selected (game_scarlett_master.exe is not MiniVI.exe)".to_owned(),
-                    detail: "game_scarlett_master.exe belongs in Setup -> Title Directory. Download MiniVI.exe from Play -> Releases or pick your local MiniVI.exe build.".to_owned(),
+                    summary: format!(
+                        "Wrong executable selected ({bin_name} is a title executable, not MiniVI.exe)"
+                    ),
+                    detail: "Title executables belong in Setup -> Title Directory. Download MiniVI.exe from Play -> Releases or pick your local MiniVI.exe build.".to_owned(),
                     helper_action: None,
                 });
                 false
@@ -452,6 +476,7 @@ mod tests {
 
         let report = run_preflight_with_home(
             Some(temp.path().to_str().unwrap()),
+            None,
             Some(build_exe.to_str().unwrap()),
             &sample_hw(true),
             &home,
@@ -468,7 +493,12 @@ mod tests {
     #[test]
     fn valid_title_and_dlls_report_ready_in_shared_victory_home() {
         let temp = tempfile::tempdir().unwrap();
-        std::fs::write(temp.path().join("game_scarlett_master.exe"), b"MZ").unwrap();
+        std::fs::write(
+            temp.path().join("MicrosoftGame.config"),
+            r#"<Game configVersion="1"><ExecutableList><Executable Name="sample_title.exe" /></ExecutableList></Game>"#,
+        )
+        .unwrap();
+        std::fs::write(temp.path().join("sample_title.exe"), b"MZ").unwrap();
         let build_exe = temp.path().join("MiniVI.exe");
         std::fs::write(&build_exe, b"MZ").unwrap();
 
@@ -486,6 +516,7 @@ mod tests {
 
         let report = run_preflight_with_home(
             Some(temp.path().to_str().unwrap()),
+            None,
             Some(build_exe.to_str().unwrap()),
             &sample_hw(false),
             &victory_home,
@@ -498,12 +529,18 @@ mod tests {
     #[test]
     fn rejects_title_exe_selected_as_active_build() {
         let temp = tempfile::tempdir().unwrap();
-        let title_exe = temp.path().join("game_scarlett_master.exe");
+        std::fs::write(
+            temp.path().join("MicrosoftGame.config"),
+            r#"<Game configVersion="1"><ExecutableList><Executable Name="sample_title.exe" /></ExecutableList></Game>"#,
+        )
+        .unwrap();
+        let title_exe = temp.path().join("sample_title.exe");
         std::fs::write(&title_exe, b"MZ").unwrap();
         let victory_home = temp.path().join("victory");
 
         let report = run_preflight_with_home(
             Some(temp.path().to_str().unwrap()),
+            None,
             Some(title_exe.to_str().unwrap()),
             &sample_hw(false),
             &victory_home,

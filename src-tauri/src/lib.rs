@@ -17,9 +17,9 @@ use tokio::sync::Mutex;
 
 use crate::config::{
     build_play_args_with_prefix, build_storage_env, config_file_path, default_cache_dir,
-    default_data_dir, discover_save_folders, effective_env_prefix, is_shader_cache_cold,
-    load_config_from, save_config_to, sync_victory_menu_file, victory_home_dir, LaunchProfile,
-    LaunchSettings, LauncherConfig, SaveFolderInfo,
+    default_data_dir, discover_save_folders, effective_env_prefix, is_minivi_or_launcher_exe_name,
+    is_shader_cache_cold_for_build, load_config_from, save_config_to, sync_victory_menu_file,
+    victory_home_dir, LaunchProfile, LaunchSettings, LauncherConfig, SaveFolderInfo,
 };
 use crate::hardware::{detect_hardware, recommend_settings, HardwareInfo, HardwareRecommendation};
 use crate::logs::{
@@ -104,14 +104,19 @@ fn build_sanitize_context(cfg: &LauncherConfig) -> SanitizeContext {
     }
 }
 
+fn preflight_for_cfg(cfg: &LauncherConfig, hw: &HardwareInfo) -> PreflightReport {
+    run_preflight(
+        cfg.title_dir.as_deref(),
+        cfg.title_exe.as_deref(),
+        cfg.active_build().map(|b| b.exe_path.as_str()),
+        hw,
+    )
+}
+
 #[tauri::command]
 async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapState, String> {
     let cfg = state.config.lock().await.clone();
-    let preflight = run_preflight(
-        cfg.title_dir.as_deref(),
-        cfg.active_build().map(|b| b.exe_path.as_str()),
-        &state.hardware,
-    );
+    let preflight = preflight_for_cfg(&cfg, &state.hardware);
     let toolchain = check_build_toolchain();
     let (status, preload_progress, session_logs) = {
         let r = state.runner.lock().await;
@@ -188,11 +193,7 @@ async fn install_self_update(
 #[tauri::command]
 async fn refresh_preflight(state: State<'_, AppState>) -> Result<PreflightReport, String> {
     let cfg = state.config.lock().await.clone();
-    Ok(run_preflight(
-        cfg.title_dir.as_deref(),
-        cfg.active_build().map(|b| b.exe_path.as_str()),
-        &state.hardware,
-    ))
+    Ok(preflight_for_cfg(&cfg, &state.hardware))
 }
 
 #[tauri::command]
@@ -212,12 +213,53 @@ async fn set_title_dir(
     } else {
         Some(trimmed)
     };
+    cfg.title_exe = None;
     save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
-    let preflight = run_preflight(
-        cfg.title_dir.as_deref(),
-        cfg.active_build().map(|b| b.exe_path.as_str()),
-        &state.hardware,
-    );
+    let preflight = preflight_for_cfg(&cfg, &state.hardware);
+    Ok(ConfigAndPreflight {
+        config: cfg.clone(),
+        preflight,
+    })
+}
+
+#[tauri::command]
+async fn set_title_exe(
+    exe_path: String,
+    state: State<'_, AppState>,
+) -> Result<ConfigAndPreflight, String> {
+    let trimmed = exe_path.trim().to_owned();
+    if trimmed.is_empty() {
+        let mut cfg = state.config.lock().await;
+        cfg.title_exe = None;
+        save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+        let preflight = preflight_for_cfg(&cfg, &state.hardware);
+        return Ok(ConfigAndPreflight {
+            config: cfg.clone(),
+            preflight,
+        });
+    }
+
+    let path = PathBuf::from(&trimmed);
+    if !path.is_file() {
+        return Err("Selected executable file does not exist.".to_owned());
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    if is_minivi_or_launcher_exe_name(file_name) {
+        return Err(format!(
+            "{file_name} is the MiniVI runtime/launcher — pick your title executable instead."
+        ));
+    }
+
+    let mut cfg = state.config.lock().await;
+    cfg.title_exe = Some(trimmed);
+    if let Some(parent) = path.parent() {
+        cfg.title_dir = Some(parent.to_string_lossy().into_owned());
+    }
+    save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+    let preflight = preflight_for_cfg(&cfg, &state.hardware);
     Ok(ConfigAndPreflight {
         config: cfg.clone(),
         preflight,
@@ -366,6 +408,17 @@ async fn open_external_url(url: String, app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn set_release_feed_url(
+    url: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<LauncherConfig, String> {
+    let mut cfg = state.config.lock().await;
+    cfg.release_feed_url = url.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+    save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+    Ok(cfg.clone())
+}
+
+#[tauri::command]
 async fn set_custom_redactions(
     terms: Vec<String>,
     state: State<'_, AppState>,
@@ -381,8 +434,11 @@ async fn set_custom_redactions(
 }
 
 #[tauri::command]
-async fn fetch_releases() -> Result<Vec<MiniViReleaseInfo>, String> {
-    fetch_minivi_releases().await.map_err(|e| format!("{e:#}"))
+async fn fetch_releases(state: State<'_, AppState>) -> Result<Vec<MiniViReleaseInfo>, String> {
+    let custom_feed = state.config.lock().await.release_feed_url.clone();
+    fetch_minivi_releases(custom_feed.as_deref())
+        .await
+        .map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
@@ -401,11 +457,7 @@ async fn install_release(
     cfg.builds.insert(0, installed);
     save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
 
-    let preflight = run_preflight(
-        cfg.title_dir.as_deref(),
-        cfg.active_build().map(|b| b.exe_path.as_str()),
-        &state.hardware,
-    );
+    let preflight = preflight_for_cfg(&cfg, &state.hardware);
     Ok(ConfigAndPreflight {
         config: cfg.clone(),
         preflight,
@@ -433,11 +485,7 @@ async fn build_from_source(
     cfg.builds.insert(0, installed);
     save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
 
-    let preflight = run_preflight(
-        cfg.title_dir.as_deref(),
-        cfg.active_build().map(|b| b.exe_path.as_str()),
-        &state.hardware,
-    );
+    let preflight = preflight_for_cfg(&cfg, &state.hardware);
     Ok(ConfigAndPreflight {
         config: cfg.clone(),
         preflight,
@@ -450,8 +498,13 @@ async fn add_local_build(
     label: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<ConfigAndPreflight, String> {
-    let installed =
-        register_local_build(Path::new(&exe_path), label).map_err(|e| format!("{e:#}"))?;
+    let configured_title_exe = state.config.lock().await.title_exe_path();
+    let installed = register_local_build(
+        Path::new(&exe_path),
+        label,
+        configured_title_exe.as_deref(),
+    )
+    .map_err(|e| format!("{e:#}"))?;
 
     let mut cfg = state.config.lock().await;
     cfg.builds
@@ -460,11 +513,7 @@ async fn add_local_build(
     cfg.builds.insert(0, installed);
     save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
 
-    let preflight = run_preflight(
-        cfg.title_dir.as_deref(),
-        cfg.active_build().map(|b| b.exe_path.as_str()),
-        &state.hardware,
-    );
+    let preflight = preflight_for_cfg(&cfg, &state.hardware);
     Ok(ConfigAndPreflight {
         config: cfg.clone(),
         preflight,
@@ -482,11 +531,7 @@ async fn select_active_build(
     }
     cfg.active_build_id = Some(build_id);
     save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
-    let preflight = run_preflight(
-        cfg.title_dir.as_deref(),
-        cfg.active_build().map(|b| b.exe_path.as_str()),
-        &state.hardware,
-    );
+    let preflight = preflight_for_cfg(&cfg, &state.hardware);
     Ok(ConfigAndPreflight {
         config: cfg.clone(),
         preflight,
@@ -504,11 +549,7 @@ async fn remove_build(
         cfg.active_build_id = cfg.builds.first().map(|b| b.id.clone());
     }
     save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
-    let preflight = run_preflight(
-        cfg.title_dir.as_deref(),
-        cfg.active_build().map(|b| b.exe_path.as_str()),
-        &state.hardware,
-    );
+    let preflight = preflight_for_cfg(&cfg, &state.hardware);
     Ok(ConfigAndPreflight {
         config: cfg.clone(),
         preflight,
@@ -527,10 +568,11 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
     }
     let title_exe = cfg
         .title_exe_path()
-        .ok_or_else(|| "Pick your title folder in Setup first.".to_owned())?;
+        .ok_or_else(|| "Pick your title folder or executable in Setup first.".to_owned())?;
     if !title_exe.is_file() {
         return Err(
-            "game_scarlett_master.exe was not found in the configured title folder.".to_owned(),
+            "The configured title executable was not found. Pick your title folder or .exe in Setup."
+                .to_owned(),
         );
     }
 
@@ -542,11 +584,23 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
     let extra_env = build_storage_env(&runtime_home, &cfg.launch_settings);
     let play_label = format!("MiniVI ({})", build.version);
 
-    // Auto-warm shaders on first Play when the shader cache directory is empty/missing
-    // (unless the user opted out in Settings or already enabled `--preload` on every launch).
+    // Auto-warm shaders on first Play when the shader/pipeline cache for the active build is
+    // missing, empty, or sparsely populated (unless opted out in Settings or `--preload` is enabled).
+    let disk_warmed = load_config_from(&config_file_path()).warmed_build_shas;
+    let mut warmed_shas = cfg.warmed_build_shas.clone();
+    for sha in disk_warmed {
+        if !warmed_shas.iter().any(|s| s.eq_ignore_ascii_case(&sha)) {
+            warmed_shas.push(sha);
+        }
+    }
     let should_auto_warm = cfg.launch_settings.auto_preload_first_run
         && !cfg.launch_settings.preload_before_launch
-        && is_shader_cache_cold(&runtime_home, &cfg.launch_settings);
+        && is_shader_cache_cold_for_build(
+            &runtime_home,
+            &cfg.launch_settings,
+            Some(&build.sha256),
+            &warmed_shas,
+        );
 
     if should_auto_warm {
         let title_dir = title_exe
@@ -559,6 +613,7 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
             args: play_args,
             extra_env: extra_env.clone(),
             task_label: play_label,
+            build_sha: Some(build.sha256.clone()),
         };
         return spawn_managed_process_with_followup(
             app,
@@ -704,11 +759,7 @@ async fn analyze_current_logs(log_text: String) -> Result<LogAnalysis, String> {
 #[tauri::command]
 async fn get_report_preview(state: State<'_, AppState>) -> Result<ReportPreview, String> {
     let cfg = state.config.lock().await.clone();
-    let preflight = run_preflight(
-        cfg.title_dir.as_deref(),
-        cfg.active_build().map(|b| b.exe_path.as_str()),
-        &state.hardware,
-    );
+    let preflight = preflight_for_cfg(&cfg, &state.hardware);
     let session_logs = state.runner.lock().await.session_logs.clone();
     let runtime_home = victory_home_dir();
     let newest_log = list_victory_logs()
@@ -749,11 +800,7 @@ async fn send_report(
         "No report endpoint configured yet. Set a Report Endpoint URL in Settings -> Diagnostics & Testing, or use Open GitHub Issue."
             .to_owned()
     })?;
-    let preflight = run_preflight(
-        cfg.title_dir.as_deref(),
-        cfg.active_build().map(|b| b.exe_path.as_str()),
-        &state.hardware,
-    );
+    let preflight = preflight_for_cfg(&cfg, &state.hardware);
     let session_logs = state.runner.lock().await.session_logs.clone();
     let runtime_home = victory_home_dir();
     let newest_log = list_victory_logs()
@@ -779,11 +826,7 @@ async fn send_report(
 #[tauri::command]
 async fn export_report_bundle(state: State<'_, AppState>) -> Result<ReportBundleResult, String> {
     let cfg = state.config.lock().await.clone();
-    let preflight = run_preflight(
-        cfg.title_dir.as_deref(),
-        cfg.active_build().map(|b| b.exe_path.as_str()),
-        &state.hardware,
-    );
+    let preflight = preflight_for_cfg(&cfg, &state.hardware);
     let session_logs = state.runner.lock().await.session_logs.clone();
     let runtime_home = victory_home_dir();
     let input = ReportInput {
@@ -851,6 +894,7 @@ pub fn run() {
             refresh_preflight,
             get_toolchain_status,
             set_title_dir,
+            set_title_exe,
             save_launch_settings,
             select_profile,
             create_profile,
@@ -859,6 +903,7 @@ pub fn run() {
             set_theme,
             set_auto_update_launcher,
             set_report_preferences,
+            set_release_feed_url,
             open_external_url,
             set_custom_redactions,
             fetch_releases,

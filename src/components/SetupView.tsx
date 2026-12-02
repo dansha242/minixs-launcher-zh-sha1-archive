@@ -17,6 +17,7 @@ interface SetupViewProps {
   preloadProgress: PreloadProgressPayload | null;
   sessionLogs: ProcessLogLine[];
   onPickTitleDir: () => void;
+  onPickTitleExe: () => void;
   onRefreshPreflight: () => void;
   onRunHelper: (action: string) => void;
   onSkipWarmup: () => void;
@@ -62,6 +63,7 @@ export function SetupView({
   preloadProgress,
   sessionLogs,
   onPickTitleDir,
+  onPickTitleExe,
   onRefreshPreflight,
   onRunHelper,
   onSkipWarmup,
@@ -95,10 +97,10 @@ export function SetupView({
         </div>
       </div>
 
-      {/* Title Folder */}
+      {/* Title Folder / Executable */}
       <section className="section-block">
         <div className="section-heading">
-          <span>Title Directory (contains game_scarlett_master.exe — never modified)</span>
+          <span>Title Directory / Executable (auto-detects MicrosoftGame.config or pick any non-MiniVI .exe — never modified)</span>
           <span style={{ color: preflight.title_dir_valid ? "var(--ok)" : "var(--warn)" }}>
             {preflight.title_dir_valid ? "Verified" : "Not selected"}
           </span>
@@ -109,10 +111,18 @@ export function SetupView({
             readOnly
             className="input mono"
             style={{ flex: 1 }}
-            value={config.title_dir ?? "No folder selected"}
+            value={config.title_exe ?? config.title_dir ?? "No folder or executable selected"}
           />
           <button type="button" className="btn btn-primary" onClick={onPickTitleDir}>
-            Browse...
+            Browse Folder...
+          </button>
+          <button
+            type="button"
+            className="btn"
+            onClick={onPickTitleExe}
+            title="Select any non-MiniVI.exe title executable directly"
+          >
+            Pick .exe...
           </button>
         </div>
       </section>

@@ -79,13 +79,36 @@ fn draws_prefix_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"(?i)\b(\d+)\s+draws\b").expect("valid draws prefix regex"))
 }
 
-/// Real MiniVI periodic census (`copystat.rs`):
+/// Real MiniVI structured memory telemetry (`host/telemetry.rs`):
+/// `dedicated_mb=5315 budget_mb=15419 shared_mb=420 working_set_mb=8200`
+fn vram_telemetry_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)\bdedicated_mb\s*=\s*(\d+)\b[^\n]*\bbudget_mb\s*=\s*(\d+)\b")
+            .expect("valid telemetry vram regex")
+    })
+}
+
+/// Real MiniVI texture queue room telemetry (`host.rs`):
+/// `the texture queue's room: 5315 MB in use - ... (90.0 % of a budget of 15419 MB): ...`
+fn vram_texture_queue_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\btexture queue's room:\s*(\d+(?:\.\d+)?)\s*(mib|mb|gib|gb)\s+in\s+use\b[^\n]*?\bbudget\s+of\s+(\d+(?:\.\d+)?)\s*(mib|mb|gib|gb)\b",
+        )
+        .expect("valid texture queue vram regex")
+    })
+}
+
+/// Real MiniVI periodic census (`copystat.rs`) & shadow buffer check (`shadow.rs`):
 /// `the card: 9120 MB in use of a budget of 11400 MB`
+/// `the card has 9120 MB in use of a budget of 11400 MB`
 fn vram_card_census_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
-            r"(?i)\bthe card:\s*(\d+(?:\.\d+)?)\s*(mib|mb|gib|gb)\s+in\s+use\s+of\s+a\s+budget\s+of\s+(\d+(?:\.\d+)?)\s*(mib|mb|gib|gb)\b",
+            r"(?i)\bthe card(?::|\s+has)\s+(\d+(?:\.\d+)?)\s*(mib|mb|gib|gb)\s+in\s+use\s+of\s+a\s+budget\s+of\s+(\d+(?:\.\d+)?)\s*(mib|mb|gib|gb)\b",
         )
         .expect("valid card census vram regex")
     })
@@ -132,16 +155,6 @@ fn vram_before_label_re() -> &'static Regex {
             r"(?i)\b(\d+(?:\.\d+)?)\s*(mib|mb|gib|gb)?\s*/\s*(\d+(?:\.\d+)?)\s*(mib|mb|gib|gb)\s+vram\b",
         )
         .expect("valid vram before label regex")
-    })
-}
-
-fn vram_budget_word_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(
-            r"(?i)\bvram\s*[:=]?\s*(\d+(?:\.\d+)?)\s*(mib|mb|gib|gb)\b[^,\n;]{0,24}\bbudget\s*[:=]?\s*(\d+(?:\.\d+)?)\s*(mib|mb|gib|gb)\b",
-        )
-        .expect("valid vram budget word regex")
     })
 }
 
@@ -274,12 +287,21 @@ fn is_plausible_vram_pair(used_mb: u64, bud_mb: u64) -> bool {
 }
 
 fn extract_vram_pair(line: &str) -> Option<(u64, u64)> {
+    // Structured MiniVI telemetry (`dedicated_mb=... budget_mb=...`)
+    if let Some(c) = vram_telemetry_re().captures(line) {
+        let used_mb = c.get(1)?.as_str().parse::<u64>().ok()?;
+        let bud_mb = c.get(2)?.as_str().parse::<u64>().ok()?;
+        if is_plausible_vram_pair(used_mb, bud_mb) {
+            return Some((used_mb, bud_mb));
+        }
+    }
+
     // Patterns where (used, budget) appear in order
     for re in [
+        vram_texture_queue_re(),
         vram_card_census_re(),
         vram_slash_re(),
         vram_before_label_re(),
-        vram_budget_word_re(),
     ] {
         if let Some(c) = re.captures(line) {
             let used_f = c.get(1)?.as_str().parse::<f64>().ok()?;
@@ -638,9 +660,10 @@ pub fn analyze_log(text: &str) -> LogAnalysis {
             );
         }
 
+        let has_real_missing = lower.contains("missing") && !lower.contains("0 missing");
         if (lower.contains(".dll")
             && (lower.contains("not found")
-                || lower.contains("missing")
+                || has_real_missing
                 || lower.contains("failed to load")
                 || lower.contains("did not arrive")))
             || lower.contains("no nvidia files")
@@ -656,15 +679,17 @@ pub fn analyze_log(text: &str) -> LogAnalysis {
             );
         }
 
-        if lower.contains("game_scarlett_master.exe")
+        if (lower.contains("title executable")
+            || lower.contains("microsoftgame.config")
+            || (lower.contains(".exe") && lower.contains("title")))
             && (lower.contains("no ") || lower.contains("not found"))
         {
             push_once(
                 "missing_title_exe",
                 DiagnosticSeverity::Error,
                 "Title executable not found",
-                "MiniVI could not find game_scarlett_master.exe in the selected folder.",
-                "Open Setup and pick the exact folder containing game_scarlett_master.exe.",
+                "MiniVI could not find the configured title executable in the selected folder.",
+                "Open Setup and pick the folder or .exe for your title.",
                 line,
             );
         }
@@ -674,8 +699,8 @@ pub fn analyze_log(text: &str) -> LogAnalysis {
                 "dll_not_found_exit",
                 DiagnosticSeverity::Error,
                 "Executable failed to start: missing DLL (0xC0000135 / -1073741515)",
-                "Windows exited immediately with STATUS_DLL_NOT_FOUND (-1073741515). This commonly happens if game_scarlett_master.exe was selected as the build instead of MiniVI.exe, or if required VC++ runtime DLLs are missing.",
-                "Verify your active build on the Play tab is MiniVI.exe (not game_scarlett_master.exe), or install the Microsoft Visual C++ Redistributable.",
+                "Windows exited immediately with STATUS_DLL_NOT_FOUND (-1073741515). This commonly happens if the title executable was selected as the build instead of MiniVI.exe, or if required VC++ runtime DLLs are missing.",
+                "Verify your active build on the Play tab is MiniVI.exe (not your title executable), or install the Microsoft Visual C++ Redistributable.",
                 line,
             );
         }
@@ -927,5 +952,22 @@ INFO victory_gpu::copystat: the card: 5120 MB in use of a budget of 6688 MB
         let a = analyze_log(log);
         assert_eq!(a.peak_vram_mb, Some(5120));
         assert_eq!(a.vram_budget_mb, Some(6688));
+    }
+
+    #[test]
+    fn parses_telemetry_dedicated_mb_and_texture_queue_room_and_ignores_zero_missing_dll() {
+        let log = "\
+INFO victory_loader: bound xboxbvhbuilder.dll: 9 hle, 48 host, 0 title, 0 missing
+INFO victory_gpu::host: video memory as the system counts it, at start: the card's own: budget 15419 MB, in use 88 MB
+INFO victory_gpu::host::telemetry: memory snapshot dedicated_mb=4920 budget_mb=15419 shared_mb=210 working_set_mb=6100
+INFO victory_gpu::host: the texture queue's room: 5315 MB in use - 120 MB free in texture blocks + 320 MB kept for card copies of title buffers + 96 MB kept for render targets = 5611 MB against a line of 13877 MB (90.0 % of a budget of 15419 MB): ok
+";
+        let a = analyze_log(log);
+        assert!(
+            !a.diagnostics.iter().any(|d| d.id == "missing_dll"),
+            "0 missing DLL binding line must not trigger missing_dll warning"
+        );
+        assert_eq!(a.peak_vram_mb, Some(5315));
+        assert_eq!(a.vram_budget_mb, Some(15419));
     }
 }

@@ -12,7 +12,7 @@ Aligned with the `MiniVI.exe` contract (`Androtim/MiniVI` PR #286): everyday tes
   - **Source Builder & Local Exe Support:** Optionally clone/pull and compile `MiniVI.exe` locally from source, or pick any existing local executable.
   - **Persistent Hardware Status Bar:** Real-time DXGI GPU adapter, dedicated VRAM tier (`<= 8 GB`, `10–12 GB`, `16 GB+`), system RAM, logical cores, and Windows build readout.
 - **Guided Setup & Preflight Check**
-  - Read-only title folder picker verifying `game_scarlett_master.exe` without ever copying or modifying title files.
+  - Read-only title folder/executable picker (auto-detecting from `MicrosoftGame.config` or any non-`MiniVI.exe` `.exe`) without ever copying or modifying title files.
   - Uses `%LOCALAPPDATA%\victory` as the shared cache, saves, settings, and SDK directory.
   - One-click wrappers around `MiniVI.exe preload`, `MiniVI.exe get-dlss`, `MiniVI.exe get-fsr`, `MiniVI.exe get-d3d12`, and optional `MiniVI.exe get-mfg`.
 - **Smart Auto-Settings & Tester Profiles**

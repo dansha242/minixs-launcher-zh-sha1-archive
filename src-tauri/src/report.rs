@@ -827,7 +827,7 @@ mod tests {
         std::fs::write(
             logs_dir.join("minivi-play-20261201-120000-1234.log"),
             concat!(
-                "Log: C:\\Users\\PrivateUser\\AppData\\Local\\victory\\logs\\test.log | D:\\Dumps\\CustomTitleName\\game_scarlett_master.exe\n",
+                "Log: C:\\Users\\PrivateUser\\AppData\\Local\\victory\\logs\\test.log | D:\\Dumps\\CustomTitleName\\sample_title.exe\n",
                 "[info] 112.0 fps, 80 draws, preparing 0.8 ms, GPU 2.0 ms, copyback 0.1 ms, VRAM 2200/11400 MB\n",
                 "[info] 12.1 fps, 1400 draws, preparing 4.5 ms, GPU 64.0 ms, copyback 1.8 ms, VRAM 9100/11400 MB\n",
                 "[info] 14.0 fps, 1650 draws, preparing 4.0 ms, GPU 60.0 ms, copyback 1.4 ms, VRAM 9800/11400 MB\n",
@@ -858,11 +858,11 @@ mod tests {
             sha256: "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890".to_owned(),
             installed_at: "2026-12-01T12:00:00Z".to_owned(),
         };
-        let preflight = run_preflight_with_home(None, None, &hw, &fake_home);
+        let preflight = run_preflight_with_home(None, None, None, &hw, &fake_home);
         let session = vec![ProcessLogLine {
             timestamp: "12:00:01".to_owned(),
             stream: "stderr".to_owned(),
-            text: r"Failed loading D:\Dumps\CustomTitleName\game_scarlett_master.exe for PrivateUser"
+            text: r"Failed loading D:\Dumps\CustomTitleName\sample_title.exe for PrivateUser"
                 .to_owned(),
         }];
 
@@ -947,7 +947,7 @@ mod tests {
             is_windows_10: false,
         };
         let settings = LaunchSettings::default();
-        let preflight = run_preflight_with_home(None, None, &hw, &fake_home);
+        let preflight = run_preflight_with_home(None, None, None, &hw, &fake_home);
         let input = ReportInput {
             hardware: &hw,
             settings: &settings,

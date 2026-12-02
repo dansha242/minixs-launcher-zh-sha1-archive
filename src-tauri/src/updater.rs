@@ -11,11 +11,14 @@ use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
-use crate::config::{file_sha256, launcher_data_dir, InstalledBuild};
+use crate::config::{file_sha256, launcher_data_dir, looks_like_title_executable, InstalledBuild};
 use crate::runner::{ProcessLogLine, ProcessPhase, ProcessStatusPayload, SharedRunner};
 
 pub const GITHUB_REPO_URL: &str = "https://github.com/Androtim/MiniVI.git";
 pub const GITHUB_RELEASES_API: &str = "https://api.github.com/repos/Androtim/MiniVI/releases";
+/// Optional multi-host fallback release feeds (Forgejo/Codeberg REST Releases API or static `releases.json`)
+/// queried automatically if GitHub Releases returns HTTP 404/451 or is unreachable.
+pub const FALLBACK_RELEASE_FEEDS: &[&str] = &[];
 pub const GITHUB_COMMITS_API: &str =
     "https://api.github.com/repos/Androtim/MiniVI/commits?per_page=10";
 pub const LAUNCHER_LATEST_RELEASE_API: &str =
@@ -112,21 +115,36 @@ pub struct SourceBuildProgress {
 #[derive(Debug, Deserialize)]
 struct GhRelease {
     tag_name: String,
+    #[serde(default)]
     name: Option<String>,
+    #[serde(default)]
     body: Option<String>,
+    #[serde(default)]
     published_at: Option<String>,
+    #[serde(default)]
     html_url: String,
+    #[serde(default)]
     prerelease: bool,
+    #[serde(default)]
     draft: bool,
+    #[serde(default)]
     assets: Vec<GhAsset>,
 }
 
 #[derive(Debug, Deserialize)]
 struct GhAsset {
     name: String,
+    #[serde(alias = "download_url", alias = "url")]
     browser_download_url: String,
+    #[serde(default, alias = "size_bytes")]
     size: u64,
+    #[serde(default, alias = "sha256")]
     digest: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CustomReleasesManifest {
+    releases: Vec<GhRelease>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -162,15 +180,17 @@ pub fn managed_source_dir() -> PathBuf {
 }
 
 fn to_asset_info(a: &GhAsset) -> ReleaseAssetInfo {
+    let sha256_hint = a.digest.as_deref().and_then(|d| {
+        let trimmed = d.trim();
+        let hex = trimmed.strip_prefix("sha256:").unwrap_or(trimmed);
+        (hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit()))
+            .then(|| hex.to_ascii_lowercase())
+    });
     ReleaseAssetInfo {
         name: a.name.clone(),
         download_url: a.browser_download_url.clone(),
         size_bytes: a.size,
-        sha256_hint: a
-            .digest
-            .as_deref()
-            .and_then(|d| d.strip_prefix("sha256:"))
-            .map(str::to_owned),
+        sha256_hint,
     }
 }
 
@@ -298,26 +318,86 @@ pub fn verify_sha256(actual_sha256: &str, expected_sha256: &str) -> Result<()> {
     Ok(())
 }
 
-/// Fetches `v*` releases from `Androtim/MiniVI` GitHub Releases.
-pub async fn fetch_minivi_releases() -> Result<Vec<MiniViReleaseInfo>> {
+/// Parses a release feed response from GitHub Releases API, Forgejo/Codeberg REST Releases API
+/// (JSON array), or a custom `{ "releases": [...] }` `releases.json` manifest.
+pub fn parse_releases_feed(body: &str) -> Result<Vec<MiniViReleaseInfo>> {
+    if let Ok(list) = serde_json::from_str::<Vec<GhRelease>>(body) {
+        return Ok(filter_v_releases(list));
+    }
+    if let Ok(manifest) = serde_json::from_str::<CustomReleasesManifest>(body) {
+        return Ok(filter_v_releases(manifest.releases));
+    }
+    anyhow::bail!("Release feed JSON did not match GitHub/Forgejo array or custom releases.json schema")
+}
+
+/// Returns `true` for HTTP statuses (e.g. 404 Not Found, 451 Unavailable For Legal Reasons,
+/// 403 rate-limit, 5xx) that should trigger fallback to the next configured release host.
+pub fn should_fallback_on_status(status_code: u16) -> bool {
+    matches!(status_code, 403 | 404 | 410 | 429 | 451) || status_code >= 500
+}
+
+/// Fetches `v*` releases from `Androtim/MiniVI` GitHub Releases with automatic multi-host
+/// fallback to a user-configured `custom_feed_url` (Forgejo/Codeberg API or custom `releases.json`)
+/// and built-in `FALLBACK_RELEASE_FEEDS` when GitHub returns 404/451 or is unreachable.
+pub async fn fetch_minivi_releases(custom_feed_url: Option<&str>) -> Result<Vec<MiniViReleaseInfo>> {
     let client = reqwest::Client::builder()
         .user_agent(USER_AGENT)
         .timeout(std::time::Duration::from_secs(20))
         .build()?;
 
-    let resp = client
-        .get(GITHUB_RELEASES_API)
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .await
-        .context("contacting Androtim/MiniVI GitHub Releases API")?;
-
-    if !resp.status().is_success() {
-        anyhow::bail!("GitHub Releases API returned HTTP {}", resp.status());
+    let mut feed_urls: Vec<String> = Vec::new();
+    if let Some(custom) = custom_feed_url
+        .map(str::trim)
+        .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
+    {
+        feed_urls.push(custom.to_owned());
+    }
+    if !feed_urls.iter().any(|u| u == GITHUB_RELEASES_API) {
+        feed_urls.push(GITHUB_RELEASES_API.to_owned());
+    }
+    for &fallback in FALLBACK_RELEASE_FEEDS {
+        let f = fallback.trim();
+        if !f.is_empty() && !feed_urls.iter().any(|u| u == f) {
+            feed_urls.push(f.to_owned());
+        }
     }
 
-    let gh_releases: Vec<GhRelease> = resp.json().await.context("parsing GitHub releases JSON")?;
-    Ok(filter_v_releases(gh_releases))
+    let mut errors: Vec<String> = Vec::new();
+    for url in &feed_urls {
+        let mut req = client.get(url);
+        if url.contains("api.github.com") {
+            req = req.header("Accept", "application/vnd.github+json");
+        } else {
+            req = req.header("Accept", "application/json");
+        }
+
+        match req.send().await {
+            Ok(resp) => {
+                let status = resp.status();
+                if status.is_success() {
+                    let body = resp.text().await.context("reading release feed body")?;
+                    match parse_releases_feed(&body) {
+                        Ok(releases) => return Ok(releases),
+                        Err(e) => errors.push(format!("{url}: {e}")),
+                    }
+                } else {
+                    let code = status.as_u16();
+                    errors.push(format!("{url}: HTTP {status}"));
+                    if !should_fallback_on_status(code) {
+                        break;
+                    }
+                }
+            }
+            Err(e) => {
+                errors.push(format!("{url}: {e}"));
+            }
+        }
+    }
+
+    anyhow::bail!(
+        "Could not fetch releases from any feed ({})",
+        errors.join("; ")
+    )
 }
 
 fn filter_v_releases(gh_releases: Vec<GhRelease>) -> Vec<MiniViReleaseInfo> {
@@ -1428,7 +1508,11 @@ pub async fn sync_and_build_from_source(
     result
 }
 
-pub fn register_local_build(exe_path: &Path, label: Option<String>) -> Result<InstalledBuild> {
+pub fn register_local_build(
+    exe_path: &Path,
+    label: Option<String>,
+    configured_title_exe: Option<&Path>,
+) -> Result<InstalledBuild> {
     anyhow::ensure!(
         exe_path.is_file(),
         "Selected file does not exist: {}",
@@ -1439,8 +1523,8 @@ pub fn register_local_build(exe_path: &Path, label: Option<String>) -> Result<In
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| PRIMARY_EXE_NAME.to_owned());
     anyhow::ensure!(
-        !file_name.eq_ignore_ascii_case("game_scarlett_master.exe"),
-        "Pick MiniVI.exe here — game_scarlett_master.exe goes in Setup -> Title Folder."
+        !looks_like_title_executable(exe_path, configured_title_exe),
+        "Pick MiniVI.exe here — {file_name} appears to be a title executable (configure it in Setup -> Title Folder)."
     );
     let sha = file_sha256(exe_path)?;
     let short_sha = &sha[..12.min(sha.len())];
@@ -1541,15 +1625,87 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let fake_exe = dir.path().join("MiniVI.exe");
         std::fs::write(&fake_exe, b"MZ-test-binary").unwrap();
-        let build = register_local_build(&fake_exe, Some("My Local Build".to_owned())).unwrap();
+        let build =
+            register_local_build(&fake_exe, Some("My Local Build".to_owned()), None).unwrap();
         assert_eq!(build.source, "local");
         assert_eq!(build.name, "My Local Build");
         assert_eq!(build.sha256.len(), 64);
 
-        let wrong_exe = dir.path().join("game_scarlett_master.exe");
+        // Rejects a title executable declared by MicrosoftGame.config
+        std::fs::write(
+            dir.path().join("MicrosoftGame.config"),
+            r#"<Game configVersion="1"><ExecutableList><Executable Name="sample_title.exe" /></ExecutableList></Game>"#,
+        )
+        .unwrap();
+        let wrong_exe = dir.path().join("sample_title.exe");
         std::fs::write(&wrong_exe, b"MZ-title-binary").unwrap();
-        let err = register_local_build(&wrong_exe, None).unwrap_err();
+        let err = register_local_build(&wrong_exe, None, None).unwrap_err();
         assert!(err.to_string().contains("Title Folder"));
+    }
+
+    #[test]
+    fn parses_forgejo_codeberg_and_custom_releases_json_feeds() {
+        // Forgejo/Codeberg REST Releases API array format
+        let forgejo_json = r#"[
+          {
+            "tag_name": "v2026.12.02",
+            "name": "MiniVI v2026.12.02",
+            "body": "Mirror release",
+            "published_at": "2026-12-02T10:00:00Z",
+            "html_url": "https://codeberg.org/example/MiniVI/releases/tag/v2026.12.02",
+            "prerelease": false,
+            "draft": false,
+            "assets": [
+              {
+                "name": "MiniVI.exe",
+                "browser_download_url": "https://codeberg.org/example/MiniVI/releases/download/v2026.12.02/MiniVI.exe",
+                "size": 10485760
+              },
+              {
+                "name": "MiniVI.exe.sha256",
+                "browser_download_url": "https://codeberg.org/example/MiniVI/releases/download/v2026.12.02/MiniVI.exe.sha256",
+                "size": 78
+              }
+            ]
+          }
+        ]"#;
+        let from_forgejo = parse_releases_feed(forgejo_json).unwrap();
+        assert_eq!(from_forgejo.len(), 1);
+        assert_eq!(from_forgejo[0].tag_name, "v2026.12.02");
+        assert_eq!(
+            from_forgejo[0].exe_asset.as_ref().unwrap().name,
+            "MiniVI.exe"
+        );
+
+        // Custom static `releases.json` manifest format
+        let hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let custom_json = format!(
+            r#"{{
+              "releases": [
+                {{
+                  "tag_name": "v2026.12.03",
+                  "assets": [
+                    {{
+                      "name": "MiniVI.exe",
+                      "download_url": "https://mirror.example/MiniVI.exe",
+                      "sha256": "{hash}"
+                    }}
+                  ]
+                }}
+              ]
+            }}"#
+        );
+        let from_custom = parse_releases_feed(&custom_json).unwrap();
+        assert_eq!(from_custom.len(), 1);
+        assert_eq!(from_custom[0].tag_name, "v2026.12.03");
+        assert_eq!(
+            from_custom[0].exe_asset.as_ref().unwrap().sha256_hint.as_deref(),
+            Some(hash)
+        );
+        assert!(should_fallback_on_status(404));
+        assert!(should_fallback_on_status(451));
+        assert!(should_fallback_on_status(503));
+        assert!(!should_fallback_on_status(200));
     }
 
     #[test]

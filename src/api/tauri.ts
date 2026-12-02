@@ -35,6 +35,7 @@ export const api = {
   refreshPreflight: () => invoke<PreflightReport>("refresh_preflight"),
   getToolchainStatus: () => invoke<BuildToolchainStatus>("get_toolchain_status"),
   setTitleDir: (dir: string) => invoke<ConfigAndPreflight>("set_title_dir", { dir }),
+  setTitleExe: (exePath: string) => invoke<ConfigAndPreflight>("set_title_exe", { exePath }),
   saveLaunchSettings: (settings: LaunchSettings) =>
     invoke<LauncherConfig>("save_launch_settings", { settings }),
   selectProfile: (profileId: string) =>
@@ -52,6 +53,8 @@ export const api = {
       autoSendReports,
       reportEndpointUrl,
     }),
+  setReleaseFeedUrl: (url: string | null) =>
+    invoke<LauncherConfig>("set_release_feed_url", { url }),
   setCustomRedactions: (terms: string[]) =>
     invoke<LauncherConfig>("set_custom_redactions", { terms }),
 
@@ -96,6 +99,16 @@ export const api = {
       multiple: false,
       title: "Select local MiniVI.exe (or legacy victory.exe)",
       filters: [{ name: "Executable or Script", extensions: ["exe", "bat", "cmd"] }],
+    });
+    return typeof selected === "string" ? selected : null;
+  },
+
+  pickTitleExe: async (): Promise<string | null> => {
+    const selected = await openDialog({
+      directory: false,
+      multiple: false,
+      title: "Select title executable (.exe, non-MiniVI.exe)",
+      filters: [{ name: "Windows Executable", extensions: ["exe"] }],
     });
     return typeof selected === "string" ? selected : null;
   },

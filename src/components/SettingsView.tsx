@@ -24,6 +24,8 @@ interface SettingsViewProps {
   autoSendReports: boolean;
   reportEndpointUrl: string | null;
   onUpdateReportPreferences: (autoSend: boolean, endpointUrl: string | null) => void;
+  releaseFeedUrl: string | null;
+  onUpdateReleaseFeedUrl: (url: string | null) => void;
   onUpdateSettings: (next: LaunchSettings) => void;
   onPickCacheDir: () => void;
   onPickDataDir: () => void;
@@ -70,6 +72,8 @@ export function SettingsView({
   autoSendReports,
   reportEndpointUrl,
   onUpdateReportPreferences,
+  releaseFeedUrl,
+  onUpdateReleaseFeedUrl,
   onUpdateSettings,
   onPickCacheDir,
   onPickDataDir,
@@ -86,6 +90,7 @@ export function SettingsView({
   const [addingProfile, setAddingProfile] = useState(false);
   const [profileName, setProfileName] = useState("");
   const [endpointDraft, setEndpointDraft] = useState(reportEndpointUrl ?? "");
+  const [feedDraft, setFeedDraft] = useState(releaseFeedUrl ?? "");
 
   const patch = (partial: Partial<LaunchSettings>) => {
     onUpdateSettings({ ...settings, ...partial });
@@ -724,6 +729,44 @@ export function SettingsView({
                   onClick={() => {
                     setEndpointDraft("");
                     onUpdateReportPreferences(autoSendReports, null);
+                  }}
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="flat-row" style={{ alignItems: "flex-start" }}>
+            <div className="flat-row-main">
+              <span className="flat-row-title">Fallback Release Feed URL (Optional)</span>
+              <span className="flat-row-sub">
+                Forgejo/Codeberg REST Releases API or static <span className="mono">releases.json</span> mirror used automatically if GitHub returns 404/451.
+              </span>
+            </div>
+            <div style={{ display: "flex", gap: 6, alignItems: "center", flexShrink: 0 }}>
+              <input
+                type="url"
+                className="input mono"
+                style={{ width: 260 }}
+                placeholder="https://codeberg.org/api/v1/repos/.../releases"
+                value={feedDraft}
+                onChange={(e) => setFeedDraft(e.target.value)}
+              />
+              <button
+                type="button"
+                className="btn"
+                onClick={() => onUpdateReleaseFeedUrl(feedDraft.trim() || null)}
+              >
+                Save
+              </button>
+              {releaseFeedUrl && (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    setFeedDraft("");
+                    onUpdateReleaseFeedUrl(null);
                   }}
                 >
                   Clear

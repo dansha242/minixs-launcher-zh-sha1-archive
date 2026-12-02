@@ -80,6 +80,7 @@ pub struct PendingPlayLaunch {
     pub args: Vec<String>,
     pub extra_env: Vec<(String, String)>,
     pub task_label: String,
+    pub build_sha: Option<String>,
 }
 
 pub struct RunnerState {
@@ -608,7 +609,7 @@ fn spawn_managed_process_inner(
             task_label: task_label.clone(),
             exit_code: None,
             message: if is_first_run_warmup {
-                "First-time shader warmup (one-time, prevents gameplay freezes)...".to_owned()
+                "First-time shader warmup (prevents gameplay freezes)...".to_owned()
             } else {
                 format!("{task_label} in progress...")
             },
@@ -804,6 +805,13 @@ fn spawn_managed_process_inner(
         }
 
         if let Some(play) = auto_launch_next {
+            if let Some(ref sha) = play.build_sha {
+                let cfg_path = crate::config::config_file_path();
+                let mut disk_cfg = crate::config::load_config_from(&cfg_path);
+                if crate::config::record_warmed_build_sha(&mut disk_cfg, sha) {
+                    let _ = crate::config::save_config_to(&cfg_path, &disk_cfg);
+                }
+            }
             let _ = spawn_managed_process_inner(
                 app,
                 runner,
