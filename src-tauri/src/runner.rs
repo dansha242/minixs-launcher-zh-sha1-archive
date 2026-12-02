@@ -517,6 +517,7 @@ pub async fn run_captured(
 
 /// Spawns a managed background process (`play`, `preload`, `get-dlss`, `get-fsr`, `get-d3d12`, `get-mfg`),
 /// streaming stdout/stderr lines live to the frontend via Tauri events.
+#[allow(clippy::too_many_arguments)]
 pub async fn spawn_managed_process(
     app: AppHandle,
     runner: SharedRunner,
@@ -527,7 +528,7 @@ pub async fn spawn_managed_process(
     task_label: String,
     clear_logs: bool,
 ) -> Result<()> {
-    spawn_managed_process_with_followup(
+    spawn_managed_process_inner(
         app,
         runner,
         exe_path,
@@ -555,6 +556,33 @@ pub async fn spawn_managed_process_with_followup(
     clear_logs: bool,
     followup_play: Option<PendingPlayLaunch>,
 ) -> Result<()> {
+    spawn_managed_process_inner(
+        app,
+        runner,
+        exe_path,
+        args,
+        extra_env,
+        phase,
+        task_label,
+        clear_logs,
+        followup_play,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_managed_process_inner(
+    app: AppHandle,
+    runner: SharedRunner,
+    exe_path: std::path::PathBuf,
+    args: Vec<String>,
+    extra_env: Vec<(String, String)>,
+    phase: ProcessPhase,
+    task_label: String,
+    clear_logs: bool,
+    followup_play: Option<PendingPlayLaunch>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>> {
+    Box::pin(async move {
     let is_first_run_warmup = followup_play.is_some();
     {
         let mut guard = runner.lock().await;
@@ -776,7 +804,7 @@ pub async fn spawn_managed_process_with_followup(
         }
 
         if let Some(play) = auto_launch_next {
-            let _ = Box::pin(spawn_managed_process(
+            let _ = spawn_managed_process_inner(
                 app,
                 runner,
                 play.exe_path,
@@ -785,12 +813,14 @@ pub async fn spawn_managed_process_with_followup(
                 ProcessPhase::Running,
                 play.task_label,
                 false,
-            ))
+                None,
+            )
             .await;
         }
     });
 
     Ok(())
+    })
 }
 
 /// Stops an in-progress first-time shader warmup and immediately launches the queued game run.
