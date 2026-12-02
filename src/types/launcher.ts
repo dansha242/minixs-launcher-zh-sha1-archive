@@ -100,6 +100,7 @@ export interface LauncherConfig {
   active_profile_id: string;
   profiles: LaunchProfile[];
   auto_settings_applied: boolean;
+  input_mode_chosen: boolean;
   theme: "dark" | "light" | string;
   auto_update_launcher: boolean;
   auto_send_reports: boolean;

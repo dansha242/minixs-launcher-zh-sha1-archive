@@ -448,7 +448,7 @@ export function SettingsView({
             <div className="flat-row-main">
               <span className="flat-row-title">Mouse &amp; Keyboard Input</span>
               <span className="flat-row-sub">
-                Synced to victory-settings.txt so both the Launcher and in-game F1 restarts can toggle it freely.
+                Enable for Keyboard + Mouse (VICTORY_MNK=1), or turn off for Controller input. Synced to victory-settings.txt so in-game F1 toggles also work.
               </span>
             </div>
             <label className="switch">

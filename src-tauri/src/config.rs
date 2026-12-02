@@ -134,6 +134,7 @@ pub struct LauncherConfig {
     pub active_profile_id: String,
     pub profiles: Vec<LaunchProfile>,
     pub auto_settings_applied: bool,
+    pub input_mode_chosen: bool,
     pub theme: String,
     pub auto_update_launcher: bool,
     pub auto_send_reports: bool,
@@ -159,6 +160,7 @@ impl Default for LauncherConfig {
                 settings: LaunchSettings::default(),
             }],
             auto_settings_applied: false,
+            input_mode_chosen: false,
             theme: "dark".to_owned(),
             auto_update_launcher: false,
             auto_send_reports: false,
@@ -1124,6 +1126,9 @@ mod tests {
         let legacy: LaunchSettings = serde_json::from_str("{}").unwrap();
         assert!(legacy.auto_preload_first_run);
         assert!(legacy.mouse_keyboard);
+        // Legacy LauncherConfig without `input_mode_chosen` must default to false so first-open prompt shows
+        let legacy_cfg: LauncherConfig = serde_json::from_str("{}").unwrap();
+        assert!(!legacy_cfg.input_mode_chosen);
 
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("victory");

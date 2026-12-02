@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Gamepad2, Keyboard } from "lucide-react";
 
 import { api } from "./api/tauri";
 import { LogsReportView } from "./components/LogsReportView";
@@ -62,6 +63,7 @@ export default function App() {
   const autoSendReportsRef = useRef(false);
 
   const [toast, setToast] = useState<string | null>(null);
+  const [savingInputMode, setSavingInputMode] = useState(false);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -867,6 +869,89 @@ export default function App() {
       </footer>
 
       {toast && <div className="toast">{toast}</div>}
+
+      {splashState === "gone" && !state.config.input_mode_chosen && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="input-mode-modal-title"
+        >
+          <div className="modal-dialog">
+            <h2 id="input-mode-modal-title" className="modal-title">
+              Choose Your Input Method
+            </h2>
+            <p className="modal-desc">
+              MiniVI uses either <strong>Controller</strong> or <strong>Keyboard + Mouse</strong>{" "}
+              mode — when Keyboard + Mouse is enabled, controllers will not respond until you switch
+              back. Pick how you plan to play:
+            </p>
+            <div className="modal-choices">
+              <button
+                type="button"
+                className="modal-choice-btn"
+                disabled={savingInputMode}
+                onClick={async () => {
+                  setSavingInputMode(true);
+                  try {
+                    const config = await api.setInputModePreference(false);
+                    setState((prev) => (prev ? { ...prev, config } : prev));
+                    showToast(
+                      "Input set to Controller. You can change this anytime in Settings."
+                    );
+                  } catch (e) {
+                    showToast(`Could not save input mode: ${e}`);
+                  } finally {
+                    setSavingInputMode(false);
+                  }
+                }}
+              >
+                <span className="modal-choice-head">
+                  <Gamepad2 size={16} />
+                  <span>Controller</span>
+                </span>
+                <span className="modal-choice-sub">
+                  Xbox / PlayStation / XInput gamepad. Disables the Keyboard + Mouse override so
+                  your controller works right away.
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className="modal-choice-btn"
+                disabled={savingInputMode}
+                onClick={async () => {
+                  setSavingInputMode(true);
+                  try {
+                    const config = await api.setInputModePreference(true);
+                    setState((prev) => (prev ? { ...prev, config } : prev));
+                    showToast(
+                      "Input set to Keyboard + Mouse. You can change this anytime in Settings."
+                    );
+                  } catch (e) {
+                    showToast(`Could not save input mode: ${e}`);
+                  } finally {
+                    setSavingInputMode(false);
+                  }
+                }}
+              >
+                <span className="modal-choice-head">
+                  <Keyboard size={16} />
+                  <span>Keyboard + Mouse</span>
+                </span>
+                <span className="modal-choice-sub">
+                  Play without a controller (enables <span className="mono">VICTORY_MNK=1</span>).
+                  Turn off in Settings if you plug in a controller later.
+                </span>
+              </button>
+            </div>
+            <p className="modal-footer-note">
+              You can change this anytime in <strong>Settings &rarr; Mouse &amp; Keyboard Input</strong>{" "}
+              (or toggle it in-game via the <strong>F1</strong> menu).
+            </p>
+          </div>
+        </div>
+      )}
 
       {splashState !== "gone" && (
         <div

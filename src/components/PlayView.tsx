@@ -134,6 +134,7 @@ export function PlayView({
     s.frame_gen === "off" ? "FG Off" : `FG ${s.frame_gen}`,
     s.ray_tracing ? "RT On" : "RT Off",
     s.fps_limit >= 1000 ? "Uncapped" : `${s.fps_limit} FPS`,
+    s.mouse_keyboard ? "Keyboard + Mouse" : "Controller",
   ];
 
   const tierLabel =

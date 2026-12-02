@@ -361,6 +361,23 @@ async fn reset_to_recommended(state: State<'_, AppState>) -> Result<LauncherConf
 }
 
 #[tauri::command]
+async fn set_input_mode_preference(
+    mouse_keyboard: bool,
+    state: State<'_, AppState>,
+) -> Result<LauncherConfig, String> {
+    let mut cfg = state.config.lock().await;
+    cfg.launch_settings.mouse_keyboard = mouse_keyboard;
+    cfg.input_mode_chosen = true;
+    let active_pid = cfg.active_profile_id.clone();
+    if let Some(p) = cfg.profiles.iter_mut().find(|p| p.id == active_pid) {
+        p.settings.mouse_keyboard = mouse_keyboard;
+    }
+    let _ = sync_victory_menu_file(&victory_home_dir(), &cfg.launch_settings);
+    save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+    Ok(cfg.clone())
+}
+
+#[tauri::command]
 async fn set_theme(theme: String, state: State<'_, AppState>) -> Result<LauncherConfig, String> {
     let mut cfg = state.config.lock().await;
     cfg.theme = if theme == "light" {
@@ -914,6 +931,7 @@ pub fn run() {
             create_profile,
             delete_profile,
             reset_to_recommended,
+            set_input_mode_preference,
             set_theme,
             set_auto_update_launcher,
             set_report_preferences,
