@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Camera, Copy, FolderOpen } from "lucide-react";
 
 import type {
   LogAnalysis,
   LogFileSummary,
   ProcessLogLine,
   ReportPreview,
+  ScreenshotInfo,
 } from "../types/launcher";
 
 interface LogsReportViewProps {
@@ -14,11 +16,17 @@ interface LogsReportViewProps {
   selectedLogContent: string;
   analysis: LogAnalysis | null;
   reportPreview: ReportPreview | null;
+  screenshots: ScreenshotInfo[];
+  isGameRunning: boolean;
+  capturingScreenshot: boolean;
   customRedactions: string[];
   sendingReport: boolean;
   onSelectLogSource: (path: string) => void;
   onRefreshLogs: () => void;
   onClearSessionLogs: () => void;
+  onCaptureScreenshot: () => void;
+  onCopyScreenshot: (shot: ScreenshotInfo) => Promise<void>;
+  onOpenScreenshotsFolder: () => void;
   onSendReport: () => void;
   onExportZip: () => void;
   onCopySummary: () => Promise<void>;
@@ -37,11 +45,17 @@ export function LogsReportView({
   selectedLogContent,
   analysis,
   reportPreview,
+  screenshots,
+  isGameRunning,
+  capturingScreenshot,
   customRedactions,
   sendingReport,
   onSelectLogSource,
   onRefreshLogs,
   onClearSessionLogs,
+  onCaptureScreenshot,
+  onCopyScreenshot,
+  onOpenScreenshotsFolder,
   onSendReport,
   onExportZip,
   onCopySummary,
@@ -54,6 +68,7 @@ export function LogsReportView({
   const [autoScroll, setAutoScroll] = useState(true);
   const [copied, setCopied] = useState(false);
   const [copiedLog, setCopiedLog] = useState(false);
+  const [copiedShotPath, setCopiedShotPath] = useState<string | null>(null);
   const [previewMode, setPreviewMode] = useState<PreviewMode>("none");
   const [redactInput, setRedactInput] = useState(customRedactions.join(", "));
   const boxRef = useRef<HTMLDivElement | null>(null);
@@ -302,6 +317,99 @@ export function LogsReportView({
             ))}
           </div>
         )}
+
+      {/* Compact Session Screenshots (F12) Strip */}
+      <div className="screenshots-strip">
+        <div className="screenshots-strip-head">
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+            <Camera size={13} style={{ color: "var(--accent)" }} />
+            <span style={{ fontSize: 12, fontWeight: 600, color: "var(--text-primary)" }}>
+              Session Screenshots (F12)
+            </span>
+            <span className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>
+              {screenshots.length > 0
+                ? `${screenshots.length} captured · auto-bundled in Export .zip (up to 5)`
+                : "Press F12 in-game for lossless native-res PNGs (auto-bundled in Export .zip)"}
+            </span>
+          </div>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <button
+              type="button"
+              className="btn"
+              style={{ height: 25, padding: "0 9px", fontSize: 11.5 }}
+              disabled={!isGameRunning || capturingScreenshot}
+              onClick={onCaptureScreenshot}
+              title={
+                isGameRunning
+                  ? "Capture full-resolution client-area PNG of the running MiniVI.exe window"
+                  : "Launch Play first, or press F12 while playing"
+              }
+            >
+              <Camera size={12} />
+              <span>{capturingScreenshot ? "Capturing..." : "Capture Now"}</span>
+            </button>
+            <button
+              type="button"
+              className="btn"
+              style={{ height: 25, padding: "0 9px", fontSize: 11.5 }}
+              onClick={onOpenScreenshotsFolder}
+            >
+              <FolderOpen size={12} />
+              <span>Open Screenshots Folder</span>
+            </button>
+          </div>
+        </div>
+
+        {screenshots.length > 0 && (
+          <div className="screenshots-row">
+            {screenshots.map((shot) => {
+              const sizeLabel =
+                shot.size_bytes >= 1024 * 1024
+                  ? `${(shot.size_bytes / (1024 * 1024)).toFixed(1)} MB`
+                  : `${Math.max(1, Math.round(shot.size_bytes / 1024))} KB`;
+              const isCopied = copiedShotPath === shot.path;
+              return (
+                <div key={shot.path} className="shot-card" title={`${shot.name} (${sizeLabel})`}>
+                  <div className="shot-thumb-wrap">
+                    {shot.thumbnail_data_url ? (
+                      <img
+                        src={shot.thumbnail_data_url}
+                        alt={shot.name}
+                        className="shot-thumb"
+                      />
+                    ) : (
+                      <div className="shot-thumb shot-thumb-empty mono">PNG</div>
+                    )}
+                    <span className="shot-badge mono">
+                      {shot.width}x{shot.height}
+                    </span>
+                  </div>
+                  <div className="shot-meta">
+                    <span className="mono shot-name">{shot.name}</span>
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ height: 22, padding: "0 7px", fontSize: 11 }}
+                      onClick={async () => {
+                        await onCopyScreenshot(shot);
+                        setCopiedShotPath(shot.path);
+                        setTimeout(
+                          () => setCopiedShotPath((cur) => (cur === shot.path ? null : cur)),
+                          2000
+                        );
+                      }}
+                      title={`Copy full-res ${shot.width}x${shot.height} image to clipboard`}
+                    >
+                      <Copy size={11} />
+                      <span>{isCopied ? "Copied" : "Copy Image"}</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
 
       {/* Optional Sanitized Summary / JSON Payload Preview Drawer */}
       {previewMode !== "none" && reportPreview && (

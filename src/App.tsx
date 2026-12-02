@@ -16,6 +16,7 @@ import type {
   MiniViReleaseInfo,
   NavTab,
   ReportPreview,
+  ScreenshotInfo,
   SourceBuildProgress,
   SourceCommitInfo,
 } from "./types/launcher";
@@ -59,6 +60,8 @@ export default function App() {
   const [selectedLogContent, setSelectedLogContent] = useState<string>("");
   const [logAnalysis, setLogAnalysis] = useState<LogAnalysis | null>(null);
   const [reportPreview, setReportPreview] = useState<ReportPreview | null>(null);
+  const [screenshots, setScreenshots] = useState<ScreenshotInfo[]>([]);
+  const [capturingScreenshot, setCapturingScreenshot] = useState(false);
   const [sendingReport, setSendingReport] = useState(false);
   const autoSendReportsRef = useRef(false);
 
@@ -242,10 +245,24 @@ export default function App() {
           setState((prev) => (prev ? { ...prev, preload_progress: ev } : prev));
         })
       );
+
+      unlisteners.push(
+        await api.onScreenshotCaptured((shot) => {
+          showToast(`Saved screenshot: ${shot.name} (${shot.width}x${shot.height})`);
+          api
+            .listSessionScreenshots()
+            .then(setScreenshots)
+            .catch(() => {});
+        })
+      );
     })();
 
     refreshReleases();
     refreshCommits();
+    api
+      .listSessionScreenshots()
+      .then(setScreenshots)
+      .catch(() => {});
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (!e.ctrlKey || e.altKey || e.metaKey) return;
@@ -280,6 +297,10 @@ export default function App() {
   useEffect(() => {
     if (!state || activeTab !== "logs") return;
     refreshReportPreview();
+    api
+      .listSessionScreenshots()
+      .then(setScreenshots)
+      .catch(() => {});
     if (selectedLogPath === "") {
       const text = state.session_logs.map((l) => l.text).join("\n");
       api
@@ -634,6 +655,31 @@ export default function App() {
     }
   };
 
+  const handleCaptureScreenshot = async () => {
+    if (capturingScreenshot) return;
+    setCapturingScreenshot(true);
+    try {
+      const shot = await api.captureScreenshot();
+      showToast(`Saved screenshot: ${shot.name} (${shot.width}x${shot.height})`);
+      const list = await api.listSessionScreenshots().catch(() => null);
+      if (list) setScreenshots(list);
+      refreshReportPreview();
+    } catch (e) {
+      showToast(`Screenshot failed: ${e}`);
+    } finally {
+      setCapturingScreenshot(false);
+    }
+  };
+
+  const handleCopyScreenshot = async (shot: ScreenshotInfo) => {
+    try {
+      await api.copyScreenshotToClipboard(shot.path);
+      showToast(`Copied ${shot.width}x${shot.height} image to clipboard.`);
+    } catch (e) {
+      showToast(`Copy image failed: ${e}`);
+    }
+  };
+
   const activeBuild = state.config.builds.find(
     (b) => b.id === state.config.active_build_id
   );
@@ -679,6 +725,8 @@ export default function App() {
               onLaunchPlay={handleLaunchPlay}
               onSkipWarmup={handleSkipWarmup}
               onStopProcess={handleStopProcess}
+              onCaptureScreenshot={handleCaptureScreenshot}
+              capturingScreenshot={capturingScreenshot}
               onSelectBuild={handleSelectBuild}
               onSelectProfile={handleSelectProfile}
               onAddLocalBuild={handleAddLocalBuild}
@@ -806,14 +854,24 @@ export default function App() {
               selectedLogContent={selectedLogContent}
               analysis={logAnalysis}
               reportPreview={reportPreview}
+              screenshots={screenshots}
+              isGameRunning={state.process_status.phase === "running"}
+              capturingScreenshot={capturingScreenshot}
               customRedactions={state.config.custom_redactions}
               sendingReport={sendingReport}
               onSelectLogSource={handleSelectLogSource}
-              onRefreshLogs={handleRefreshLogs}
+              onRefreshLogs={async () => {
+                await handleRefreshLogs();
+                const list = await api.listSessionScreenshots().catch(() => null);
+                if (list) setScreenshots(list);
+              }}
               onClearSessionLogs={async () => {
                 await api.clearSessionLogs();
                 setState((prev) => (prev ? { ...prev, session_logs: [] } : prev));
               }}
+              onCaptureScreenshot={handleCaptureScreenshot}
+              onCopyScreenshot={handleCopyScreenshot}
+              onOpenScreenshotsFolder={() => api.openScreenshotsFolder().catch(() => {})}
               onSendReport={handleSendReport}
               onExportZip={handleExportZip}
               onCopySummary={handleCopySummary}

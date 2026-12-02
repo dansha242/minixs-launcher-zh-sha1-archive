@@ -173,6 +173,16 @@ export interface LogFileSummary {
   modified_epoch_secs: number;
 }
 
+export interface ScreenshotInfo {
+  name: string;
+  path: string;
+  width: number;
+  height: number;
+  size_bytes: number;
+  modified_epoch_secs: number;
+  thumbnail_data_url: string | null;
+}
+
 export interface LogDiagnostic {
   id: string;
   severity: "error" | "warning" | "info";

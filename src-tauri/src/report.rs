@@ -19,6 +19,10 @@ use crate::logs::{
 use crate::preflight::PreflightReport;
 use crate::runner::ProcessLogLine;
 use crate::sanitizer::{sanitize_text, SanitizeContext};
+use crate::screenshots::{
+    screenshots_dir, select_session_screenshots_for_zip, MAX_ZIP_SCREENSHOTS,
+    MAX_ZIP_SCREENSHOTS_BYTES,
+};
 
 pub const GITHUB_NEW_ISSUE_URL: &str = "https://github.com/Androtim/MiniVI/issues/new";
 
@@ -329,6 +333,27 @@ pub fn generate_markdown_summary(input: &ReportInput<'_>, latest_victory_log: Op
         }
     }
 
+    let shots = select_session_screenshots_for_zip(
+        &screenshots_dir(&input.victory_home),
+        effective_session_start_secs(input),
+        MAX_ZIP_SCREENSHOTS,
+        MAX_ZIP_SCREENSHOTS_BYTES,
+    );
+    if !shots.is_empty() {
+        md.push_str("\n### Session Screenshots\n");
+        for shot in &shots {
+            let size_label = if shot.size_bytes >= 1024 * 1024 {
+                format!("{:.1} MB", shot.size_bytes as f64 / (1024.0 * 1024.0))
+            } else {
+                format!("{} KB", (shot.size_bytes / 1024).max(1))
+            };
+            md.push_str(&format!(
+                "- `screenshots/{}` ({}x{}, {size_label})\n",
+                shot.name, shot.width, shot.height
+            ));
+        }
+    }
+
     sanitize_text(&md, &input.sanitize_ctx)
 }
 
@@ -452,6 +477,24 @@ pub fn export_report_zip(
             if !crashes_tail.trim().is_empty() {
                 write_sanitized("crashes.log", &crashes_tail)?;
             }
+        }
+    }
+
+    // Automatically attach up to 5 newest session screenshots (capped at 25 MiB total)
+    let session_shots = select_session_screenshots_for_zip(
+        &screenshots_dir(&input.victory_home),
+        effective_session_start_secs(input),
+        MAX_ZIP_SCREENSHOTS,
+        MAX_ZIP_SCREENSHOTS_BYTES,
+    );
+    let stored_opts =
+        SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for shot in &session_shots {
+        if let Ok(png_bytes) = std::fs::read(&shot.path) {
+            let entry_name = format!("screenshots/{}", shot.name);
+            zip.start_file(&entry_name, stored_opts)?;
+            zip.write_all(&png_bytes)?;
+            included_files.push(entry_name);
         }
     }
 
@@ -1043,5 +1086,51 @@ mod tests {
         let fresh_md = generate_markdown_summary(&input, None);
         assert!(fresh_md.contains("fresh current crash"));
         assert!(!fresh_md.contains("stale old crash"));
+    }
+
+    #[test]
+    fn bundles_session_screenshots_in_zip_and_lists_resolution_in_summary() {
+        let temp = tempfile::tempdir().unwrap();
+        let fake_home = temp.path().join("victory");
+        let shots_dir = screenshots_dir(&fake_home);
+        std::fs::create_dir_all(&shots_dir).unwrap();
+
+        let shot_path = shots_dir.join("minivi-shot-20261202-163000.png");
+        let rgb = vec![120u8; 160 * 90 * 3];
+        crate::screenshots::write_rgb_png(&shot_path, 160, 90, &rgb).unwrap();
+
+        let gpu = make_gpu_info("NVIDIA GeForce RTX 4080".to_owned(), 0x10DE, 0, 16 * 1024, 8192);
+        let hw = HardwareInfo {
+            gpu: gpu.clone(),
+            all_gpus: vec![gpu],
+            system_ram_mb: 32 * 1024,
+            system_ram_gb_label: "32 GB".to_owned(),
+            cpu_logical_cores: 16,
+            os_name: "Windows 11".to_owned(),
+            os_build: 26100,
+            is_windows_10: false,
+        };
+        let settings = LaunchSettings::default();
+        let preflight = run_preflight_with_home(None, None, None, &hw, &fake_home);
+        let input = ReportInput {
+            hardware: &hw,
+            settings: &settings,
+            active_build: None,
+            preflight: &preflight,
+            session_logs: &[],
+            victory_home: fake_home,
+            sanitize_ctx: SanitizeContext::default(),
+            session_start_epoch_secs: Some(0),
+        };
+
+        let result = export_report_zip(&input, Some(temp.path())).unwrap();
+        assert!(result
+            .included_files
+            .contains(&"screenshots/minivi-shot-20261202-163000.png".to_owned()));
+        assert!(result.markdown_summary.contains("### Session Screenshots"));
+        assert!(result
+            .markdown_summary
+            .contains("screenshots/minivi-shot-20261202-163000.png"));
+        assert!(result.markdown_summary.contains("160x90"));
     }
 }

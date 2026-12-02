@@ -448,7 +448,7 @@ export function SettingsView({
             <div className="flat-row-main">
               <span className="flat-row-title">Mouse &amp; Keyboard Input</span>
               <span className="flat-row-sub">
-                Enable for Keyboard + Mouse (VICTORY_MNK=1), or turn off for Controller input. Synced to victory-settings.txt so in-game F1 toggles also work.
+                Temporarily disables physical controllers until coexistence ships. Enable for Keyboard + Mouse (VICTORY_MNK=1), or leave off for controllers (synced to victory-settings.txt so in-game F1 toggles also work).
               </span>
             </div>
             <label className="switch">

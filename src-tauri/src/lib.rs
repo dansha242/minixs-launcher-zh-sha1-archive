@@ -5,6 +5,7 @@ pub mod preflight;
 pub mod report;
 pub mod runner;
 pub mod sanitizer;
+pub mod screenshots;
 pub mod updater;
 
 use std::path::{Path, PathBuf};
@@ -39,6 +40,10 @@ use crate::runner::{
     ProcessStatusPayload, RunnerState, SharedRunner,
 };
 use crate::sanitizer::SanitizeContext;
+use crate::screenshots::{
+    capture_or_detect_screenshot, copy_png_to_clipboard, list_screenshots_in, screenshots_dir,
+    ScreenshotInfo,
+};
 use crate::updater::{
     check_build_toolchain, check_launcher_update, fetch_minivi_releases, fetch_recent_commits,
     install_launcher_update, install_minivi_release, register_local_build,
@@ -892,6 +897,54 @@ async fn open_victory_logs_folder() -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+async fn list_session_screenshots(
+    state: State<'_, AppState>,
+) -> Result<Vec<ScreenshotInfo>, String> {
+    let since = state.runner.lock().await.last_launch_epoch_secs;
+    let dir = screenshots_dir(&victory_home_dir());
+    tokio::task::spawn_blocking(move || {
+        let mut shots = list_screenshots_in(&dir, since, 8, true);
+        if shots.is_empty() && since.is_some() {
+            // Also show recent screenshots if the user hasn't taken one in the current run yet
+            shots = list_screenshots_in(&dir, None, 8, true);
+        }
+        shots
+    })
+    .await
+    .map_err(|e| format!("Failed to list screenshots: {e}"))
+}
+
+#[tauri::command]
+async fn capture_screenshot(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<ScreenshotInfo, String> {
+    capture_or_detect_screenshot(app, state.runner.clone(), victory_home_dir(), false)
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn copy_screenshot_to_clipboard(path: String) -> Result<(), String> {
+    let pb = PathBuf::from(path);
+    tokio::task::spawn_blocking(move || copy_png_to_clipboard(&pb))
+        .await
+        .map_err(|e| format!("Clipboard task error: {e}"))?
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn open_screenshots_folder() -> Result<(), String> {
+    let dir = screenshots_dir(&victory_home_dir());
+    let _ = std::fs::create_dir_all(&dir);
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
+    }
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let hardware = detect_hardware();
@@ -957,6 +1010,10 @@ pub fn run() {
             send_report,
             export_report_bundle,
             open_victory_logs_folder,
+            list_session_screenshots,
+            capture_screenshot,
+            copy_screenshot_to_clipboard,
+            open_screenshots_folder,
         ])
         .run(tauri::generate_context!())
         .expect("error while running MiniVI Launcher");

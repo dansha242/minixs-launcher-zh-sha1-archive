@@ -663,6 +663,20 @@ fn spawn_managed_process_inner(
         guard.active_pid = pid;
     }
 
+    // Start lightweight pass-through F12 screenshot watcher while MiniVI.exe is running
+    // (never swallows F12 so MiniVI.exe's native backbuffer capture also works).
+    let f12_stop = if matches!(phase, ProcessPhase::Running | ProcessPhase::Preloading)
+        && !is_first_run_warmup
+    {
+        Some(crate::screenshots::start_f12_watcher(
+            app.clone(),
+            runner.clone(),
+            crate::config::victory_home_dir(),
+        ))
+    } else {
+        None
+    };
+
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
 
@@ -738,6 +752,9 @@ fn spawn_managed_process_inner(
 
     tokio::spawn(async move {
         let wait_result = child.wait().await;
+        if let Some(stop) = f12_stop {
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         let _ = out_task.await;
         let _ = err_task.await;
 

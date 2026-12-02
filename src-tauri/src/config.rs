@@ -84,7 +84,7 @@ impl Default for LaunchSettings {
             log_level: "info".to_owned(),
             gpu_adapter: None,
             skip_intro: false,
-            mouse_keyboard: true,
+            mouse_keyboard: false,
             cache_dir: None,
             data_dir: None,
             env_prefix: "auto".to_owned(),
@@ -1121,11 +1121,12 @@ mod tests {
     }
 
     #[test]
-    fn auto_preload_first_run_and_mnk_default_true_and_detect_cold_vs_warm_cache() {
-        // Legacy JSON without `auto_preload_first_run` or `mouse_keyboard` must default both to true
+    fn auto_preload_first_run_and_mnk_defaults_and_detect_cold_vs_warm_cache() {
+        // Legacy JSON without `auto_preload_first_run` must default it to true, while
+        // `mouse_keyboard` defaults to false so physical controllers work out of the box.
         let legacy: LaunchSettings = serde_json::from_str("{}").unwrap();
         assert!(legacy.auto_preload_first_run);
-        assert!(legacy.mouse_keyboard);
+        assert!(!legacy.mouse_keyboard);
         // Legacy LauncherConfig without `input_mode_chosen` must default to false so first-open prompt shows
         let legacy_cfg: LauncherConfig = serde_json::from_str("{}").unwrap();
         assert!(!legacy_cfg.input_mode_chosen);
@@ -1133,7 +1134,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("victory");
         let s = LaunchSettings::default();
-        assert!(s.mouse_keyboard);
+        assert!(!s.mouse_keyboard);
         assert!(is_shader_cache_cold_for_build(&home, &s, Some("sha-aaa"), &[]));
 
         // Stray non-shader file inside `cache/` (e.g. image cache or quick crash) must STILL be cold!

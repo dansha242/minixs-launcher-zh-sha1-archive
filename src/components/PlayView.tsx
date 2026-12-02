@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { FolderOpen, Play, Square, Trash2 } from "lucide-react";
+import { Camera, FolderOpen, Play, Square, Trash2 } from "lucide-react";
 
 import { PreloadProgressBar } from "./PreloadProgressBar";
 import type {
@@ -37,6 +37,8 @@ interface PlayViewProps {
   onLaunchPlay: () => void;
   onSkipWarmup: () => void;
   onStopProcess: () => void;
+  onCaptureScreenshot: () => void;
+  capturingScreenshot: boolean;
   onSelectBuild: (buildId: string) => void;
   onSelectProfile: (profileId: string) => void;
   onAddLocalBuild: () => void;
@@ -90,6 +92,8 @@ export function PlayView({
   onLaunchPlay,
   onSkipWarmup,
   onStopProcess,
+  onCaptureScreenshot,
+  capturingScreenshot,
   onSelectBuild,
   onSelectProfile,
   onAddLocalBuild,
@@ -232,10 +236,24 @@ export function PlayView({
       <section className="launch-dock">
         <div className="launch-dock-controls">
           {isBusy ? (
-            <button type="button" className="play-cta stop" onClick={onStopProcess}>
-              <Square size={14} fill="currentColor" />
-              <span>Stop</span>
-            </button>
+            <>
+              <button type="button" className="play-cta stop" onClick={onStopProcess}>
+                <Square size={14} fill="currentColor" />
+                <span>Stop</span>
+              </button>
+              {processStatus.phase === "running" && (
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={capturingScreenshot}
+                  onClick={onCaptureScreenshot}
+                  title="Capture full-resolution PNG screenshot of MiniVI.exe (or press F12 in-game)"
+                >
+                  <Camera size={13} />
+                  <span>{capturingScreenshot ? "Saving..." : "F12 Shot"}</span>
+                </button>
+              )}
+            </>
           ) : (
             <button
               type="button"

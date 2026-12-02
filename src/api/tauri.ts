@@ -21,6 +21,7 @@ import type {
   ReportBundleResult,
   ReportPreview,
   SaveFolderInfo,
+  ScreenshotInfo,
   SendReportResult,
   SourceBuildProgress,
   SourceCommitInfo,
@@ -89,6 +90,11 @@ export const api = {
     invoke<SendReportResult>("send_report", { trigger: trigger ?? "manual" }),
   exportReportBundle: () => invoke<ReportBundleResult>("export_report_bundle"),
   openVictoryLogsFolder: () => invoke<void>("open_victory_logs_folder"),
+  listSessionScreenshots: () => invoke<ScreenshotInfo[]>("list_session_screenshots"),
+  captureScreenshot: () => invoke<ScreenshotInfo>("capture_screenshot"),
+  copyScreenshotToClipboard: (path: string) =>
+    invoke<void>("copy_screenshot_to_clipboard", { path }),
+  openScreenshotsFolder: () => invoke<void>("open_screenshots_folder"),
 
   pickFolder: async (title: string): Promise<string | null> => {
     const selected = await openDialog({ directory: true, multiple: false, title });
@@ -131,4 +137,7 @@ export const api = {
 
   onPreloadProgress: (cb: (ev: PreloadProgressPayload | null) => void): Promise<UnlistenFn> =>
     listen<PreloadProgressPayload | null>("preload-progress", (e) => cb(e.payload)),
+
+  onScreenshotCaptured: (cb: (shot: ScreenshotInfo) => void): Promise<UnlistenFn> =>
+    listen<ScreenshotInfo>("screenshot-captured", (e) => cb(e.payload)),
 };
