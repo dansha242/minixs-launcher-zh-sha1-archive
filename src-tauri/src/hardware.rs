@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 
-use crate::config::LaunchSettings;
+use crate::config::{LaunchProfile, LaunchSettings};
+
+/// Reserved profile ID for the built-in PortWatch Lab benchmark & evidence report preset.
+pub const PORTWATCH_LAB_PROFILE_ID: &str = "portwatch-lab";
 
 /// Matches `victory play`'s low-VRAM threshold (9216 MiB = 9 GiB, catching 8 GB cards).
 pub const LOW_VRAM_THRESHOLD_MB: u64 = 9216;
@@ -290,6 +293,54 @@ pub fn recommend_settings(hw: &HardwareInfo) -> HardwareRecommendation {
     }
 }
 
+/// Builds the exact settings required by PortWatch Lab's "Report a test" specification:
+/// - Render 2560x1440 -> Output 3840x2160 (`series-x` + `--res 4k`)
+/// - Upscaler on Quality (`DLSS Quality` on NVIDIA RTX, `FSR` 67% on AMD/Intel)
+/// - Frame Generation strictly Off (no DLSS FG / FSR FG / framegen-ready)
+/// - Fullscreen On (`3840x2160` output) + F3 FPS Overlay On (`VICTORY_OVERLAY=1`)
+/// - Uncapped FPS (`1000`) + DRED Off (accurate performance telemetry)
+pub fn portwatch_lab_settings(hw: &HardwareInfo) -> LaunchSettings {
+    let mut settings = LaunchSettings::default();
+    settings.console_profile = "series-x".to_owned();
+    settings.resolution = "4k".to_owned();
+    if hw.gpu.supports_dlss {
+        settings.upscaler = "dlss".to_owned();
+        settings.dlss_mode = "quality".to_owned();
+    } else {
+        settings.upscaler = "fsr".to_owned();
+        settings.dlss_mode = "off".to_owned();
+    }
+    settings.frame_gen = "off".to_owned();
+    settings.frame_gen_type = "auto".to_owned();
+    settings.frame_gen_ready = false;
+    settings.ray_tracing = false;
+    settings.fullscreen = true;
+    settings.stats_overlay = true;
+    settings.fps_limit = 1000;
+    settings.dred_mode = "off".to_owned();
+    settings.log_level = "info".to_owned();
+    settings.skip_intro = false;
+    settings.extra_vars = Vec::new();
+    settings
+}
+
+/// Returns the built-in **PortWatch Lab Report** launch profile tailored to the detected GPU.
+pub fn portwatch_lab_profile(hw: &HardwareInfo) -> LaunchProfile {
+    let upscaler_label = if hw.gpu.supports_dlss {
+        "DLSS Quality"
+    } else {
+        "FSR Quality (67%)"
+    };
+    LaunchProfile {
+        id: PORTWATCH_LAB_PROFILE_ID.to_owned(),
+        name: "PortWatch Lab Report".to_owned(),
+        description: format!(
+            "Exact PortWatch Lab test specs: 1440p -> 4K (3840x2160), {upscaler_label}, Frame Gen Off, Fullscreen, F3 FPS Overlay On, DRED Off, Uncapped FPS."
+        ),
+        settings: portwatch_lab_settings(hw),
+    }
+}
+
 #[cfg(windows)]
 pub fn detect_hardware() -> HardwareInfo {
     let all_gpus = enumerate_dxgi_gpus();
@@ -518,5 +569,33 @@ mod tests {
         assert_eq!(format_gb_label(16303), "16 GB");
         assert_eq!(format_gb_label(12288), "12 GB");
         assert_eq!(format_gb_label(32690), "32 GB");
+    }
+
+    #[test]
+    fn portwatch_lab_profile_matches_exact_1440p_to_4k_quality_no_fg_specs() {
+        let nv = fake_hw("NVIDIA GeForce RTX 4060 Ti", 0x10DE, 8192, 26100);
+        let nv_prof = portwatch_lab_profile(&nv);
+        assert_eq!(nv_prof.id, PORTWATCH_LAB_PROFILE_ID);
+        assert_eq!(nv_prof.settings.console_profile, "series-x");
+        assert_eq!(nv_prof.settings.resolution, "4k");
+        assert_eq!(nv_prof.settings.upscaler, "dlss");
+        assert_eq!(nv_prof.settings.dlss_mode, "quality");
+        assert_eq!(nv_prof.settings.frame_gen, "off");
+        assert!(!nv_prof.settings.frame_gen_ready);
+        assert!(!nv_prof.settings.ray_tracing);
+        assert!(nv_prof.settings.fullscreen);
+        assert!(nv_prof.settings.stats_overlay);
+        assert_eq!(nv_prof.settings.fps_limit, 1000);
+        assert_eq!(nv_prof.settings.dred_mode, "off");
+
+        let amd = fake_hw("AMD Radeon RX 7900 XTX", 0x1002, 24576, 26100);
+        let amd_prof = portwatch_lab_profile(&amd);
+        assert_eq!(amd_prof.settings.console_profile, "series-x");
+        assert_eq!(amd_prof.settings.resolution, "4k");
+        assert_eq!(amd_prof.settings.upscaler, "fsr");
+        assert_eq!(amd_prof.settings.dlss_mode, "off");
+        assert_eq!(amd_prof.settings.frame_gen, "off");
+        assert!(amd_prof.settings.fullscreen);
+        assert!(amd_prof.settings.stats_overlay);
     }
 }

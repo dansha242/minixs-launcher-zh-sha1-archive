@@ -326,6 +326,18 @@ export function PlayView({
         </div>
       </section>
 
+      {config.active_profile_id === "portwatch-lab" && (
+        <div style={{ padding: "10px 24px 0" }}>
+          <div className="notice-strip" style={{ justifyContent: "space-between", gap: 12 }}>
+            <span>
+              <strong>PortWatch Lab Report</strong> (1440p &rarr; 4K · Quality · Frame Gen Off · F3 FPS Overlay On) — press{" "}
+              <strong className="mono">F12</strong> in-world for a 3840&times;2160 screenshot for{" "}
+              <span className="mono">#evidence</span> (use NVIDIA DSR / AMD VSR + 3840&times;2160 Windows resolution on 1080p/1440p screens).
+            </span>
+          </div>
+        </div>
+      )}
+
       {preloadProgress?.active && (
         <div style={{ padding: "12px 24px 0" }}>
           <PreloadProgressBar

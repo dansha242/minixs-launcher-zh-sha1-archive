@@ -18,12 +18,15 @@ use tokio::sync::Mutex;
 
 use crate::config::{
     build_play_args_with_prefix, build_storage_env, config_file_path, default_cache_dir,
-    default_data_dir, discover_save_folders, effective_env_prefix, is_minivi_or_launcher_exe_name,
-    is_shader_cache_cold_for_build, load_config_from, sanitize_extra_vars, save_config_to,
-    sync_victory_menu_file, victory_home_dir, LaunchProfile, LaunchSettings, LauncherConfig,
-    SaveFolderInfo,
+    default_data_dir, discover_save_folders, effective_env_prefix, ensure_builtin_profiles,
+    is_minivi_or_launcher_exe_name, is_shader_cache_cold_for_build, load_config_from,
+    sanitize_extra_vars, save_config_to, sync_victory_menu_file, victory_home_dir, LaunchProfile,
+    LaunchSettings, LauncherConfig, SaveFolderInfo,
 };
-use crate::hardware::{detect_hardware, recommend_settings, HardwareInfo, HardwareRecommendation};
+use crate::hardware::{
+    detect_hardware, portwatch_lab_profile, portwatch_lab_settings, recommend_settings,
+    HardwareInfo, HardwareRecommendation, PORTWATCH_LAB_PROFILE_ID,
+};
 use crate::logs::{
     analyze_log, list_victory_logs, read_log_for_analysis, read_log_tail, LogAnalysis,
     LogFileSummary,
@@ -337,8 +340,11 @@ async fn delete_profile(
     state: State<'_, AppState>,
 ) -> Result<LauncherConfig, String> {
     let mut cfg = state.config.lock().await;
-    if cfg.profiles.len() <= 1 || profile_id == "default" {
-        return Err("Cannot delete the default profile.".to_owned());
+    if cfg.profiles.len() <= 1
+        || profile_id == "default"
+        || profile_id == PORTWATCH_LAB_PROFILE_ID
+    {
+        return Err("Cannot delete a built-in profile.".to_owned());
     }
     cfg.profiles.retain(|p| p.id != profile_id);
     if cfg.active_profile_id == profile_id {
@@ -354,7 +360,19 @@ async fn delete_profile(
 #[tauri::command]
 async fn reset_to_recommended(state: State<'_, AppState>) -> Result<LauncherConfig, String> {
     let mut cfg = state.config.lock().await;
-    let rec = state.recommendation.settings.clone();
+    let prev_mnk = cfg.launch_settings.mouse_keyboard;
+    let prev_cache = cfg.launch_settings.cache_dir.clone();
+    let prev_data = cfg.launch_settings.data_dir.clone();
+
+    let mut rec = if cfg.active_profile_id == PORTWATCH_LAB_PROFILE_ID {
+        portwatch_lab_settings(&state.hardware)
+    } else {
+        state.recommendation.settings.clone()
+    };
+    rec.mouse_keyboard = prev_mnk;
+    rec.cache_dir = prev_cache;
+    rec.data_dir = prev_data;
+
     cfg.launch_settings = rec.clone();
     cfg.auto_settings_applied = true;
     let active_pid = cfg.active_profile_id.clone();
@@ -373,8 +391,7 @@ async fn set_input_mode_preference(
     let mut cfg = state.config.lock().await;
     cfg.launch_settings.mouse_keyboard = mouse_keyboard;
     cfg.input_mode_chosen = true;
-    let active_pid = cfg.active_profile_id.clone();
-    if let Some(p) = cfg.profiles.iter_mut().find(|p| p.id == active_pid) {
+    for p in &mut cfg.profiles {
         p.settings.mouse_keyboard = mouse_keyboard;
     }
     let _ = sync_victory_menu_file(&victory_home_dir(), &cfg.launch_settings);
@@ -950,12 +967,19 @@ pub fn run() {
     let hardware = detect_hardware();
     let recommendation = recommend_settings(&hardware);
     let mut cfg = load_config_from(&config_file_path());
+    let mut dirty = false;
     if !cfg.auto_settings_applied {
         cfg.launch_settings = recommendation.settings.clone();
         cfg.auto_settings_applied = true;
         if let Some(default_p) = cfg.profiles.iter_mut().find(|p| p.id == "default") {
             default_p.settings = recommendation.settings.clone();
         }
+        dirty = true;
+    }
+    if ensure_builtin_profiles(&mut cfg, portwatch_lab_profile(&hardware)) {
+        dirty = true;
+    }
+    if dirty {
         let _ = save_config_to(&config_file_path(), &cfg);
     }
 

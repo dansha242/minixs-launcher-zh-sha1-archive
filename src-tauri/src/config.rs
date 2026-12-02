@@ -319,6 +319,26 @@ impl LauncherConfig {
     }
 }
 
+/// Ensures built-in profiles (such as `portwatch-lab`) exist in `cfg.profiles` for both fresh
+/// installs and existing users upgrading from older launcher versions, inheriting the user's
+/// current input/storage preferences (`mouse_keyboard`, `cache_dir`, `data_dir`).
+pub fn ensure_builtin_profiles(cfg: &mut LauncherConfig, mut builtin: LaunchProfile) -> bool {
+    if cfg.profiles.iter().any(|p| p.id == builtin.id) {
+        return false;
+    }
+    builtin.settings.mouse_keyboard = cfg.launch_settings.mouse_keyboard;
+    builtin.settings.cache_dir = cfg.launch_settings.cache_dir.clone();
+    builtin.settings.data_dir = cfg.launch_settings.data_dir.clone();
+    let insert_at = cfg
+        .profiles
+        .iter()
+        .position(|p| p.id == "default")
+        .map(|i| i + 1)
+        .unwrap_or(cfg.profiles.len());
+    cfg.profiles.insert(insert_at, builtin);
+    true
+}
+
 /// Records `build_sha` as having completed shader warmup (capped to the 32 most recent builds).
 pub fn record_warmed_build_sha(cfg: &mut LauncherConfig, build_sha: &str) -> bool {
     let sha = build_sha.trim();

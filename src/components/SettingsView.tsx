@@ -169,6 +169,18 @@ export function SettingsView({
     return parts.join(" ");
   })();
 
+  const isPortWatchLab = activeProfileId === "portwatch-lab";
+  const isPortWatchCompliant =
+    settings.console_profile === "series-x" &&
+    settings.resolution === "4k" &&
+    ((settings.upscaler === "dlss" && settings.dlss_mode === "quality") ||
+      settings.upscaler === "fsr") &&
+    settings.frame_gen === "off" &&
+    !settings.frame_gen_ready &&
+    settings.fullscreen &&
+    settings.stats_overlay &&
+    settings.dred_mode === "off";
+
   return (
     <div className="view-pad">
       <div className="view-head">
@@ -192,7 +204,7 @@ export function SettingsView({
           <button type="button" className="btn" onClick={() => setAddingProfile((v) => !v)}>
             New Profile
           </button>
-          {activeProfileId !== "default" && (
+          {activeProfileId !== "default" && activeProfileId !== "portwatch-lab" && (
             <button
               type="button"
               className="icon-btn"
@@ -203,10 +215,41 @@ export function SettingsView({
             </button>
           )}
           <button type="button" className="btn" onClick={onResetRecommended}>
-            Reset Auto
+            {isPortWatchLab ? "Restore Lab Specs" : "Reset Auto"}
           </button>
         </div>
       </div>
+
+      {isPortWatchLab && (
+        <div
+          className={`notice-strip ${isPortWatchCompliant ? "" : "warn"}`}
+          style={{ flexDirection: "column", alignItems: "flex-start", gap: 4 }}
+        >
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", width: "100%", gap: 10 }}>
+            <strong>
+              {isPortWatchCompliant
+                ? "PortWatch Lab Report Specs Active — 1440p → 4K (Render 2560×1440, Output 3840×2160)"
+                : "Modified from PortWatch Lab Specs"}
+            </strong>
+            {!isPortWatchCompliant && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ height: 24, padding: "0 9px", fontSize: 11.5 }}
+                onClick={onResetRecommended}
+              >
+                Restore Exact Specs
+              </button>
+            )}
+          </div>
+          <span style={{ color: "var(--text-secondary)", fontSize: 12 }}>
+            Locked to Quality Upscaler (DLSS/FSR Quality) · Frame Generation Off · Fullscreen · F3 FPS Overlay On · Uncapped FPS · DRED Off · No driver upscaling (RSR/NIS). Toggle Ray Tracing On if submitting a Series X RT test.
+          </span>
+          <span style={{ color: "var(--text-muted)", fontSize: 11.5 }}>
+            On a 1440p or 1080p display, enable NVIDIA DSR (2.25× DL / 4.00×) or AMD VSR and set Windows Display resolution to 3840×2160, then press F12 in-world for a 3840×2160 screenshot for #evidence.
+          </span>
+        </div>
+      )}
 
       {addingProfile && (
         <div className="notice-strip">
