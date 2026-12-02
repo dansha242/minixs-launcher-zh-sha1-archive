@@ -1,6 +1,6 @@
 [package]
 name = "minivi-launcher"
-version = "0.1.16"
+version = "0.1.17"
 description = "Beginner-friendly Windows desktop launcher for MiniVI"
 authors = ["MiniVI Contributors"]
 edition = "2021"

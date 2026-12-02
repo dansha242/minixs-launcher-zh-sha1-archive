@@ -185,8 +185,10 @@ async fn list_save_folders(state: State<'_, AppState>) -> Result<Vec<SaveFolderI
 }
 
 #[tauri::command]
-async fn check_self_update() -> Result<Option<LauncherUpdateInfo>, String> {
-    check_launcher_update().await.map_err(|e| format!("{e:#}"))
+async fn check_self_update(force: Option<bool>) -> Result<Option<LauncherUpdateInfo>, String> {
+    check_launcher_update(force.unwrap_or(false))
+        .await
+        .map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
@@ -475,9 +477,12 @@ async fn set_custom_redactions(
 }
 
 #[tauri::command]
-async fn fetch_releases(state: State<'_, AppState>) -> Result<Vec<MiniViReleaseInfo>, String> {
+async fn fetch_releases(
+    force: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<Vec<MiniViReleaseInfo>, String> {
     let custom_feed = state.config.lock().await.release_feed_url.clone();
-    fetch_minivi_releases(custom_feed.as_deref())
+    fetch_minivi_releases(custom_feed.as_deref(), force.unwrap_or(false))
         .await
         .map_err(|e| format!("{e:#}"))
 }
@@ -506,8 +511,10 @@ async fn install_release(
 }
 
 #[tauri::command]
-async fn fetch_source_commits() -> Result<Vec<SourceCommitInfo>, String> {
-    fetch_recent_commits().await.map_err(|e| format!("{e:#}"))
+async fn fetch_source_commits(force: Option<bool>) -> Result<Vec<SourceCommitInfo>, String> {
+    fetch_recent_commits(force.unwrap_or(false))
+        .await
+        .map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]

@@ -453,16 +453,21 @@ fn touch_cached_entry(url: &str) {
 
 /// Fetches a URL using an in-memory + disk ETag & 5-minute TTL cache so repeated UI refreshes
 /// and `304 Not Modified` responses do not burn GitHub's unauthenticated 60 req/hr quota.
+/// When `force_revalidate` is `true` (e.g. user clicked Refresh / Check for Updates or app startup),
+/// skips the 5-minute TTL and revalidates live via `If-None-Match` (still 0 quota on `304`).
 async fn fetch_url_with_cache(
     client: &reqwest::Client,
     url: &str,
     accept: &str,
+    force_revalidate: bool,
 ) -> std::result::Result<String, CachedFetchError> {
     let now = now_epoch_secs();
     let cached = get_cached_entry(url);
-    if let Some(ref entry) = cached {
-        if now.saturating_sub(entry.fetched_at_epoch_secs) < GITHUB_CACHE_TTL_SECS {
-            return Ok(entry.body.clone());
+    if !force_revalidate {
+        if let Some(ref entry) = cached {
+            if now.saturating_sub(entry.fetched_at_epoch_secs) < GITHUB_CACHE_TTL_SECS {
+                return Ok(entry.body.clone());
+            }
         }
     }
 
@@ -847,12 +852,18 @@ pub fn build_launcher_update_from_tag(
 }
 
 /// Follows a GitHub `/releases/latest` web redirect (zero API quota) to discover the latest tag.
-async fn resolve_latest_release_tag_via_web(latest_web_url: &str) -> Result<(String, String)> {
+async fn resolve_latest_release_tag_via_web(
+    latest_web_url: &str,
+    force_revalidate: bool,
+) -> Result<(String, String)> {
     let cache_key = format!("web-latest:{latest_web_url}");
-    if let Some(entry) = get_cached_entry(&cache_key) {
-        if now_epoch_secs().saturating_sub(entry.fetched_at_epoch_secs) < GITHUB_CACHE_TTL_SECS {
-            if let Some((tag, url)) = entry.body.split_once('\n') {
-                return Ok((tag.to_owned(), url.to_owned()));
+    if !force_revalidate {
+        if let Some(entry) = get_cached_entry(&cache_key) {
+            if now_epoch_secs().saturating_sub(entry.fetched_at_epoch_secs) < GITHUB_CACHE_TTL_SECS
+            {
+                if let Some((tag, url)) = entry.body.split_once('\n') {
+                    return Ok((tag.to_owned(), url.to_owned()));
+                }
             }
         }
     }
@@ -920,7 +931,10 @@ pub fn should_fallback_on_status(status_code: u16) -> bool {
 /// Fetches `v*` releases from `Androtim/MiniVI` using ETag+TTL caching, automatic multi-host
 /// fallback (`custom_feed_url` / `FALLBACK_RELEASE_FEEDS`), and zero-rate-limit GitHub web
 /// fallbacks (`releases.atom` and `/releases/latest` redirect) when `api.github.com` returns 403/429.
-pub async fn fetch_minivi_releases(custom_feed_url: Option<&str>) -> Result<Vec<MiniViReleaseInfo>> {
+pub async fn fetch_minivi_releases(
+    custom_feed_url: Option<&str>,
+    force_revalidate: bool,
+) -> Result<Vec<MiniViReleaseInfo>> {
     let client = reqwest::Client::builder()
         .user_agent(USER_AGENT)
         .timeout(std::time::Duration::from_secs(20))
@@ -951,7 +965,7 @@ pub async fn fetch_minivi_releases(custom_feed_url: Option<&str>) -> Result<Vec<
             "application/json"
         };
 
-        match fetch_url_with_cache(&client, url, accept).await {
+        match fetch_url_with_cache(&client, url, accept, force_revalidate).await {
             Ok(body) => match parse_releases_feed(&body) {
                 Ok(releases) => return Ok(releases),
                 Err(e) => errors.push(format!("{url}: {e}")),
@@ -969,7 +983,14 @@ pub async fn fetch_minivi_releases(custom_feed_url: Option<&str>) -> Result<Vec<
     }
 
     // Zero-rate-limit GitHub web fallback #1: Atom XML feed (`releases.atom`)
-    match fetch_url_with_cache(&client, GITHUB_RELEASES_ATOM, "application/atom+xml, application/xml").await {
+    match fetch_url_with_cache(
+        &client,
+        GITHUB_RELEASES_ATOM,
+        "application/atom+xml, application/xml",
+        force_revalidate,
+    )
+    .await
+    {
         Ok(xml) => {
             let releases = parse_github_releases_atom(&xml);
             if !releases.is_empty() {
@@ -981,7 +1002,7 @@ pub async fn fetch_minivi_releases(custom_feed_url: Option<&str>) -> Result<Vec<
     }
 
     // Zero-rate-limit GitHub web fallback #2: `/releases/latest` HTTP redirect
-    match resolve_latest_release_tag_via_web(GITHUB_RELEASES_LATEST_WEB).await {
+    match resolve_latest_release_tag_via_web(GITHUB_RELEASES_LATEST_WEB, force_revalidate).await {
         Ok((tag, html_url)) if tag.starts_with('v') => {
             return Ok(vec![build_minivi_release_from_tag(
                 &tag,
@@ -1288,14 +1309,21 @@ pub fn find_built_runtime_exe(target_profile_dir: &Path, expected_bin: &str) -> 
 }
 
 /// Queries the latest source commits on `Androtim/MiniVI`.
-pub async fn fetch_recent_commits() -> Result<Vec<SourceCommitInfo>> {
+pub async fn fetch_recent_commits(force_revalidate: bool) -> Result<Vec<SourceCommitInfo>> {
     let client = reqwest::Client::builder()
         .user_agent(USER_AGENT)
         .timeout(std::time::Duration::from_secs(20))
         .build()?;
 
     let mut errors: Vec<String> = Vec::new();
-    match fetch_url_with_cache(&client, GITHUB_COMMITS_API, "application/vnd.github+json").await {
+    match fetch_url_with_cache(
+        &client,
+        GITHUB_COMMITS_API,
+        "application/vnd.github+json",
+        force_revalidate,
+    )
+    .await
+    {
         Ok(body) => match serde_json::from_str::<Vec<GhCommit>>(&body) {
             Ok(commits) => {
                 return Ok(commits
@@ -1331,6 +1359,7 @@ pub async fn fetch_recent_commits() -> Result<Vec<SourceCommitInfo>> {
         &client,
         GITHUB_COMMITS_ATOM,
         "application/atom+xml, application/xml",
+        force_revalidate,
     )
     .await
     {
@@ -1376,7 +1405,9 @@ pub async fn fetch_recent_commits() -> Result<Vec<SourceCommitInfo>> {
 
 /// Checks `Androtim/MiniVI-Launcher` GitHub Releases for a newer version of the Launcher app itself,
 /// using ETag+TTL caching and falling back to `/releases/latest` redirect when `api.github.com` is rate-limited.
-pub async fn check_launcher_update() -> Result<Option<LauncherUpdateInfo>> {
+pub async fn check_launcher_update(
+    force_revalidate: bool,
+) -> Result<Option<LauncherUpdateInfo>> {
     let client = reqwest::Client::builder()
         .user_agent(USER_AGENT)
         .timeout(std::time::Duration::from_secs(12))
@@ -1389,6 +1420,7 @@ pub async fn check_launcher_update() -> Result<Option<LauncherUpdateInfo>> {
         &client,
         LAUNCHER_LATEST_RELEASE_API,
         "application/vnd.github+json",
+        force_revalidate,
     )
     .await
     {
@@ -1435,7 +1467,7 @@ pub async fn check_launcher_update() -> Result<Option<LauncherUpdateInfo>> {
 
     // Zero-rate-limit fallback: follow `https://github.com/Androtim/MiniVI-Launcher/releases/latest`
     if let Ok((tag, release_url)) =
-        resolve_latest_release_tag_via_web(LAUNCHER_RELEASES_LATEST_WEB).await
+        resolve_latest_release_tag_via_web(LAUNCHER_RELEASES_LATEST_WEB, force_revalidate).await
     {
         return Ok(Some(build_launcher_update_from_tag(
             &tag,
@@ -2850,7 +2882,7 @@ mod tests {
             "unexpected setup URL: {setup_url}"
         );
 
-        let update_info = check_launcher_update()
+        let update_info = check_launcher_update(true)
             .await
             .expect("check_launcher_update live call")
             .expect("expected Some(LauncherUpdateInfo)");
@@ -2911,9 +2943,10 @@ mod tests {
         assert!(atom_commits[0].short_sha.len() == 7);
 
         // 5. Live `/releases/latest` redirect fallback
-        let (web_tag, web_url) = resolve_latest_release_tag_via_web(LAUNCHER_RELEASES_LATEST_WEB)
-            .await
-            .expect("resolve latest launcher tag via web redirect");
+        let (web_tag, web_url) =
+            resolve_latest_release_tag_via_web(LAUNCHER_RELEASES_LATEST_WEB, true)
+                .await
+                .expect("resolve latest launcher tag via web redirect");
         assert!(web_tag.starts_with('v'), "expected v* tag, got {web_tag}");
         let web_upd = build_launcher_update_from_tag(&web_tag, &web_url, "installed");
         assert!(

@@ -30,7 +30,8 @@ import type {
 export const api = {
   getBootstrapState: () => invoke<BootstrapState>("get_bootstrap_state"),
   listSaveFolders: () => invoke<SaveFolderInfo[]>("list_save_folders"),
-  checkSelfUpdate: () => invoke<LauncherUpdateInfo | null>("check_self_update"),
+  checkSelfUpdate: (force = false) =>
+    invoke<LauncherUpdateInfo | null>("check_self_update", { force }),
   installSelfUpdate: (update: LauncherUpdateInfo) =>
     invoke<void>("install_self_update", { update }),
   refreshPreflight: () => invoke<PreflightReport>("refresh_preflight"),
@@ -61,10 +62,11 @@ export const api = {
   setCustomRedactions: (terms: string[]) =>
     invoke<LauncherConfig>("set_custom_redactions", { terms }),
 
-  fetchReleases: () => invoke<MiniViReleaseInfo[]>("fetch_releases"),
+  fetchReleases: (force = false) => invoke<MiniViReleaseInfo[]>("fetch_releases", { force }),
   installRelease: (release: MiniViReleaseInfo) =>
     invoke<ConfigAndPreflight>("install_release", { release }),
-  fetchSourceCommits: () => invoke<SourceCommitInfo[]>("fetch_source_commits"),
+  fetchSourceCommits: (force = false) =>
+    invoke<SourceCommitInfo[]>("fetch_source_commits", { force }),
   buildFromSource: (profile: "release" | "diag") =>
     invoke<ConfigAndPreflight>("build_from_source", { profile }),
   addLocalBuild: (exePath: string, label?: string) =>

@@ -75,11 +75,11 @@ export default function App() {
     }, 4200);
   }, []);
 
-  const refreshReleases = useCallback(async () => {
+  const refreshReleases = useCallback(async (force = false) => {
     setReleasesLoading(true);
     setReleasesError(null);
     try {
-      const list = await api.fetchReleases();
+      const list = await api.fetchReleases(force);
       setReleases(list);
     } catch (e) {
       setReleasesError(String(e));
@@ -88,11 +88,11 @@ export default function App() {
     }
   }, []);
 
-  const refreshCommits = useCallback(async () => {
+  const refreshCommits = useCallback(async (force = false) => {
     setCommitsLoading(true);
     setCommitsError(null);
     try {
-      const list = await api.fetchSourceCommits();
+      const list = await api.fetchSourceCommits(force);
       setCommits(list);
     } catch (e) {
       setCommitsError(String(e));
@@ -114,11 +114,15 @@ export default function App() {
     let active = true;
     const unlisteners: (() => void)[] = [];
 
-    const silentCheckForUpdate = async (allowAutoInstall: boolean, autoInstallEnabled: boolean) => {
+    const silentCheckForUpdate = async (
+      allowAutoInstall: boolean,
+      autoInstallEnabled: boolean,
+      forceRevalidate = false
+    ) => {
       if (selfUpdateLockRef.current) return;
       lastUpdateCheckRef.current = Date.now();
       try {
-        const u = await api.checkSelfUpdate();
+        const u = await api.checkSelfUpdate(forceRevalidate);
         if (!active) return;
         if (u?.update_available) {
           setLauncherUpdate(u);
@@ -171,7 +175,7 @@ export default function App() {
         if (active) setLoadError(String(e));
       }
 
-      silentCheckForUpdate(isIdle, autoUpdateEnabled);
+      silentCheckForUpdate(isIdle, autoUpdateEnabled, true);
 
       unlisteners.push(
         await api.onProcessLog((line) => {
@@ -616,7 +620,7 @@ export default function App() {
   const handleCheckSelfUpdate = async () => {
     setCheckingUpdate(true);
     try {
-      const info = await api.checkSelfUpdate();
+      const info = await api.checkSelfUpdate(true);
       if (info?.update_available) {
         setLauncherUpdate(info);
         showToast(`MiniVI Launcher v${info.latest_version} is available.`);
@@ -731,9 +735,9 @@ export default function App() {
               onSelectProfile={handleSelectProfile}
               onAddLocalBuild={handleAddLocalBuild}
               onRemoveBuild={handleRemoveBuild}
-              onFetchReleases={refreshReleases}
+              onFetchReleases={() => refreshReleases(true)}
               onInstallRelease={handleInstallRelease}
-              onFetchCommits={refreshCommits}
+              onFetchCommits={() => refreshCommits(true)}
               onBuildFromSource={handleBuildFromSource}
               onRefreshToolchain={handleRefreshToolchain}
               onOpenExternalUrl={(url) => api.openExternalUrl(url).catch(() => {})}
