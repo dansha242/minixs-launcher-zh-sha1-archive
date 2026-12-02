@@ -46,6 +46,7 @@ export interface LaunchSettings {
   stats_overlay: boolean;
   fps_limit: number;
   preload_before_launch: boolean;
+  auto_preload_first_run: boolean;
   dred_mode: "off" | "light" | "full" | string;
   log_level: "info" | "debug" | "trace" | string;
   gpu_adapter: string | null;
@@ -148,6 +149,7 @@ export interface ProcessLogLine {
 
 export interface PreloadProgressPayload {
   active: boolean;
+  is_first_run_warmup: boolean;
   stage_index: number;
   stage_total: number;
   stage_label: string;

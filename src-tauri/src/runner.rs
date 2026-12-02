@@ -42,6 +42,7 @@ pub struct ProcessLogLine {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PreloadProgressPayload {
     pub active: bool,
+    pub is_first_run_warmup: bool,
     pub stage_index: u8,
     pub stage_total: u8,
     pub stage_label: String,
@@ -55,9 +56,10 @@ pub struct PreloadProgressPayload {
 }
 
 impl PreloadProgressPayload {
-    pub fn initial() -> Self {
+    pub fn initial(is_first_run_warmup: bool) -> Self {
         Self {
             active: true,
+            is_first_run_warmup,
             stage_index: 1,
             stage_total: 3,
             stage_label: "Scanning & translating shaders".to_owned(),
@@ -72,11 +74,21 @@ impl PreloadProgressPayload {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct PendingPlayLaunch {
+    pub exe_path: std::path::PathBuf,
+    pub args: Vec<String>,
+    pub extra_env: Vec<(String, String)>,
+    pub task_label: String,
+}
+
 pub struct RunnerState {
     pub status: ProcessStatusPayload,
     pub active_pid: Option<u32>,
     pub session_logs: Vec<ProcessLogLine>,
     pub preload_progress: Option<PreloadProgressPayload>,
+    pub pending_play: Option<PendingPlayLaunch>,
+    pub skipping_warmup: bool,
 }
 
 impl Default for RunnerState {
@@ -91,6 +103,8 @@ impl Default for RunnerState {
             active_pid: None,
             session_logs: Vec::new(),
             preload_progress: None,
+            pending_play: None,
+            skipping_warmup: false,
         }
     }
 }
@@ -190,12 +204,13 @@ fn estimate_eta(elapsed_secs: u64, pct: f64) -> Option<u64> {
 /// plus generic `done/total (pct%)` fallback.
 pub fn parse_preload_progress(
     raw_line: &str,
-    _prev: Option<&PreloadProgressPayload>,
+    prev: Option<&PreloadProgressPayload>,
 ) -> Option<PreloadProgressPayload> {
     let line = raw_line.trim();
     if line.is_empty() {
         return None;
     }
+    let is_first_run_warmup = prev.is_some_and(|p| p.is_first_run_warmup);
 
     // Stage 1: Translating shaders progress
     if let Some(c) = preload_shader_progress_re().captures(line) {
@@ -208,6 +223,7 @@ pub fn parse_preload_progress(
         let pct = (if bytes_pct > 0.0 { bytes_pct } else { file_pct }).clamp(0.0, 100.0);
         return Some(PreloadProgressPayload {
             active: true,
+            is_first_run_warmup,
             stage_index: 1,
             stage_total: 3,
             stage_label: "Translating shaders".to_owned(),
@@ -228,6 +244,7 @@ pub fn parse_preload_progress(
         let secs: u64 = c[3].parse().ok()?;
         return Some(PreloadProgressPayload {
             active: true,
+            is_first_run_warmup,
             stage_index: 1,
             stage_total: 3,
             stage_label: "Shaders translated".to_owned(),
@@ -249,6 +266,7 @@ pub fn parse_preload_progress(
         let pct = if to_make == 0 { 100.0 } else { 0.0 };
         return Some(PreloadProgressPayload {
             active: true,
+            is_first_run_warmup,
             stage_index: 2,
             stage_total: 3,
             stage_label: "Building GPU pipelines".to_owned(),
@@ -278,6 +296,7 @@ pub fn parse_preload_progress(
         };
         return Some(PreloadProgressPayload {
             active: true,
+            is_first_run_warmup,
             stage_index: 2,
             stage_total: 3,
             stage_label: "Building GPU pipelines".to_owned(),
@@ -297,6 +316,7 @@ pub fn parse_preload_progress(
         let secs: u64 = c[2].parse().ok()?;
         return Some(PreloadProgressPayload {
             active: true,
+            is_first_run_warmup,
             stage_index: 2,
             stage_total: 3,
             stage_label: "GPU pipelines built".to_owned(),
@@ -316,6 +336,7 @@ pub fn parse_preload_progress(
         let pct = if total == 0 { 100.0 } else { 0.0 };
         return Some(PreloadProgressPayload {
             active: true,
+            is_first_run_warmup,
             stage_index: 3,
             stage_total: 3,
             stage_label: "Packing pipeline library".to_owned(),
@@ -345,6 +366,7 @@ pub fn parse_preload_progress(
         };
         return Some(PreloadProgressPayload {
             active: true,
+            is_first_run_warmup,
             stage_index: 3,
             stage_total: 3,
             stage_label: "Packing pipeline library".to_owned(),
@@ -365,6 +387,7 @@ pub fn parse_preload_progress(
         let secs: u64 = c[3].parse().ok()?;
         return Some(PreloadProgressPayload {
             active: true,
+            is_first_run_warmup,
             stage_index: 3,
             stage_total: 3,
             stage_label: "Pipeline library ready".to_owned(),
@@ -385,6 +408,7 @@ pub fn parse_preload_progress(
         let pct: f64 = c[3].parse::<f64>().ok()?.clamp(0.0, 100.0);
         return Some(PreloadProgressPayload {
             active: true,
+            is_first_run_warmup,
             stage_index: 1,
             stage_total: 1,
             stage_label: "Preloading shaders".to_owned(),
@@ -503,6 +527,35 @@ pub async fn spawn_managed_process(
     task_label: String,
     clear_logs: bool,
 ) -> Result<()> {
+    spawn_managed_process_with_followup(
+        app,
+        runner,
+        exe_path,
+        args,
+        extra_env,
+        phase,
+        task_label,
+        clear_logs,
+        None,
+    )
+    .await
+}
+
+/// Spawns a managed process with an optional follow-up `PendingPlayLaunch` that auto-launches
+/// as soon as first-time shader warmup completes cleanly (or immediately when the user clicks Skip).
+#[allow(clippy::too_many_arguments)]
+pub async fn spawn_managed_process_with_followup(
+    app: AppHandle,
+    runner: SharedRunner,
+    exe_path: std::path::PathBuf,
+    args: Vec<String>,
+    extra_env: Vec<(String, String)>,
+    phase: ProcessPhase,
+    task_label: String,
+    clear_logs: bool,
+    followup_play: Option<PendingPlayLaunch>,
+) -> Result<()> {
+    let is_first_run_warmup = followup_play.is_some();
     {
         let mut guard = runner.lock().await;
         if guard.active_pid.is_some() {
@@ -511,6 +564,9 @@ pub async fn spawn_managed_process(
         if clear_logs {
             guard.session_logs.clear();
         }
+        guard.pending_play = followup_play;
+        guard.skipping_warmup = false;
+
         let start_line = ProcessLogLine {
             timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
             stream: "launcher".to_owned(),
@@ -523,12 +579,16 @@ pub async fn spawn_managed_process(
             phase: phase.clone(),
             task_label: task_label.clone(),
             exit_code: None,
-            message: format!("{task_label} in progress..."),
+            message: if is_first_run_warmup {
+                "First-time shader warmup (one-time, prevents gameplay freezes)...".to_owned()
+            } else {
+                format!("{task_label} in progress...")
+            },
         };
         let _ = app.emit("process-status", &guard.status);
 
         if phase == ProcessPhase::Preloading {
-            let init = PreloadProgressPayload::initial();
+            let init = PreloadProgressPayload::initial(is_first_run_warmup);
             guard.preload_progress = Some(init.clone());
             let _ = app.emit("preload-progress", Some(&init));
         } else {
@@ -643,58 +703,160 @@ pub async fn spawn_managed_process(
         let _ = out_task.await;
         let _ = err_task.await;
 
-        let mut guard = runner.lock().await;
-        guard.active_pid = None;
-        guard.preload_progress = None;
-        let _ = app.emit("preload-progress", Option::<&PreloadProgressPayload>::None);
+        let auto_launch_next: Option<PendingPlayLaunch>;
+        {
+            let mut guard = runner.lock().await;
+            guard.active_pid = None;
+            guard.preload_progress = None;
+            let _ = app.emit("preload-progress", Option::<&PreloadProgressPayload>::None);
 
-        let (final_phase, exit_code, message) = match wait_result {
-            Ok(st) if st.success() => (
-                ProcessPhase::ExitedOk,
-                st.code(),
-                format!("{task_label} finished cleanly."),
-            ),
-            Ok(st) => {
-                let code = st.code().unwrap_or(-1);
-                (
-                    ProcessPhase::ExitedWithError,
-                    Some(code),
-                    format!(
-                        "{task_label} exited with code {code}. Open Logs & Report for diagnosis."
-                    ),
-                )
+            // If `skip_warmup_and_launch` terminated this preload intentionally, stay quiet
+            // so the caller immediately transitions into launching the game without an error flash.
+            if guard.skipping_warmup {
+                return;
             }
-            Err(e) => (
-                ProcessPhase::ExitedWithError,
-                Some(-1),
-                format!("Process error: {e}"),
-            ),
-        };
 
-        let end_line = ProcessLogLine {
-            timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
-            stream: "launcher".to_owned(),
-            text: format!("[launcher] {message}"),
-        };
-        guard.session_logs.push(end_line.clone());
-        let _ = app.emit("process-log", &end_line);
+            let succeeded = matches!(&wait_result, Ok(st) if st.success());
+            if succeeded {
+                auto_launch_next = guard.pending_play.take();
+            } else {
+                guard.pending_play = None;
+                auto_launch_next = None;
+            }
 
-        guard.status = ProcessStatusPayload {
-            phase: final_phase,
-            task_label,
-            exit_code,
-            message,
-        };
-        let _ = app.emit("process-status", &guard.status);
+            if auto_launch_next.is_some() {
+                let done_line = ProcessLogLine {
+                    timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
+                    stream: "launcher".to_owned(),
+                    text: "[launcher] First-time shader warmup finished — launching game now."
+                        .to_owned(),
+                };
+                guard.session_logs.push(done_line.clone());
+                let _ = app.emit("process-log", &done_line);
+            } else {
+                let (final_phase, exit_code, message) = match wait_result {
+                    Ok(st) if st.success() => (
+                        ProcessPhase::ExitedOk,
+                        st.code(),
+                        format!("{task_label} finished cleanly."),
+                    ),
+                    Ok(st) => {
+                        let code = st.code().unwrap_or(-1);
+                        (
+                            ProcessPhase::ExitedWithError,
+                            Some(code),
+                            format!(
+                                "{task_label} exited with code {code}. Open Logs & Report for diagnosis."
+                            ),
+                        )
+                    }
+                    Err(e) => (
+                        ProcessPhase::ExitedWithError,
+                        Some(-1),
+                        format!("Process error: {e}"),
+                    ),
+                };
+
+                let end_line = ProcessLogLine {
+                    timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
+                    stream: "launcher".to_owned(),
+                    text: format!("[launcher] {message}"),
+                };
+                guard.session_logs.push(end_line.clone());
+                let _ = app.emit("process-log", &end_line);
+
+                guard.status = ProcessStatusPayload {
+                    phase: final_phase,
+                    task_label,
+                    exit_code,
+                    message,
+                };
+                let _ = app.emit("process-status", &guard.status);
+            }
+        }
+
+        if let Some(play) = auto_launch_next {
+            let _ = Box::pin(spawn_managed_process(
+                app,
+                runner,
+                play.exe_path,
+                play.args,
+                play.extra_env,
+                ProcessPhase::Running,
+                play.task_label,
+                false,
+            ))
+            .await;
+        }
     });
 
     Ok(())
 }
 
+/// Stops an in-progress first-time shader warmup and immediately launches the queued game run.
+/// Shaders already translated during the partial warmup remain saved in cache.
+pub async fn skip_warmup_and_launch(app: AppHandle, runner: SharedRunner) -> Result<()> {
+    let (pid, pending) = {
+        let mut guard = runner.lock().await;
+        let pending = guard
+            .pending_play
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("No first-time shader warmup is currently running."))?;
+        guard.skipping_warmup = true;
+        guard.preload_progress = None;
+        let _ = app.emit("preload-progress", Option::<&PreloadProgressPayload>::None);
+        (guard.active_pid, pending)
+    };
+
+    if let Some(pid) = pid {
+        #[cfg(windows)]
+        {
+            let mut kill = Command::new("taskkill");
+            kill.args(["/PID", &pid.to_string(), "/T", "/F"])
+                .creation_flags(CREATE_NO_WINDOW);
+            let _ = kill.status().await;
+        }
+        // Wait briefly for the preload exit task to release `active_pid`.
+        for _ in 0..20 {
+            if runner.lock().await.active_pid.is_none() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    }
+
+    {
+        let mut guard = runner.lock().await;
+        guard.active_pid = None;
+        guard.skipping_warmup = false;
+        let skip_line = ProcessLogLine {
+            timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
+            stream: "launcher".to_owned(),
+            text: "[launcher] First-time shader warmup skipped — launching game now (translated shaders stay cached).".to_owned(),
+        };
+        guard.session_logs.push(skip_line.clone());
+        let _ = app.emit("process-log", &skip_line);
+    }
+
+    spawn_managed_process(
+        app,
+        runner,
+        pending.exe_path,
+        pending.args,
+        pending.extra_env,
+        ProcessPhase::Running,
+        pending.task_label,
+        false,
+    )
+    .await
+}
+
 /// Stops the currently running managed process tree (Windows `taskkill /PID <pid> /T /F`).
 pub async fn stop_active_process(app: &AppHandle, runner: &SharedRunner) -> Result<()> {
     let pid = {
-        let guard = runner.lock().await;
+        let mut guard = runner.lock().await;
+        guard.pending_play = None;
+        guard.skipping_warmup = false;
         guard.active_pid
     };
     let Some(pid) = pid else {

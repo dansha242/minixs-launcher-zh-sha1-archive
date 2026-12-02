@@ -198,7 +198,9 @@ export default function App() {
 
             // Opt-in automatic sanitized report submission after gameplay runs exit
             const isHelper =
-              status.task_label.includes("get-") || status.task_label.includes("preload");
+              status.task_label.includes("get-") ||
+              status.task_label.includes("preload") ||
+              status.task_label.toLowerCase().includes("warmup");
             if (autoSendReportsRef.current && !isHelper) {
               const trigger =
                 status.phase === "exited_with_error" ? "auto_crash" : "auto_exit";
@@ -471,6 +473,15 @@ export default function App() {
     }
   };
 
+  const handleSkipWarmup = async () => {
+    try {
+      await api.skipFirstRunWarmup();
+      showToast("Skipping shader warmup — launching game now.");
+    } catch (e) {
+      showToast(`Could not skip warmup: ${e}`);
+    }
+  };
+
   const handleUpdateSettings = async (next: LaunchSettings) => {
     setState((prev) =>
       prev ? { ...prev, config: { ...prev.config, launch_settings: next } } : prev
@@ -651,6 +662,7 @@ export default function App() {
               launcherUpdateProgress={launcherUpdateProgress}
               onInstallSelfUpdate={handleInstallSelfUpdate}
               onLaunchPlay={handleLaunchPlay}
+              onSkipWarmup={handleSkipWarmup}
               onStopProcess={handleStopProcess}
               onSelectBuild={handleSelectBuild}
               onSelectProfile={handleSelectProfile}
@@ -681,6 +693,7 @@ export default function App() {
                 showToast("Preflight updated.");
               }}
               onRunHelper={handleRunHelper}
+              onSkipWarmup={handleSkipWarmup}
               onStopProcess={handleStopProcess}
             />
           )}

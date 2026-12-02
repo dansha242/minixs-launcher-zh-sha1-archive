@@ -41,6 +41,8 @@ pub struct LaunchSettings {
     pub fps_limit: u32,
     /// Runs `MiniVI.exe preload` before launching (`--preload`).
     pub preload_before_launch: bool,
+    /// Automatically runs one-time shader warmup on Play when the shader cache is empty/missing (default `true`).
+    pub auto_preload_first_run: bool,
     /// GPU crash breadcrumb diagnostics: `"off"`, `"light"`, or `"full"`.
     pub dred_mode: String,
     /// Runtime log verbosity: `"info"`, `"debug"`, or `"trace"`.
@@ -77,6 +79,7 @@ impl Default for LaunchSettings {
             stats_overlay: false,
             fps_limit: 1000,
             preload_before_launch: false,
+            auto_preload_first_run: true,
             dred_mode: "off".to_owned(),
             log_level: "info".to_owned(),
             gpu_adapter: None,
@@ -219,6 +222,42 @@ pub fn resolve_cache_dir(runtime_home: &Path, settings: &LaunchSettings) -> Path
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| default_cache_dir(runtime_home))
+}
+
+fn dir_has_any_file(root: &Path, depth: u8) -> bool {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
+        if ft.is_file() {
+            return true;
+        }
+        if ft.is_dir() && depth > 0 && dir_has_any_file(&entry.path(), depth - 1) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns `true` when the shader cache directory (`<cache_dir>\shaders`) is missing or empty,
+/// meaning first-time shader warmup (`MiniVI.exe preload`) has not warmed shaders yet.
+pub fn is_shader_cache_cold(runtime_home: &Path, settings: &LaunchSettings) -> bool {
+    let cache_dir = resolve_cache_dir(runtime_home, settings);
+    let shaders_dir = cache_dir.join("shaders");
+    if shaders_dir.is_dir() && dir_has_any_file(&shaders_dir, 2) {
+        return false;
+    }
+    // Also recognize legacy/alternative cache layouts if files exist directly inside `<cache_dir>`.
+    if cache_dir.is_dir() && dir_has_any_file(&cache_dir, 1) {
+        return false;
+    }
+    true
 }
 
 /// Resolves the active saves/data directory (`settings.data_dir` or `%LOCALAPPDATA%\victory\data`).
@@ -832,5 +871,26 @@ mod tests {
         assert!(found[1].label.contains("Profile 2"));
         assert_eq!(found[2].name, "external-saves");
         assert!(found[2].label.contains("Custom"));
+    }
+
+    #[test]
+    fn auto_preload_first_run_defaults_true_and_detects_cold_vs_warm_cache() {
+        // Legacy JSON without `auto_preload_first_run` must default to true
+        let legacy: LaunchSettings = serde_json::from_str("{}").unwrap();
+        assert!(legacy.auto_preload_first_run);
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("victory");
+        let s = LaunchSettings::default();
+        assert!(is_shader_cache_cold(&home, &s));
+
+        // Empty shaders folder is still cold
+        let shaders = home.join("cache").join("shaders");
+        std::fs::create_dir_all(&shaders).unwrap();
+        assert!(is_shader_cache_cold(&home, &s));
+
+        // Populated shaders folder is warm
+        std::fs::write(shaders.join("abcd1234.dxil"), b"DXBC").unwrap();
+        assert!(!is_shader_cache_cold(&home, &s));
     }
 }

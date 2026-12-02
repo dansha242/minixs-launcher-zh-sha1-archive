@@ -19,6 +19,7 @@ interface SetupViewProps {
   onPickTitleDir: () => void;
   onRefreshPreflight: () => void;
   onRunHelper: (action: string) => void;
+  onSkipWarmup: () => void;
   onStopProcess: () => void;
 }
 
@@ -63,6 +64,7 @@ export function SetupView({
   onPickTitleDir,
   onRefreshPreflight,
   onRunHelper,
+  onSkipWarmup,
   onStopProcess,
 }: SetupViewProps) {
   const isBusy =
@@ -198,7 +200,11 @@ export function SetupView({
       {/* Live Shader Preload Progress Bar */}
       {preloadProgress?.active && (
         <section className="section-block">
-          <PreloadProgressBar progress={preloadProgress} onStop={onStopProcess} />
+          <PreloadProgressBar
+            progress={preloadProgress}
+            onStop={onStopProcess}
+            onSkip={onSkipWarmup}
+          />
         </section>
       )}
 

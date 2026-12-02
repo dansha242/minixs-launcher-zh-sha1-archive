@@ -69,6 +69,7 @@ export const api = {
     invoke<ConfigAndPreflight>("remove_build", { buildId }),
 
   launchPlay: () => invoke<void>("launch_play"),
+  skipFirstRunWarmup: () => invoke<void>("skip_first_run_warmup"),
   runHelper: (action: string) => invoke<void>("run_helper", { action }),
   stopProcess: () => invoke<void>("stop_process"),
   clearSessionLogs: () => invoke<void>("clear_session_logs"),

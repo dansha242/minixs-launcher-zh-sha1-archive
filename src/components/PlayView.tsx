@@ -35,6 +35,7 @@ interface PlayViewProps {
   launcherUpdateProgress: LauncherUpdateProgress | null;
   onInstallSelfUpdate: () => void;
   onLaunchPlay: () => void;
+  onSkipWarmup: () => void;
   onStopProcess: () => void;
   onSelectBuild: (buildId: string) => void;
   onSelectProfile: (profileId: string) => void;
@@ -87,6 +88,7 @@ export function PlayView({
   launcherUpdateProgress,
   onInstallSelfUpdate,
   onLaunchPlay,
+  onSkipWarmup,
   onStopProcess,
   onSelectBuild,
   onSelectProfile,
@@ -307,7 +309,11 @@ export function PlayView({
 
       {preloadProgress?.active && (
         <div style={{ padding: "12px 24px 0" }}>
-          <PreloadProgressBar progress={preloadProgress} onStop={onStopProcess} />
+          <PreloadProgressBar
+            progress={preloadProgress}
+            onStop={onStopProcess}
+            onSkip={onSkipWarmup}
+          />
         </div>
       )}
 

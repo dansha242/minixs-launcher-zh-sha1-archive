@@ -623,6 +623,23 @@ export function SettingsView({
 
           <div className="flat-row">
             <div className="flat-row-main">
+              <span className="flat-row-title">Auto-Warm Shaders on First Play</span>
+              <span className="flat-row-sub">
+                On by default. Runs a one-time shader warmup before your first launch if the shader cache is empty (prevents gameplay freezes; can be skipped anytime).
+              </span>
+            </div>
+            <label className="switch">
+              <input
+                type="checkbox"
+                checked={settings.auto_preload_first_run}
+                onChange={(e) => patch({ auto_preload_first_run: e.target.checked })}
+              />
+              <span className="switch-track"><span className="switch-thumb" /></span>
+            </label>
+          </div>
+
+          <div className="flat-row">
+            <div className="flat-row-main">
               <span className="flat-row-title">Preload Shaders Before Launch</span>
               <span className="flat-row-sub">Runs shader preload automatically before starting.</span>
             </div>

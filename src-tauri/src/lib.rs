@@ -17,9 +17,9 @@ use tokio::sync::Mutex;
 
 use crate::config::{
     build_play_args_with_prefix, build_storage_env, config_file_path, default_cache_dir,
-    default_data_dir, discover_save_folders, effective_env_prefix, load_config_from,
-    save_config_to, sync_victory_menu_file, victory_home_dir, LaunchProfile, LaunchSettings,
-    LauncherConfig, SaveFolderInfo,
+    default_data_dir, discover_save_folders, effective_env_prefix, is_shader_cache_cold,
+    load_config_from, save_config_to, sync_victory_menu_file, victory_home_dir, LaunchProfile,
+    LaunchSettings, LauncherConfig, SaveFolderInfo,
 };
 use crate::hardware::{detect_hardware, recommend_settings, HardwareInfo, HardwareRecommendation};
 use crate::logs::{
@@ -33,8 +33,9 @@ use crate::report::{
     SendReportResult, REPORT_ENDPOINT_URL,
 };
 use crate::runner::{
-    spawn_managed_process, stop_active_process, PreloadProgressPayload, ProcessLogLine,
-    ProcessPhase, ProcessStatusPayload, RunnerState, SharedRunner,
+    skip_warmup_and_launch, spawn_managed_process, spawn_managed_process_with_followup,
+    stop_active_process, PendingPlayLaunch, PreloadProgressPayload, ProcessLogLine, ProcessPhase,
+    ProcessStatusPayload, RunnerState, SharedRunner,
 };
 use crate::sanitizer::SanitizeContext;
 use crate::updater::{
@@ -537,8 +538,43 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
     let _ = sync_victory_menu_file(&runtime_home, &cfg.launch_settings);
     let prefix = effective_env_prefix(&cfg.launch_settings, &runtime_home);
 
-    let args = build_play_args_with_prefix(&title_exe, &cfg.launch_settings, prefix);
+    let play_args = build_play_args_with_prefix(&title_exe, &cfg.launch_settings, prefix);
     let extra_env = build_storage_env(&runtime_home, &cfg.launch_settings);
+    let play_label = format!("MiniVI ({})", build.version);
+
+    // Auto-warm shaders on first Play when the shader cache directory is empty/missing
+    // (unless the user opted out in Settings or already enabled `--preload` on every launch).
+    let should_auto_warm = cfg.launch_settings.auto_preload_first_run
+        && !cfg.launch_settings.preload_before_launch
+        && is_shader_cache_cold(&runtime_home, &cfg.launch_settings);
+
+    if should_auto_warm {
+        let title_dir = title_exe
+            .parent()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let preload_args = vec!["preload".to_owned(), title_dir];
+        let followup = PendingPlayLaunch {
+            exe_path: build_exe.clone(),
+            args: play_args,
+            extra_env: extra_env.clone(),
+            task_label: play_label,
+        };
+        return spawn_managed_process_with_followup(
+            app,
+            state.runner.clone(),
+            build_exe,
+            preload_args,
+            extra_env,
+            ProcessPhase::Preloading,
+            "First-time shader warmup".to_owned(),
+            true,
+            Some(followup),
+        )
+        .await
+        .map_err(|e| format!("{e:#}"));
+    }
+
     let phase = if cfg.launch_settings.preload_before_launch {
         ProcessPhase::Preloading
     } else {
@@ -549,14 +585,21 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
         app,
         state.runner.clone(),
         build_exe,
-        args,
+        play_args,
         extra_env,
         phase,
-        format!("MiniVI ({})", build.version),
+        play_label,
         true,
     )
     .await
     .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn skip_first_run_warmup(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    skip_warmup_and_launch(app, state.runner.clone())
+        .await
+        .map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
@@ -826,6 +869,7 @@ pub fn run() {
             select_active_build,
             remove_build,
             launch_play,
+            skip_first_run_warmup,
             run_helper,
             stop_process,
             clear_session_logs,

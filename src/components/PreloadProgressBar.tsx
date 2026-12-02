@@ -5,6 +5,7 @@ import type { PreloadProgressPayload } from "../types/launcher";
 interface PreloadProgressBarProps {
   progress: PreloadProgressPayload;
   onStop?: () => void;
+  onSkip?: () => void;
 }
 
 function formatDuration(totalSecs: number): string {
@@ -17,7 +18,7 @@ function formatDuration(totalSecs: number): string {
   return `${secs}s`;
 }
 
-export function PreloadProgressBar({ progress, onStop }: PreloadProgressBarProps) {
+export function PreloadProgressBar({ progress, onStop, onSkip }: PreloadProgressBarProps) {
   const [startedAt] = useState(() => Date.now());
   const [liveElapsed, setLiveElapsed] = useState(progress.elapsed_secs);
 
@@ -37,6 +38,17 @@ export function PreloadProgressBar({ progress, onStop }: PreloadProgressBarProps
 
   return (
     <div className="preload-banner">
+      {progress.is_first_run_warmup && (
+        <div
+          style={{
+            fontSize: 12.5,
+            fontWeight: 600,
+            color: "var(--accent)",
+          }}
+        >
+          First-time shader warmup (one-time, prevents gameplay freezes)
+        </div>
+      )}
       <div className="preload-banner-top">
         <div className="preload-banner-title">
           <span className="dot busy" />
@@ -49,6 +61,17 @@ export function PreloadProgressBar({ progress, onStop }: PreloadProgressBarProps
           <span>Elapsed {formatDuration(liveElapsed)}</span>
           {progress.eta_secs != null && (
             <span>~{formatDuration(progress.eta_secs)} left (step)</span>
+          )}
+          {progress.is_first_run_warmup && onSkip && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              style={{ height: 24, padding: "0 10px", fontSize: 11.5 }}
+              onClick={onSkip}
+              title="Skip remaining shader warmup and launch the game now (already translated shaders stay cached)"
+            >
+              Skip
+            </button>
           )}
           {onStop && (
             <button
@@ -72,7 +95,11 @@ export function PreloadProgressBar({ progress, onStop }: PreloadProgressBarProps
 
       <div className="preload-banner-sub">
         <span className="mono">{progress.detail}</span>
-        <span>Safe to stop anytime — completed shaders stay cached.</span>
+        <span>
+          {progress.is_first_run_warmup
+            ? "Game will launch automatically when finished — or click Skip to launch now."
+            : "Safe to stop anytime — completed shaders stay cached."}
+        </span>
       </div>
     </div>
   );
