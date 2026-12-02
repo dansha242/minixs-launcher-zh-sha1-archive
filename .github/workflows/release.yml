@@ -1,22 +1,27 @@
-name: Release MiniVI Launcher
+name: CI & Release MiniVI Launcher
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "v*"
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.1.0)"
+        description: "Release tag (e.g. v0.1.12)"
         required: true
-        default: "v0.1.0"
+        default: "v0.1.12"
 
 permissions:
   contents: write
 
 jobs:
-  build-windows:
-    name: Build & Publish Windows Release
+  smoke-test:
+    name: Smoke Test & Contract Gate (Windows)
     runs-on: windows-latest
     steps:
       - name: Checkout repository (SHA-256 compatible)
@@ -24,8 +29,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $ref = "${{ github.ref_name }}"
-          git clone --depth 1 --branch $ref "https://x-access-token:${env:GH_TOKEN}@github.com/${{ github.repository }}.git" .
+          git init
+          git remote add origin "https://x-access-token:${env:GH_TOKEN}@github.com/${{ github.repository }}.git"
+          git fetch --depth 1 origin "${{ github.sha }}"
+          git checkout --detach FETCH_HEAD
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -47,9 +54,49 @@ jobs:
       - name: Verify frontend build
         run: npm run build
 
-      - name: Run Rust backend unit tests
+      - name: Run full Rust test suite (all targets + Windows cmd.exe quoting test)
         working-directory: src-tauri
-        run: cargo test --locked
+        run: cargo test --locked --all-targets -- --nocapture
+
+      - name: Run live GitHub API & Atom fallback contract tests
+        working-directory: src-tauri
+        env:
+          MINIVI_LIVE_API_TEST: "1"
+          GITHUB_TOKEN: ${{ github.token }}
+        run: cargo test --locked -- --ignored live_github_api_and_atom_contracts --nocapture
+
+  build-windows:
+    name: Build & Publish Windows Release
+    needs: [smoke-test]
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository (SHA-256 compatible)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init
+          git remote add origin "https://x-access-token:${env:GH_TOKEN}@github.com/${{ github.repository }}.git"
+          git fetch --depth 1 origin "${{ github.sha }}"
+          git checkout --detach FETCH_HEAD
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend dependencies
+        run: npm ci
 
       - name: Build Tauri Windows executable & NSIS installer
         run: npx tauri build

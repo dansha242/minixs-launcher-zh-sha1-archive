@@ -1880,11 +1880,36 @@ async fn run_logged_step(
 
 /// Builds a Windows `.cmd` helper script that loads Visual Studio's `vcvars64.bat` cleanly
 /// without `cmd.exe /C` inner-quote escaping issues (`\"C:\Program Files\...\vcvars64.bat\"`).
-pub fn build_msvc_cargo_cmd_script(vcvars: &Path, cargo_profile: &str, pkg_name: &str) -> String {
+pub fn build_msvc_cmd_script_for_command(vcvars: &Path, command_line: &str) -> String {
     let vcvars_escaped = vcvars.to_string_lossy().replace('%', "%%");
-    format!(
-        "@echo off\r\ncall \"{vcvars_escaped}\" >nul || exit /b 1\r\ncargo build --locked --profile {cargo_profile} -p {pkg_name}\r\n"
+    format!("@echo off\r\ncall \"{vcvars_escaped}\" >nul || exit /b 1\r\n{command_line}\r\n")
+}
+
+pub fn build_msvc_cargo_cmd_script(vcvars: &Path, cargo_profile: &str, pkg_name: &str) -> String {
+    build_msvc_cmd_script_for_command(
+        vcvars,
+        &format!("cargo build --locked --profile {cargo_profile} -p {pkg_name}"),
     )
+}
+
+/// Writes the MSVC wrapper `.cmd` script to `script_path` and constructs the `cmd.exe /C <script>`
+/// command configured with `working_dir` (used by `sync_and_build_from_source` and tested directly
+/// against paths with spaces on Windows).
+pub fn write_and_build_msvc_cmd(
+    script_path: &Path,
+    vcvars: &Path,
+    command_line: &str,
+    working_dir: &Path,
+) -> Result<Command> {
+    if let Some(parent) = script_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let script_body = build_msvc_cmd_script_for_command(vcvars, command_line);
+    std::fs::write(script_path, script_body)
+        .with_context(|| format!("writing {}", script_path.display()))?;
+    let mut c = Command::new("cmd.exe");
+    c.arg("/C").arg(script_path).current_dir(working_dir);
+    Ok(c)
 }
 
 /// Clones or pulls `Androtim/MiniVI` into `%LOCALAPPDATA%\minivi-launcher\source\MiniVI`
@@ -1993,14 +2018,8 @@ pub async fn sync_and_build_from_source(
             let script_path = launcher_data_dir()
                 .join("source")
                 .join(format!("msvc-build-{commit_sha}-{}.cmd", std::process::id()));
-            if let Some(parent) = script_path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            let script_body = build_msvc_cargo_cmd_script(&vcvars, cargo_profile, &pkg_name);
-            std::fs::write(&script_path, script_body)
-                .with_context(|| format!("writing {}", script_path.display()))?;
-            let mut c = Command::new("cmd.exe");
-            c.arg("/C").arg(&script_path).current_dir(&src_dir);
+            let cargo_line = format!("cargo build --locked --profile {cargo_profile} -p {pkg_name}");
+            let c = write_and_build_msvc_cmd(&script_path, &vcvars, &cargo_line, &src_dir)?;
             temp_build_cmd_path = Some(script_path);
             c
         } else if tc.linker_kind == "mingw" {
@@ -2544,5 +2563,210 @@ mod tests {
         ));
         assert!(script.contains("cargo build --locked --profile release -p victory\r\n"));
         assert!(!script.contains("\\\""));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn real_windows_cmd_executes_vcvars_wrapper_in_spaced_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let spaced_dir = temp
+            .path()
+            .join("Program Files Test")
+            .join("VC")
+            .join("Auxiliary")
+            .join("Build");
+        std::fs::create_dir_all(&spaced_dir).unwrap();
+        let vcvars = spaced_dir.join("vcvars64.bat");
+        std::fs::write(&vcvars, "@echo off\r\nset \"VCVARS_SMOKE=READY\"\r\n").unwrap();
+
+        let script_path = temp.path().join("spaced build wrapper.cmd");
+        let mut cmd = write_and_build_msvc_cmd(
+            &script_path,
+            &vcvars,
+            "echo SMOKE_RESULT_%VCVARS_SMOKE%",
+            temp.path(),
+        )
+        .expect("write wrapper script");
+        cmd.creation_flags(CREATE_NO_WINDOW);
+
+        let output = cmd.output().await.expect("execute cmd.exe wrapper");
+        let _ = std::fs::remove_file(&script_path);
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "wrapper failed (code {:?}): stdout={stdout} stderr={stderr}",
+            output.status.code()
+        );
+        assert!(
+            stdout.contains("SMOKE_RESULT_READY"),
+            "expected vcvars env var in stdout, got: {stdout}"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "Live GitHub network contract test — run in CI with MINIVI_LIVE_API_TEST=1"]
+    async fn live_github_api_and_atom_contracts() {
+        if std::env::var("MINIVI_LIVE_API_TEST").as_deref() != Ok("1") {
+            return;
+        }
+
+        let client = reqwest::Client::builder()
+            .user_agent(USER_AGENT)
+            .timeout(std::time::Duration::from_secs(20))
+            .build()
+            .expect("build reqwest client");
+
+        let token = std::env::var("GITHUB_TOKEN")
+            .or_else(|_| std::env::var("GH_TOKEN"))
+            .ok()
+            .map(|t| t.trim().to_owned())
+            .filter(|t| !t.is_empty());
+
+        let get_with_optional_auth = |url: &str, accept: &str| {
+            let mut req = client.get(url).header("Accept", accept);
+            if let Some(ref tok) = token {
+                if url.contains("api.github.com") {
+                    req = req.bearer_auth(tok);
+                }
+            }
+            req
+        };
+
+        // 1. Live `api.github.com/repos/Androtim/MiniVI/releases`
+        let minivi_api_resp = get_with_optional_auth(
+            GITHUB_RELEASES_API,
+            "application/vnd.github+json",
+        )
+        .send()
+        .await
+        .expect("GET MiniVI releases API");
+        assert!(
+            minivi_api_resp.status().is_success(),
+            "MiniVI releases API returned {}",
+            minivi_api_resp.status()
+        );
+        let minivi_api_body = minivi_api_resp.text().await.expect("read MiniVI releases body");
+        let minivi_releases =
+            parse_releases_feed(&minivi_api_body).expect("parse live MiniVI releases JSON");
+        assert!(
+            !minivi_releases.is_empty(),
+            "expected at least one v* release on Androtim/MiniVI"
+        );
+        let first_exe = minivi_releases
+            .iter()
+            .find_map(|r| r.exe_asset.as_ref())
+            .expect("expected MiniVI.exe asset on live release");
+        assert!(
+            first_exe
+                .download_url
+                .starts_with("https://github.com/Androtim/MiniVI/releases/download/"),
+            "unexpected MiniVI.exe download URL: {}",
+            first_exe.download_url
+        );
+
+        // 2. Live `api.github.com/repos/Androtim/MiniVI-Launcher/releases/latest`
+        let launcher_api_resp = get_with_optional_auth(
+            LAUNCHER_LATEST_RELEASE_API,
+            "application/vnd.github+json",
+        )
+        .send()
+        .await
+        .expect("GET MiniVI-Launcher latest release API");
+        assert!(
+            launcher_api_resp.status().is_success(),
+            "MiniVI-Launcher latest API returned {}",
+            launcher_api_resp.status()
+        );
+        let launcher_api_body = launcher_api_resp
+            .text()
+            .await
+            .expect("read launcher latest body");
+        let launcher_rel: GhLatestRelease = serde_json::from_str(&launcher_api_body)
+            .expect("parse live MiniVI-Launcher latest JSON");
+        let setup_url = launcher_rel
+            .assets
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case(LAUNCHER_SETUP_ASSET))
+            .and_then(GhAsset::resolved_download_url)
+            .expect("expected MiniVI-Launcher-setup.exe download URL");
+        assert!(
+            setup_url.starts_with("https://github.com/Androtim/MiniVI-Launcher/releases/download/"),
+            "unexpected setup URL: {setup_url}"
+        );
+
+        let update_info = check_launcher_update()
+            .await
+            .expect("check_launcher_update live call")
+            .expect("expected Some(LauncherUpdateInfo)");
+        assert!(
+            update_info
+                .setup_download_url
+                .as_deref()
+                .is_some_and(|u| u.starts_with("https://")),
+            "check_launcher_update missing valid HTTPS setup URL: {update_info:?}"
+        );
+
+        // 3. Live `https://github.com/Androtim/MiniVI/releases.atom`
+        let releases_atom_resp = client
+            .get(GITHUB_RELEASES_ATOM)
+            .header("Accept", "application/atom+xml, application/xml")
+            .send()
+            .await
+            .expect("GET MiniVI releases.atom");
+        assert!(
+            releases_atom_resp.status().is_success(),
+            "releases.atom returned {}",
+            releases_atom_resp.status()
+        );
+        let releases_atom_xml = releases_atom_resp.text().await.expect("read releases.atom");
+        let atom_releases = parse_github_releases_atom(&releases_atom_xml);
+        assert!(
+            !atom_releases.is_empty(),
+            "expected v* releases from live releases.atom"
+        );
+        assert!(
+            atom_releases[0]
+                .exe_asset
+                .as_ref()
+                .unwrap()
+                .download_url
+                .starts_with("https://github.com/Androtim/MiniVI/releases/download/"),
+            "unexpected Atom exe download URL"
+        );
+
+        // 4. Live `https://github.com/Androtim/MiniVI/commits/main.atom`
+        let commits_atom_resp = client
+            .get(GITHUB_COMMITS_ATOM)
+            .header("Accept", "application/atom+xml, application/xml")
+            .send()
+            .await
+            .expect("GET MiniVI commits/main.atom");
+        assert!(
+            commits_atom_resp.status().is_success(),
+            "commits/main.atom returned {}",
+            commits_atom_resp.status()
+        );
+        let commits_atom_xml = commits_atom_resp.text().await.expect("read commits/main.atom");
+        let atom_commits = parse_github_commits_atom(&commits_atom_xml);
+        assert!(
+            !atom_commits.is_empty(),
+            "expected commits from live commits/main.atom"
+        );
+        assert!(atom_commits[0].short_sha.len() == 7);
+
+        // 5. Live `/releases/latest` redirect fallback
+        let (web_tag, web_url) = resolve_latest_release_tag_via_web(LAUNCHER_RELEASES_LATEST_WEB)
+            .await
+            .expect("resolve latest launcher tag via web redirect");
+        assert!(web_tag.starts_with('v'), "expected v* tag, got {web_tag}");
+        let web_upd = build_launcher_update_from_tag(&web_tag, &web_url, "installed");
+        assert!(
+            web_upd
+                .setup_download_url
+                .as_deref()
+                .is_some_and(|u| u.starts_with("https://github.com/Androtim/MiniVI-Launcher/releases/download/"))
+        );
     }
 }
