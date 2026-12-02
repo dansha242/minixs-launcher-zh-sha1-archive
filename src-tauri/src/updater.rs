@@ -68,6 +68,7 @@ pub struct MiniViReleaseInfo {
     pub published_at: String,
     pub html_url: String,
     pub prerelease: bool,
+    pub warning: Option<String>,
     pub exe_asset: Option<ReleaseAssetInfo>,
     pub sha256_asset: Option<ReleaseAssetInfo>,
 }
@@ -583,6 +584,80 @@ pub fn extract_tag_from_release_url(url: &str) -> Option<String> {
     }
 }
 
+/// Extracts any GitHub alert warning (`> [!WARNING]` / `> [!CAUTION]`) or `HOLD OFF`
+/// recall notice from a release body into clean plain text for the launcher warning banner.
+pub fn extract_release_warning(body: &str) -> Option<String> {
+    let lines: Vec<&str> = body.lines().collect();
+
+    // 1) GitHub Markdown alert blockquote: `> [!WARNING]` or `> [!CAUTION]`
+    for (idx, raw) in lines.iter().enumerate() {
+        let trimmed = raw.trim();
+        if let Some(after_gt) = trimmed.strip_prefix('>') {
+            let marker = after_gt.trim().to_ascii_uppercase();
+            if marker.starts_with("[!WARNING]") || marker.starts_with("[!CAUTION]") {
+                let mut collected = Vec::new();
+                // Capture any text placed on the same line after `[!WARNING]`
+                let rest_same = after_gt
+                    .trim()
+                    .get("[!WARNING]".len()..)
+                    .unwrap_or("")
+                    .trim();
+                if !rest_same.is_empty() {
+                    collected.push(rest_same.to_owned());
+                }
+                for next in &lines[idx + 1..] {
+                    let nt = next.trim();
+                    let Some(quoted) = nt.strip_prefix('>') else {
+                        break;
+                    };
+                    let cleaned = quoted.trim();
+                    if !cleaned.is_empty() {
+                        collected.push(cleaned.to_owned());
+                    }
+                }
+                if !collected.is_empty() {
+                    let text = collected.join(" ").replace("**", "");
+                    let clipped: String = text.chars().take(500).collect();
+                    return Some(clipped);
+                }
+            }
+        }
+    }
+
+    // 2) Plain-text / Atom-stripped `HOLD OFF` notice paragraph
+    for (idx, raw) in lines.iter().enumerate() {
+        let trimmed = raw.trim();
+        if trimmed.to_ascii_uppercase().contains("HOLD OFF") {
+            let mut collected = vec![trimmed.trim_start_matches('>').trim().to_owned()];
+            for next in &lines[idx + 1..] {
+                let nt = next.trim().trim_start_matches('>').trim();
+                if nt.is_empty() || nt.starts_with('#') || nt.starts_with("```") {
+                    break;
+                }
+                collected.push(nt.to_owned());
+                if collected.len() >= 4 {
+                    break;
+                }
+            }
+            let text = collected.join(" ").replace("**", "");
+            let clipped: String = text.chars().take(500).collect();
+            return Some(clipped);
+        }
+    }
+
+    None
+}
+
+/// Selects the recommended default release: prefers the newest non-prerelease `v*` release
+/// without a recall/warning banner, falling back to the newest non-prerelease, then first entry.
+pub fn select_recommended_release(releases: &[MiniViReleaseInfo]) -> Option<&MiniViReleaseInfo> {
+    releases
+        .iter()
+        .find(|r| !r.prerelease && r.warning.is_none())
+        .or_else(|| releases.iter().find(|r| !r.prerelease))
+        .or_else(|| releases.first())
+}
+
 /// Builds a deterministic `MiniViReleaseInfo` for a `v*` tag on `Androtim/MiniVI`
 /// without calling `api.github.com` (zero rate limit).
 pub fn build_minivi_release_from_tag(
@@ -594,17 +669,30 @@ pub fn build_minivi_release_from_tag(
 ) -> MiniViReleaseInfo {
     let clean_tag = tag.trim().to_owned();
     let download_dir = format!("{GITHUB_RELEASES_DOWNLOAD_BASE}/{clean_tag}");
+    let body_text = body.unwrap_or_default();
+    let warning = extract_release_warning(&body_text);
+    let looks_prerelease = clean_tag.contains('-')
+        || name
+            .as_deref()
+            .is_some_and(|n| {
+                let l = n.to_ascii_lowercase();
+                l.contains("pre-release") || l.contains("prerelease") || l.contains("hold off")
+            })
+        || warning
+            .as_deref()
+            .is_some_and(|w| w.to_ascii_uppercase().contains("HOLD OFF"));
     MiniViReleaseInfo {
         name: name
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| clean_tag.clone()),
         tag_name: clean_tag.clone(),
-        body: body.unwrap_or_default(),
+        body: body_text,
         published_at: published_at.unwrap_or_default(),
         html_url: html_url
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| format!("https://github.com/Androtim/MiniVI/releases/tag/{clean_tag}")),
-        prerelease: clean_tag.contains('-'),
+        prerelease: looks_prerelease,
+        warning,
         exe_asset: Some(ReleaseAssetInfo {
             name: PRIMARY_EXE_NAME.to_owned(),
             download_url: format!("{download_dir}/{PRIMARY_EXE_NAME}"),
@@ -927,16 +1015,19 @@ fn filter_v_releases(gh_releases: Vec<GhRelease>) -> Vec<MiniViReleaseInfo> {
         .take(12)
         .map(|r| {
             let (exe_asset, sha256_asset) = select_release_assets(&r.assets);
+            let body = r.body.unwrap_or_default();
+            let warning = extract_release_warning(&body);
             MiniViReleaseInfo {
                 name: r
                     .name
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or_else(|| r.tag_name.clone()),
                 tag_name: r.tag_name,
-                body: r.body.unwrap_or_default(),
+                body,
                 published_at: r.published_at.unwrap_or_default(),
                 html_url: r.html_url,
                 prerelease: r.prerelease,
+                warning,
                 exe_asset,
                 sha256_asset,
             }
@@ -2603,6 +2694,69 @@ mod tests {
             stdout.contains("SMOKE_RESULT_READY"),
             "expected vcvars env var in stdout, got: {stdout}"
         );
+    }
+
+    #[test]
+    fn parses_prerelease_flag_extracts_warning_and_recommends_newest_stable_release() {
+        let json = r####"[
+          {
+            "tag_name": "v2026.12.02.12",
+            "name": "MiniVI v2026.12.02.12",
+            "prerelease": true,
+            "draft": false,
+            "html_url": "https://github.com/Androtim/MiniVI/releases/tag/v2026.12.02.12",
+            "body": "> [!WARNING]\n> **HOLD OFF** — known regression on some GPUs.\n> Please use v2026.12.02.09 instead.\n\n## Changes\n- Experimental change",
+            "assets": [
+              {
+                "name": "MiniVI.exe",
+                "browser_download_url": "https://github.com/Androtim/MiniVI/releases/download/v2026.12.02.12/MiniVI.exe",
+                "size": 12000000
+              }
+            ]
+          },
+          {
+            "tag_name": "v2026.12.02.11",
+            "name": "MiniVI v2026.12.02.11",
+            "prerelease": true,
+            "draft": false,
+            "html_url": "https://github.com/Androtim/MiniVI/releases/tag/v2026.12.02.11",
+            "body": "HOLD OFF: Superseded prerelease build.\nStay on v2026.12.02.09.",
+            "assets": []
+          },
+          {
+            "tag_name": "v2026.12.02.09",
+            "name": "MiniVI v2026.12.02.09",
+            "prerelease": false,
+            "draft": false,
+            "html_url": "https://github.com/Androtim/MiniVI/releases/tag/v2026.12.02.09",
+            "body": "### MiniVI v2026.12.02.09\nStable release.",
+            "assets": [
+              {
+                "name": "MiniVI.exe",
+                "browser_download_url": "https://github.com/Androtim/MiniVI/releases/download/v2026.12.02.09/MiniVI.exe",
+                "size": 12000000
+              }
+            ]
+          }
+        ]"####;
+
+        let releases = parse_releases_feed(json).unwrap();
+        assert_eq!(releases.len(), 3);
+        assert!(releases[0].prerelease);
+        let w0 = releases[0].warning.as_deref().expect("warning from [!WARNING] block");
+        assert!(w0.contains("HOLD OFF"));
+        assert!(w0.contains("v2026.12.02.09"));
+        assert!(!w0.contains("[!WARNING]"));
+
+        assert!(releases[1].prerelease);
+        let w1 = releases[1].warning.as_deref().expect("warning from HOLD OFF paragraph");
+        assert!(w1.contains("Superseded prerelease"));
+
+        assert!(!releases[2].prerelease);
+        assert!(releases[2].warning.is_none());
+
+        let rec = select_recommended_release(&releases).expect("recommended release");
+        assert_eq!(rec.tag_name, "v2026.12.02.09");
     }
 
     #[tokio::test]

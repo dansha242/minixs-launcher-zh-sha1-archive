@@ -116,10 +116,36 @@ export function PlayView({
     processStatus.phase === "helper_running";
 
   const activeBuild = config.builds.find((b) => b.id === config.active_build_id) ?? null;
+  const recommendedRelease =
+    releases.find((r) => !r.prerelease && !r.warning) ??
+    releases.find((r) => !r.prerelease) ??
+    releases[0] ??
+    null;
   const activeRelease =
-    releases.find((r) => r.tag_name === selectedTag) ?? releases[0] ?? null;
+    releases.find((r) => r.tag_name === selectedTag) ?? recommendedRelease;
+  const installedActiveRelease =
+    activeBuild != null
+      ? releases.find((r) => r.tag_name === activeBuild.version) ?? null
+      : null;
+  const isActiveBuildWarnedOrPrerelease =
+    installedActiveRelease != null &&
+    (installedActiveRelease.prerelease || Boolean(installedActiveRelease.warning));
+  const installedRecommendedBuild =
+    recommendedRelease != null
+      ? config.builds.find((b) => b.version === recommendedRelease.tag_name) ?? null
+      : null;
   const latestCommit = commits[0] ?? null;
   const st = statusMeta(processStatus, preflight.ready_to_play);
+
+  const handleSwitchToRecommended = () => {
+    if (!recommendedRelease) return;
+    setSelectedTag(recommendedRelease.tag_name);
+    if (installedRecommendedBuild) {
+      onSelectBuild(installedRecommendedBuild.id);
+    } else {
+      onInstallRelease(recommendedRelease);
+    }
+  };
 
   const isReleaseInstalled =
     activeRelease != null &&
@@ -313,6 +339,22 @@ export function PlayView({
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          {!isActiveBuildWarnedOrPrerelease &&
+            activeBuild?.source === "github" &&
+            recommendedRelease &&
+            !recommendedRelease.prerelease &&
+            !recommendedRelease.warning &&
+            recommendedRelease.tag_name > activeBuild.version && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={isBusy || buildProgress != null}
+                onClick={handleSwitchToRecommended}
+                title={`Update MiniVI.exe to recommended stable release ${recommendedRelease.tag_name}`}
+              >
+                Update to {recommendedRelease.tag_name}
+              </button>
+            )}
           {!preflight.ready_to_play && (
             <button type="button" className="btn" onClick={() => onNavigate("setup")}>
               Finish Setup
@@ -325,6 +367,37 @@ export function PlayView({
           )}
         </div>
       </section>
+
+      {isActiveBuildWarnedOrPrerelease && activeBuild && installedActiveRelease && (
+        <div style={{ padding: "10px 24px 0" }}>
+          <div
+            className={`notice-strip ${installedActiveRelease.warning ? "err" : "warn"}`}
+            style={{ justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}
+          >
+            <div style={{ display: "flex", flexDirection: "column", gap: 2, flex: 1, minWidth: 260 }}>
+              <strong>
+                {installedActiveRelease.warning
+                  ? `Warning: Installed build ${activeBuild.version} has a recall / hold-off notice`
+                  : `Caution: Installed build ${activeBuild.version} is marked as a pre-release`}
+              </strong>
+              <span style={{ color: "var(--text-secondary)", fontSize: 12 }}>
+                {installedActiveRelease.warning ??
+                  "Pre-release builds are not recommended for regular play and may contain regressions."}
+              </span>
+            </div>
+            {recommendedRelease && recommendedRelease.tag_name !== activeBuild.version && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={isBusy || buildProgress != null}
+                onClick={handleSwitchToRecommended}
+              >
+                Switch to Recommended ({recommendedRelease.tag_name})
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {config.active_profile_id === "portwatch-lab" && (
         <div style={{ padding: "10px 24px 0" }}>
@@ -450,21 +523,33 @@ export function PlayView({
                     <select
                       aria-label="Release version"
                       className="select mono"
-                      style={{ minWidth: 195 }}
+                      style={{ minWidth: 225 }}
                       value={activeRelease.tag_name}
                       onChange={(e) => setSelectedTag(e.target.value)}
                     >
-                      {releases.map((r) => (
-                        <option key={r.tag_name} value={r.tag_name}>
-                          {r.tag_name}
-                          {r.prerelease ? " (pre)" : ""}
-                        </option>
-                      ))}
+                      {releases.map((r) => {
+                        const isRec = recommendedRelease?.tag_name === r.tag_name;
+                        const suffix = isRec
+                          ? " (recommended)"
+                          : r.warning
+                          ? " (warning)"
+                          : r.prerelease
+                          ? " (pre-release)"
+                          : "";
+                        return (
+                          <option key={r.tag_name} value={r.tag_name}>
+                            {r.tag_name}
+                            {suffix}
+                          </option>
+                        );
+                      })}
                     </select>
 
                     <button
                       type="button"
-                      className="btn btn-primary"
+                      className={
+                        activeRelease.prerelease || activeRelease.warning ? "btn" : "btn btn-primary"
+                      }
                       disabled={!activeRelease.exe_asset || isBusy || buildProgress != null}
                       onClick={() => onInstallRelease(activeRelease)}
                     >
@@ -481,6 +566,39 @@ export function PlayView({
                       Release Notes
                     </button>
                   </div>
+
+                  {(activeRelease.warning || activeRelease.prerelease) && (
+                    <div
+                      className={`notice-strip ${activeRelease.warning ? "err" : "warn"}`}
+                      style={{
+                        flexDirection: "column",
+                        alignItems: "flex-start",
+                        gap: 6,
+                      }}
+                    >
+                      <strong>
+                        {activeRelease.warning
+                          ? `Hold Off / Warning on ${activeRelease.tag_name}`
+                          : `Pre-release build (${activeRelease.tag_name})`}
+                      </strong>
+                      <span style={{ color: "var(--text-secondary)", fontSize: 12 }}>
+                        {activeRelease.warning ??
+                          "This release is marked as a pre-release and is not auto-recommended."}
+                      </span>
+                      {recommendedRelease &&
+                        recommendedRelease.tag_name !== activeRelease.tag_name && (
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            style={{ height: 26, padding: "0 10px", fontSize: 11.5 }}
+                            disabled={isBusy || buildProgress != null}
+                            onClick={handleSwitchToRecommended}
+                          >
+                            Switch to Recommended ({recommendedRelease.tag_name})
+                          </button>
+                        )}
+                    </div>
+                  )}
 
                   <div
                     className="mono"

@@ -223,6 +223,7 @@ export interface MiniViReleaseInfo {
   published_at: string;
   html_url: string;
   prerelease: boolean;
+  warning: string | null;
   exe_asset: ReleaseAssetInfo | null;
   sha256_asset: ReleaseAssetInfo | null;
 }
