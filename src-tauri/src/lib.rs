@@ -829,6 +829,7 @@ async fn run_helper(
     if action == "preload" {
         let title_dir = cfg
             .title_dir
+            .clone()
             .filter(|s| !s.trim().is_empty())
             .ok_or_else(|| "Pick your title folder in Setup before warming shaders.".to_owned())?;
         let followup = PendingPlayLaunch {
