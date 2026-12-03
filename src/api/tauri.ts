@@ -18,6 +18,8 @@ import type {
   MiniViReleaseInfo,
   PreflightReport,
   PreloadProgressPayload,
+  PresentMonStatus,
+  PresentMonStatusEvent,
   ProcessLogLine,
   ProcessStatusPayload,
   ReportBundleResult,
@@ -128,6 +130,10 @@ export const api = {
   deleteLabRun: (runId: string) => invoke<LabRunRecord[]>("delete_lab_run", { runId }),
   getLabRunMarkdown: (runId: string) => invoke<string>("get_lab_run_markdown", { runId }),
 
+  getPresentmonStatus: () => invoke<PresentMonStatus>("get_presentmon_status"),
+  installPresentmonBinary: () => invoke<PresentMonStatus>("install_presentmon_binary"),
+  grantPresentmonEtwPermission: () => invoke<string>("grant_presentmon_etw_permission"),
+
   pickPresentmonCsv: async (): Promise<string | null> => {
     const selected = await openDialog({
       directory: false,
@@ -187,4 +193,7 @@ export const api = {
 
   onLabRunsUpdated: (cb: () => void): Promise<UnlistenFn> =>
     listen<void>("lab-runs-updated", () => cb()),
+
+  onPresentmonStatus: (cb: (ev: PresentMonStatusEvent) => void): Promise<UnlistenFn> =>
+    listen<PresentMonStatusEvent>("presentmon-status", (e) => cb(e.payload)),
 };

@@ -7,6 +7,7 @@ import type {
   HardwareRecommendation,
   LaunchProfile,
   LaunchSettings,
+  PresentMonStatus,
   SaveFolderInfo,
   TelemetryPreview,
 } from "../types/launcher";
@@ -47,6 +48,10 @@ interface SettingsViewProps {
   onDeleteProfile: (profileId: string) => void;
   onResetRecommended: () => void;
   onCopyCommand: (cmd: string) => void;
+  presentMonStatus: PresentMonStatus | null;
+  installingPresentMon: boolean;
+  onInstallPresentMon: () => void;
+  onGrantPresentMonEtw: () => void;
 }
 
 function formatSaveModified(folder: SaveFolderInfo): string {
@@ -102,6 +107,10 @@ export function SettingsView({
   onDeleteProfile,
   onResetRecommended,
   onCopyCommand,
+  presentMonStatus,
+  installingPresentMon,
+  onInstallPresentMon,
+  onGrantPresentMonEtw,
 }: SettingsViewProps) {
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [telemetryPreviewOpen, setTelemetryPreviewOpen] = useState(false);
@@ -649,6 +658,57 @@ export function SettingsView({
       <section className="section-block">
         <h2 className="section-heading">Diagnostics &amp; Testing</h2>
         <div className="flat-list">
+          <div className="flat-row" style={{ alignItems: "flex-start" }}>
+            <div className="flat-row-main">
+              <span className="flat-row-title">Auto-capture PresentMon (PortWatch Lab)</span>
+              <span className="flat-row-sub">
+                Default ON for PortWatch Lab presets, OFF for normal play. Automatically captures a
+                verified PresentMon CSV (Avg FPS &amp; 1% Low) on Lab launches without ever failing
+                game launch if unavailable or declined.
+              </span>
+              {presentMonStatus && (
+                <span className="flat-row-sub" style={{ marginTop: 4 }}>
+                  <span style={{ color: presentMonStatus.binary_path && presentMonStatus.etw_ready ? "var(--ok)" : "var(--text-muted)" }}>
+                    {presentMonStatus.status_note}
+                  </span>
+                </span>
+              )}
+              {presentMonStatus && (!presentMonStatus.binary_path || !presentMonStatus.etw_ready) && (
+                <div style={{ display: "flex", gap: 6, marginTop: 6, flexWrap: "wrap" }}>
+                  {!presentMonStatus.binary_path && (
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ height: 26, padding: "0 10px", fontSize: 11.5 }}
+                      disabled={installingPresentMon}
+                      onClick={onInstallPresentMon}
+                    >
+                      {installingPresentMon ? "Downloading..." : "Install PresentMon (MIT)"}
+                    </button>
+                  )}
+                  {!presentMonStatus.etw_ready && (
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ height: 26, padding: "0 10px", fontSize: 11.5 }}
+                      onClick={onGrantPresentMonEtw}
+                    >
+                      Enable Silent ETW (Performance Log Users)
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+            <label className="switch">
+              <input
+                type="checkbox"
+                checked={settings.auto_capture_presentmon}
+                onChange={(e) => patch({ auto_capture_presentmon: e.target.checked })}
+              />
+              <span className="switch-track"><span className="switch-thumb" /></span>
+            </label>
+          </div>
+
           <div className="flat-row">
             <div className="flat-row-main">
               <span className="flat-row-title">D3D12 DRED Crash Breadcrumbs</span>

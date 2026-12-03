@@ -323,6 +323,7 @@ pub fn portwatch_lab_settings(hw: &HardwareInfo) -> LaunchSettings {
     settings.fullscreen = true;
     settings.stats_overlay = true;
     settings.fps_limit = 1000;
+    settings.auto_capture_presentmon = true;
     settings.dred_mode = "off".to_owned();
     settings.log_level = "info".to_owned();
     settings.skip_intro = false;
@@ -775,6 +776,14 @@ mod tests {
         assert!(nv_prof.settings.stats_overlay);
         assert_eq!(nv_prof.settings.fps_limit, 1000);
         assert_eq!(nv_prof.settings.dred_mode, "off");
+        assert!(nv_prof.settings.auto_capture_presentmon);
+
+        let rt_prof = portwatch_lab_rt_profile(&nv);
+        assert!(rt_prof.settings.ray_tracing);
+        assert!(rt_prof.settings.auto_capture_presentmon);
+
+        let normal_rec = recommend_settings(&nv);
+        assert!(!normal_rec.settings.auto_capture_presentmon);
 
         let amd = fake_hw("AMD Radeon RX 7900 XTX", 0x1002, 24576, 26100);
         let amd_prof = portwatch_lab_profile(&amd);
@@ -785,5 +794,6 @@ mod tests {
         assert_eq!(amd_prof.settings.frame_gen, "off");
         assert!(amd_prof.settings.fullscreen);
         assert!(amd_prof.settings.stats_overlay);
+        assert!(amd_prof.settings.auto_capture_presentmon);
     }
 }

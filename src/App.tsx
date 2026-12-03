@@ -19,6 +19,7 @@ import type {
   LogAnalysis,
   MiniViReleaseInfo,
   NavTab,
+  PresentMonStatus,
   ReportPreview,
   ScreenshotInfo,
   SourceBuildProgress,
@@ -78,6 +79,8 @@ export default function App() {
   const [savingInputMode, setSavingInputMode] = useState(false);
 
   const [labRuns, setLabRuns] = useState<LabRunRecord[]>([]);
+  const [presentMonStatus, setPresentMonStatus] = useState<PresentMonStatus | null>(null);
+  const [installingPresentMon, setInstallingPresentMon] = useState(false);
   const [telemetryPreview, setTelemetryPreview] = useState<TelemetryPreview | null>(null);
   const [onlineCount, setOnlineCount] = useState<number | null>(null);
   const [consentPresence, setConsentPresence] = useState(false);
@@ -97,6 +100,15 @@ export default function App() {
     try {
       const list = await api.listLabRuns();
       setLabRuns(list);
+    } catch {
+      // Non-fatal
+    }
+  }, []);
+
+  const refreshPresentMonStatus = useCallback(async () => {
+    try {
+      const status = await api.getPresentmonStatus();
+      setPresentMonStatus(status);
     } catch {
       // Non-fatal
     }
@@ -322,11 +334,21 @@ export default function App() {
           refreshLabRuns();
         })
       );
+
+      unlisteners.push(
+        await api.onPresentmonStatus((ev) => {
+          refreshPresentMonStatus();
+          if (ev.state === "skipped" || ev.state === "attached") {
+            showToast(ev.note);
+          }
+        })
+      );
     })();
 
     refreshReleases();
     refreshCommits();
     refreshLabRuns();
+    refreshPresentMonStatus();
     refreshTelemetryPreview();
     refreshOnlineCount();
     api
@@ -371,6 +393,7 @@ export default function App() {
     refreshReleases,
     refreshCommits,
     refreshLabRuns,
+    refreshPresentMonStatus,
     refreshTelemetryPreview,
     refreshOnlineCount,
     showToast,
@@ -1078,6 +1101,29 @@ export default function App() {
               onCopyCommand={(cmd) => {
                 navigator.clipboard.writeText(cmd).catch(() => {});
                 showToast("CLI command copied.");
+              }}
+              presentMonStatus={presentMonStatus}
+              installingPresentMon={installingPresentMon}
+              onInstallPresentMon={async () => {
+                setInstallingPresentMon(true);
+                try {
+                  const status = await api.installPresentmonBinary();
+                  setPresentMonStatus(status);
+                  showToast("Installed official MIT PresentMon console binary.");
+                } catch (e) {
+                  showToast(`PresentMon install failed: ${e}`);
+                } finally {
+                  setInstallingPresentMon(false);
+                }
+              }}
+              onGrantPresentMonEtw={async () => {
+                try {
+                  const msg = await api.grantPresentmonEtwPermission();
+                  await refreshPresentMonStatus();
+                  showToast(msg);
+                } catch (e) {
+                  showToast(`ETW permission setup skipped: ${e}`);
+                }
               }}
             />
           )}

@@ -2,10 +2,12 @@ import { useState } from "react";
 import {
   ArrowUpCircle,
   Camera,
+  Check,
   ChevronDown,
   ChevronRight,
   Download,
   ExternalLink,
+  FlaskConical,
   FolderOpen,
   Play,
   Square,
@@ -136,6 +138,11 @@ export function PlayView({
   const [preflightExpanded, setPreflightExpanded] = useState(false);
   const [buildsExpanded, setBuildsExpanded] = useState(false);
   const [versionPickerOpen, setVersionPickerOpen] = useState(false);
+  const [labNoticeCompact, setLabNoticeCompact] = useState(false);
+
+  const isLabPresetActive =
+    config.active_profile_id === "portwatch-lab" ||
+    config.active_profile_id === "portwatch-lab-rt";
 
   const isBusy =
     processStatus.phase === "running" ||
@@ -451,6 +458,87 @@ export function PlayView({
         </div>
       )}
 
+      {/* High-Visibility Green Notice Banner: PortWatch Lab Testing & Reporting Guide */}
+      <div className="lab-notice-wrap">
+        <section
+          className={`lab-notice-banner ${labNoticeCompact ? "compact" : ""}`}
+          aria-label="PortWatch Lab Testing Notice"
+        >
+          <div className="lab-notice-head">
+            <div className="lab-notice-title-row">
+              <FlaskConical size={16} strokeWidth={1.75} className="lab-notice-icon" />
+              <span className="lab-notice-tag mono">NOTICE</span>
+              <strong className="lab-notice-title">
+                {isLabPresetActive
+                  ? config.active_profile_id === "portwatch-lab-rt"
+                    ? "PortWatch Lab (RT On) active — play, then copy your results in Lab Runs"
+                    : "PortWatch Lab preset active — play, then copy your results in Lab Runs"
+                  : "Help benchmark MiniVI — test with the Lab preset & report to PortWatch Lab"}
+              </strong>
+            </div>
+
+            <div className="lab-notice-actions">
+              {isLabPresetActive ? (
+                <span className="lab-notice-active-pill">
+                  <Check size={12} strokeWidth={2} />
+                  <span>Lab Preset Active</span>
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-ok"
+                  disabled={isBusy}
+                  onClick={() => onSelectProfile("portwatch-lab")}
+                >
+                  Use Lab Preset
+                </button>
+              )}
+              <button type="button" className="btn" onClick={() => onNavigate("lab")}>
+                Open Lab Runs
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => setLabNoticeCompact((v) => !v)}
+              >
+                {labNoticeCompact ? "Details" : "Hide"}
+              </button>
+            </div>
+          </div>
+
+          {!labNoticeCompact && (
+            <div className="lab-notice-steps">
+              <div className="lab-notice-step">
+                <span className="lab-step-num mono">1</span>
+                <span>
+                  <strong>Launch with a Lab preset:</strong> Pick{" "}
+                  <strong>PortWatch Lab Report</strong> (or <strong>RT On</strong>) below so the
+                  standardized 1440p &rarr; 4K Quality, FG Off, F3 overlay settings are applied and
+                  logged automatically.
+                </span>
+              </div>
+              <div className="lab-notice-step">
+                <span className="lab-step-num mono">2</span>
+                <span>
+                  <strong>Capture evidence in-world:</strong> Press{" "}
+                  <strong className="mono">F12</strong> for a 4K screenshot (saved automatically)
+                  and optionally record a 60s+ PresentMon CSV.
+                </span>
+              </div>
+              <div className="lab-notice-step">
+                <span className="lab-step-num mono">3</span>
+                <span>
+                  <strong>Copy to PortWatch Lab:</strong> After exiting, open{" "}
+                  <strong>Lab Runs</strong> in the left sidebar — hardware, FPS, frametimes, peak
+                  VRAM/RAM, and stability are pre-filled with <strong>1-click Copy</strong> on every
+                  field and <strong>Copy Objective Report</strong> for PortWatch Lab.
+                </span>
+              </div>
+            </div>
+          )}
+        </section>
+      </div>
+
       {/* Editorial Full-Bleed Launcher Cover */}
       <section className="play-cover">
         <svg
@@ -671,27 +759,6 @@ export function PlayView({
                 Switch to Recommended ({recommendedRelease.tag_name})
               </button>
             )}
-          </div>
-        </div>
-      )}
-
-      {(config.active_profile_id === "portwatch-lab" ||
-        config.active_profile_id === "portwatch-lab-rt") && (
-        <div style={{ padding: "10px 24px 0" }}>
-          <div className="notice-strip" style={{ justifyContent: "space-between", gap: 12 }}>
-            <span>
-              <strong>
-                {config.active_profile_id === "portwatch-lab-rt"
-                  ? "PortWatch Lab Report (RT On)"
-                  : "PortWatch Lab Report"}
-              </strong>{" "}
-              (1440p &rarr; 4K · Quality · Frame Gen Off · F3 FPS Overlay On) — launches are logged
-              automatically in <strong>Lab Runs</strong>. Press <strong className="mono">F12</strong>{" "}
-              in-world for a 3840&times;2160 capture.
-            </span>
-            <button type="button" className="btn" onClick={() => onNavigate("lab")}>
-              View Lab Runs
-            </button>
           </div>
         </div>
       )}

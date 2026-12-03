@@ -43,6 +43,8 @@ pub struct LaunchSettings {
     pub preload_before_launch: bool,
     /// Automatically runs one-time shader warmup on Play when the shader cache is empty/missing (default `true`).
     pub auto_preload_first_run: bool,
+    /// Automatically captures a PresentMon CSV during PortWatch Lab preset launches (default `true` on Lab presets, `false` on normal play).
+    pub auto_capture_presentmon: bool,
     /// GPU crash breadcrumb diagnostics: `"off"`, `"light"`, or `"full"`.
     pub dred_mode: String,
     /// Runtime log verbosity: `"info"`, `"debug"`, or `"trace"`.
@@ -80,6 +82,7 @@ impl Default for LaunchSettings {
             fps_limit: 1000,
             preload_before_launch: false,
             auto_preload_first_run: true,
+            auto_capture_presentmon: false,
             dred_mode: "off".to_owned(),
             log_level: "info".to_owned(),
             gpu_adapter: None,
@@ -152,6 +155,8 @@ pub struct LauncherConfig {
     pub telemetry_install_id: String,
     /// Optional Settings override for the anonymous telemetry/presence Worker endpoint URL.
     pub telemetry_endpoint_url: Option<String>,
+    /// One-time migration flag ensuring built-in PortWatch Lab profiles default to auto-capturing PresentMon.
+    pub presentmon_auto_default_applied: bool,
 }
 
 impl Default for LauncherConfig {
@@ -183,6 +188,7 @@ impl Default for LauncherConfig {
             telemetry_consent_version: None,
             telemetry_install_id: String::new(),
             telemetry_endpoint_url: None,
+            presentmon_auto_default_applied: false,
         }
     }
 }

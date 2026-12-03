@@ -3,6 +3,7 @@ pub mod hardware;
 pub mod lab_runs;
 pub mod logs;
 pub mod preflight;
+pub mod presentmon;
 pub mod report;
 pub mod runner;
 pub mod sanitizer;
@@ -39,6 +40,10 @@ use crate::logs::{
     LogFileSummary,
 };
 use crate::preflight::{run_preflight, PreflightReport};
+use crate::presentmon::{
+    download_presentmon_binary, get_presentmon_status as probe_presentmon_status,
+    grant_perf_log_users_via_uac, PresentMonStatus,
+};
 use crate::report::{
     build_github_issue_url, build_sanitized_report_payload, export_report_zip,
     post_sanitized_report, resolve_report_endpoint, ReportBundleResult, ReportInput,
@@ -46,8 +51,9 @@ use crate::report::{
 };
 use crate::runner::{
     skip_warmup_and_launch, spawn_managed_process, spawn_managed_process_with_followup,
-    stop_active_process, ActivePlaySession, PendingPlayLaunch, PreloadProgressPayload,
-    ProcessLogLine, ProcessPhase, ProcessStatusPayload, RunnerState, SharedRunner,
+    start_presentmon_for_run, stop_active_process, ActivePlaySession, PendingPlayLaunch,
+    PendingPresentMonCapture, PreloadProgressPayload, ProcessLogLine, ProcessPhase,
+    ProcessStatusPayload, RunnerState, SharedRunner,
 };
 use crate::sanitizer::SanitizeContext;
 use crate::screenshots::{
@@ -707,6 +713,24 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
         killed_by_user: false,
     };
 
+    let presentmon_capture = if cfg.launch_settings.auto_capture_presentmon {
+        lab_run_id.as_ref().map(|run_id| {
+            let target_exe_name = build_exe
+                .file_name()
+                .and_then(|n| n.to_str())
+                .filter(|n| n.to_ascii_lowercase().ends_with(".exe"))
+                .unwrap_or("MiniVI.exe")
+                .to_owned();
+            PendingPresentMonCapture {
+                run_id: run_id.clone(),
+                target_exe_name,
+                resource_dir: app.path().resource_dir().ok(),
+            }
+        })
+    } else {
+        None
+    };
+
     if should_auto_warm {
         let title_dir = title_exe
             .parent()
@@ -721,6 +745,7 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
             build_sha: Some(build.sha256.clone()),
             lab_run_id,
             play_session: Some(play_session),
+            presentmon_capture,
         };
         return spawn_managed_process_with_followup(
             app,
@@ -741,6 +766,10 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
         let mut guard = state.runner.lock().await;
         guard.active_lab_run_id = lab_run_id;
         guard.active_play_session = Some(play_session);
+    }
+
+    if let Some(ref pm_cap) = presentmon_capture {
+        start_presentmon_for_run(&app, &state.runner, &runtime_home, pm_cap).await;
     }
 
     let phase = if cfg.launch_settings.preload_before_launch {
@@ -1170,6 +1199,31 @@ async fn get_lab_run_markdown(run_id: String) -> Result<String, String> {
     Ok(build_objective_report_markdown(record))
 }
 
+#[tauri::command]
+async fn get_presentmon_status(app: AppHandle) -> Result<PresentMonStatus, String> {
+    let runtime_home = victory_home_dir();
+    let res_dir = app.path().resource_dir().ok();
+    Ok(probe_presentmon_status(&runtime_home, res_dir.as_deref()))
+}
+
+#[tauri::command]
+async fn install_presentmon_binary(app: AppHandle) -> Result<PresentMonStatus, String> {
+    let runtime_home = victory_home_dir();
+    download_presentmon_binary(&runtime_home)
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+    let res_dir = app.path().resource_dir().ok();
+    Ok(probe_presentmon_status(&runtime_home, res_dir.as_deref()))
+}
+
+#[tauri::command]
+async fn grant_presentmon_etw_permission() -> Result<String, String> {
+    tokio::task::spawn_blocking(grant_perf_log_users_via_uac)
+        .await
+        .map_err(|e| format!("Permission helper task error: {e}"))?
+        .map_err(|e| format!("{e:#}"))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let hardware = detect_hardware();
@@ -1188,6 +1242,18 @@ pub fn run() {
         dirty = true;
     }
     if ensure_builtin_profiles(&mut cfg, portwatch_lab_rt_profile(&hardware)) {
+        dirty = true;
+    }
+    if !cfg.presentmon_auto_default_applied {
+        for p in &mut cfg.profiles {
+            if is_portwatch_lab_profile(&p.id) {
+                p.settings.auto_capture_presentmon = true;
+            }
+        }
+        if is_portwatch_lab_profile(&cfg.active_profile_id) {
+            cfg.launch_settings.auto_capture_presentmon = true;
+        }
+        cfg.presentmon_auto_default_applied = true;
         dirty = true;
     }
     if ensure_telemetry_install_id(&mut cfg) {
@@ -1296,6 +1362,9 @@ pub fn run() {
             attach_presentmon_csv,
             delete_lab_run,
             get_lab_run_markdown,
+            get_presentmon_status,
+            install_presentmon_binary,
+            grant_presentmon_etw_permission,
         ])
         .run(tauri::generate_context!())
         .expect("error while running MiniVI Launcher");

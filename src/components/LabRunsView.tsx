@@ -293,6 +293,22 @@ export function LabRunsView({
               </span>
             </div>
 
+            {selected.presentmon_note && !selected.presentmon_csv_path && (
+              <div className="notice-strip" style={{ justifyContent: "space-between", gap: 10 }}>
+                <span style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                  {selected.presentmon_note}
+                </span>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ height: 24, padding: "0 9px", fontSize: 11.5, flexShrink: 0 }}
+                  onClick={() => onAttachPresentmon(selected.id)}
+                >
+                  Attach CSV
+                </button>
+              </div>
+            )}
+
             <div className="lab-grid">
               {/* Hardware */}
               <section className="section-block">
@@ -354,6 +370,12 @@ export function LabRunsView({
                     true
                   )}
                   {renderField("avg_fps", "Avg FPS", fmtNum(selected.performance.avg_fps), true)}
+                  {renderField(
+                    "p1_low_fps",
+                    "1% Low FPS",
+                    fmtNum(selected.performance.p1_low_fps),
+                    true
+                  )}
                   {renderField("min_fps", "Min FPS", fmtNum(selected.performance.min_fps), true)}
                   {renderField("max_fps", "Max FPS", fmtNum(selected.performance.max_fps), true)}
                   {renderField(

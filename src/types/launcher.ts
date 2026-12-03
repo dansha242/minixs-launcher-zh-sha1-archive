@@ -49,6 +49,7 @@ export interface LaunchSettings {
   fps_limit: number;
   preload_before_launch: boolean;
   auto_preload_first_run: boolean;
+  auto_capture_presentmon: boolean;
   dred_mode: "off" | "light" | "full" | string;
   log_level: "info" | "debug" | "trace" | string;
   gpu_adapter: string | null;
@@ -377,6 +378,7 @@ export interface LabPerformanceMetrics {
   source: "presentmon" | "log" | "none" | string;
   session_duration_secs: number | null;
   avg_fps: number | null;
+  p1_low_fps: number | null;
   min_fps: number | null;
   max_fps: number | null;
   avg_frametime_ms: number | null;
@@ -434,12 +436,29 @@ export interface LabRunRecord {
   log_path: string | null;
   screenshot_dir: string;
   presentmon_csv_path: string | null;
+  presentmon_note: string | null;
   hardware: LabHardwareMetrics;
   settings_summary: LabSettingsSummary;
   performance: LabPerformanceMetrics;
   memory: LabMemoryMetrics;
   stability: LabStabilityMetrics;
   attachments: LabAttachments;
+}
+
+export interface PresentMonStatus {
+  binary_path: string | null;
+  binary_source: "system" | "bundled" | "cached" | "missing" | string;
+  etw_ready: boolean;
+  is_elevated: boolean;
+  in_perf_log_users: boolean;
+  service_running: boolean;
+  status_note: string;
+}
+
+export interface PresentMonStatusEvent {
+  state: "started" | "skipped" | "attached" | string;
+  run_id: string;
+  note: string;
 }
 
 export type NavTab = "play" | "setup" | "settings" | "lab" | "logs";

@@ -40,6 +40,8 @@ pub struct LabPerformanceMetrics {
     pub source: String, // "presentmon" | "log" | "none"
     pub session_duration_secs: Option<f64>,
     pub avg_fps: Option<f64>,
+    #[serde(default)]
+    pub p1_low_fps: Option<f64>,
     pub min_fps: Option<f64>,
     pub max_fps: Option<f64>,
     pub avg_frametime_ms: Option<f64>,
@@ -102,6 +104,8 @@ pub struct LabRunRecord {
     pub log_path: Option<String>,
     pub screenshot_dir: String,
     pub presentmon_csv_path: Option<String>,
+    #[serde(default)]
+    pub presentmon_note: Option<String>,
     pub hardware: LabHardwareMetrics,
     pub settings_summary: LabSettingsSummary,
     pub performance: LabPerformanceMetrics,
@@ -124,6 +128,7 @@ pub struct ParsedPresentMon {
     pub valid_frames: usize,
     pub ready: bool,
     pub avg_fps: Option<f64>,
+    pub p1_low_fps: Option<f64>,
     pub min_fps: Option<f64>,
     pub max_fps: Option<f64>,
     pub avg_frametime_ms: Option<f64>,
@@ -499,6 +504,7 @@ pub fn parse_run_log(log_text: &str) -> ParsedRunLog {
             source: "log".to_owned(),
             session_duration_secs: None,
             avg_fps: Some(round2(avg_fps)),
+            p1_low_fps: None,
             min_fps: Some(round2(min_fps)),
             max_fps: Some(round2(max_fps)),
             avg_frametime_ms: Some(round2(avg_ft)),
@@ -620,19 +626,24 @@ pub fn parse_presentmon_csv(csv_text: &str) -> Result<ParsedPresentMon> {
         _ => frametimes.iter().sum::<f64>() / 1000.0,
     };
 
-    let (avg_fps, min_fps, max_fps, avg_ft) = if valid_frames > 0 {
+    let (avg_fps, p1_low_fps, min_fps, max_fps, avg_ft) = if valid_frames > 0 {
         let sum_ft: f64 = frametimes.iter().sum();
         let mean_ft = sum_ft / valid_frames as f64;
-        let max_ft = frametimes.iter().copied().fold(0.0_f64, f64::max);
-        let min_ft = frametimes.iter().copied().fold(f64::INFINITY, f64::min);
+        let mut sorted = frametimes.clone();
+        sorted.sort_by(|a, b| a.total_cmp(b));
+        let min_ft = sorted[0];
+        let max_ft = sorted[valid_frames - 1];
+        let p99_idx = (((valid_frames - 1) as f64) * 0.99).ceil() as usize;
+        let p99_ft = sorted[p99_idx.min(valid_frames - 1)];
         (
             Some(round2(1000.0 / mean_ft)),
+            Some(round2(1000.0 / p99_ft)),
             Some(round2(1000.0 / max_ft)),
             Some(round2(1000.0 / min_ft)),
             Some(round2(mean_ft)),
         )
     } else {
-        (None, None, None, None)
+        (None, None, None, None, None)
     };
 
     let gpu_busy_ms = if !gpu_busys.is_empty() {
@@ -654,6 +665,7 @@ pub fn parse_presentmon_csv(csv_text: &str) -> Result<ParsedPresentMon> {
         valid_frames,
         ready,
         avg_fps,
+        p1_low_fps,
         min_fps,
         max_fps,
         avg_frametime_ms: avg_ft,
@@ -856,6 +868,7 @@ pub fn start_lab_run(
         log_path: None,
         screenshot_dir: screenshots_dir(victory_home).to_string_lossy().into_owned(),
         presentmon_csv_path: None,
+        presentmon_note: None,
         hardware: LabHardwareMetrics {
             gpu: hw.gpu.name.clone(),
             vram_gb,
@@ -951,6 +964,7 @@ pub fn refresh_lab_run_metrics(record: &mut LabRunRecord, victory_home: &Path) {
                     record.performance.source = "presentmon".to_owned();
                     record.performance.session_duration_secs = Some(pm.duration_secs);
                     record.performance.avg_fps = pm.avg_fps;
+                    record.performance.p1_low_fps = pm.p1_low_fps;
                     record.performance.min_fps = pm.min_fps;
                     record.performance.max_fps = pm.max_fps;
                     record.performance.avg_frametime_ms = pm.avg_frametime_ms;
@@ -1027,10 +1041,25 @@ pub fn attach_presentmon_to_run(
         .find(|r| r.id == run_id)
         .ok_or_else(|| anyhow::anyhow!("Lab run '{run_id}' not found"))?;
     record.presentmon_csv_path = Some(csv_path.to_string_lossy().into_owned());
+    record.presentmon_note = None;
     refresh_lab_run_metrics(record, victory_home);
     let updated = record.clone();
     save_lab_runs_to(runs_path, &runs)?;
     Ok(updated)
+}
+
+/// Records a non-blocking status note on a Lab run when automatic PresentMon capture was skipped.
+pub fn set_lab_run_presentmon_note(
+    runs_path: &Path,
+    run_id: &str,
+    note: Option<String>,
+) -> Result<()> {
+    let mut runs = load_lab_runs_from(runs_path);
+    if let Some(record) = runs.iter_mut().find(|r| r.id == run_id) {
+        record.presentmon_note = note;
+        save_lab_runs_to(runs_path, &runs)?;
+    }
+    Ok(())
 }
 
 /// Formats a clean, title-neutral, zero-PII objective Markdown report ready to paste into PortWatch Lab.
@@ -1075,7 +1104,7 @@ pub fn build_objective_report_markdown(run: &LabRunRecord) -> String {
         \n\
         ### Performance ({perf_src})\n\
         - **Session Duration:** {duration}\n\
-        - **FPS (Avg / Min / Max):** {avg_fps} / {min_fps} / {max_fps}\n\
+        - **FPS (Avg / 1% Low / Min / Max):** {avg_fps} / {p1_low} / {min_fps} / {max_fps}\n\
         - **Avg Frametime:** {ft}\n\
         - **GPU Busy:** {gpu_ms}\n\
         - **CPU Submit:** {cpu_ms}\n\
@@ -1119,6 +1148,7 @@ pub fn build_objective_report_markdown(run: &LabRunRecord) -> String {
         },
         duration = duration_str,
         avg_fps = fmt_opt_f(run.performance.avg_fps, ""),
+        p1_low = fmt_opt_f(run.performance.p1_low_fps, ""),
         min_fps = fmt_opt_f(run.performance.min_fps, ""),
         max_fps = fmt_opt_f(run.performance.max_fps, ""),
         ft = fmt_opt_f(run.performance.avg_frametime_ms, " ms"),
@@ -1222,6 +1252,8 @@ ERROR victory_gpu::host::dred: DRED auto-breadcrumb report captured after DXGI_E
         assert_eq!(parsed.valid_frames, 320);
         assert!(parsed.duration_secs >= 60.0);
         assert_eq!(parsed.avg_frametime_ms, Some(22.5));
+        assert_eq!(parsed.avg_fps, Some(44.44));
+        assert_eq!(parsed.p1_low_fps, Some(40.0));
         assert_eq!(parsed.gpu_busy_ms, Some(15.0));
         assert_eq!(parsed.cpu_submit_ms, Some(4.5));
 

@@ -480,6 +480,25 @@ pub fn export_report_zip(
         }
     }
 
+    // Automatically include verified PresentMon CSV if captured for this PortWatch Lab session.
+    if let Some(session_ts) = effective_session_start_secs(input) {
+        let runs = crate::lab_runs::load_lab_runs_from(&crate::lab_runs::lab_runs_file_path());
+        if let Some(csv_path) = runs
+            .iter()
+            .find(|r| r.started_at.abs_diff(session_ts) <= 180)
+            .and_then(|r| r.presentmon_csv_path.as_deref())
+        {
+            let p = Path::new(csv_path);
+            if let Ok(meta) = std::fs::metadata(p) {
+                if meta.len() > 64 && meta.len() <= 20 * 1024 * 1024 {
+                    if let Ok(csv_text) = std::fs::read_to_string(p) {
+                        write_sanitized("presentmon.csv", &csv_text)?;
+                    }
+                }
+            }
+        }
+    }
+
     // Automatically attach up to 5 newest session screenshots (capped at 25 MiB total)
     let session_shots = select_session_screenshots_for_zip(
         &screenshots_dir(&input.victory_home),

@@ -47,6 +47,7 @@ pub struct SessionExitMetrics {
     pub perf_source: Option<String>,
     pub duration_secs: Option<u64>,
     pub avg_fps: Option<f64>,
+    pub p1_low_fps: Option<f64>,
     pub min_fps: Option<f64>,
     pub max_fps: Option<f64>,
     pub avg_frametime_ms: Option<f64>,
@@ -111,6 +112,8 @@ pub struct TelemetryPayload {
     pub duration_secs: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub avg_fps: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub p1_low_fps: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub min_fps: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -379,6 +382,7 @@ pub fn build_presence_payload(
         perf_source: None,
         duration_secs: None,
         avg_fps: None,
+        p1_low_fps: None,
         min_fps: None,
         max_fps: None,
         avg_frametime_ms: None,
@@ -460,6 +464,7 @@ pub fn build_full_telemetry_payload(
         perf_source: None,
         duration_secs: None,
         avg_fps: None,
+        p1_low_fps: None,
         min_fps: None,
         max_fps: None,
         avg_frametime_ms: None,
@@ -788,6 +793,7 @@ pub fn collect_session_exit_metrics(
             perf_source: Some(perf_source),
             duration_secs,
             avg_fps: round_opt_f64(rec.performance.avg_fps),
+            p1_low_fps: round_opt_f64(rec.performance.p1_low_fps),
             min_fps: round_opt_f64(rec.performance.min_fps),
             max_fps: round_opt_f64(rec.performance.max_fps),
             avg_frametime_ms: round_opt_f64(rec.performance.avg_frametime_ms),
@@ -818,6 +824,7 @@ pub fn collect_session_exit_metrics(
             perf_source: Some(perf_source),
             duration_secs: Some(wall_secs),
             avg_fps: round_opt_f64(parsed.performance.avg_fps),
+            p1_low_fps: round_opt_f64(parsed.performance.p1_low_fps),
             min_fps: round_opt_f64(parsed.performance.min_fps),
             max_fps: round_opt_f64(parsed.performance.max_fps),
             avg_frametime_ms: round_opt_f64(parsed.performance.avg_frametime_ms),
@@ -897,6 +904,7 @@ pub fn build_authorized_game_exit_payload(
         .filter(|s| matches!(s.as_str(), "log" | "presentmon" | "none"));
     payload.duration_secs = metrics.duration_secs;
     payload.avg_fps = round_opt_f64(metrics.avg_fps);
+    payload.p1_low_fps = round_opt_f64(metrics.p1_low_fps);
     payload.min_fps = round_opt_f64(metrics.min_fps);
     payload.max_fps = round_opt_f64(metrics.max_fps);
     payload.avg_frametime_ms = round_opt_f64(metrics.avg_frametime_ms);
@@ -1317,6 +1325,7 @@ mod tests {
             perf_source: Some("log".to_owned()),
             duration_secs: Some(245),
             avg_fps: Some(61.234),
+            p1_low_fps: Some(50.42),
             min_fps: Some(47.1),
             max_fps: Some(79.8),
             avg_frametime_ms: Some(16.333),

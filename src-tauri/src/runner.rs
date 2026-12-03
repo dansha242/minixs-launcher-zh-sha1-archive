@@ -82,6 +82,13 @@ pub struct ActivePlaySession {
 }
 
 #[derive(Debug, Clone)]
+pub struct PendingPresentMonCapture {
+    pub run_id: String,
+    pub target_exe_name: String,
+    pub resource_dir: Option<std::path::PathBuf>,
+}
+
+#[derive(Debug, Clone)]
 pub struct PendingPlayLaunch {
     pub exe_path: std::path::PathBuf,
     pub args: Vec<String>,
@@ -90,6 +97,7 @@ pub struct PendingPlayLaunch {
     pub build_sha: Option<String>,
     pub lab_run_id: Option<String>,
     pub play_session: Option<ActivePlaySession>,
+    pub presentmon_capture: Option<PendingPresentMonCapture>,
 }
 
 pub struct RunnerState {
@@ -102,6 +110,7 @@ pub struct RunnerState {
     pub last_launch_epoch_secs: Option<u64>,
     pub active_lab_run_id: Option<String>,
     pub active_play_session: Option<ActivePlaySession>,
+    pub active_presentmon_session: Option<crate::presentmon::ActivePresentMonSession>,
 }
 
 impl Default for RunnerState {
@@ -121,6 +130,74 @@ impl Default for RunnerState {
             last_launch_epoch_secs: None,
             active_lab_run_id: None,
             active_play_session: None,
+            active_presentmon_session: None,
+        }
+    }
+}
+
+/// Starts automatic PresentMon capture for a PortWatch Lab run without ever blocking or failing
+/// game launch. Stores the active session on `RunnerState` or records a subtle skip note.
+pub async fn start_presentmon_for_run(
+    app: &AppHandle,
+    runner: &SharedRunner,
+    victory_home: &Path,
+    capture: &PendingPresentMonCapture,
+) {
+    match crate::presentmon::start_presentmon_capture(
+        victory_home,
+        capture.resource_dir.as_deref(),
+        &capture.run_id,
+        &capture.target_exe_name,
+    )
+    .await
+    {
+        crate::presentmon::PresentMonStartOutcome::Started(sess) => {
+            let line = ProcessLogLine {
+                timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
+                stream: "launcher".to_owned(),
+                text: "[launcher] PresentMon auto-capture started for PortWatch Lab run."
+                    .to_owned(),
+            };
+            {
+                let mut guard = runner.lock().await;
+                guard.active_presentmon_session = Some(sess);
+                guard.session_logs.push(line.clone());
+            }
+            let _ = app.emit("process-log", &line);
+            let _ = app.emit(
+                "presentmon-status",
+                serde_json::json!({
+                    "state": "started",
+                    "run_id": capture.run_id,
+                    "note": "PresentMon auto-capture active for this PortWatch Lab run.",
+                }),
+            );
+        }
+        crate::presentmon::PresentMonStartOutcome::Skipped(note) => {
+            let _ = crate::lab_runs::set_lab_run_presentmon_note(
+                &crate::lab_runs::lab_runs_file_path(),
+                &capture.run_id,
+                Some(note.clone()),
+            );
+            let line = ProcessLogLine {
+                timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
+                stream: "launcher".to_owned(),
+                text: format!("[launcher] {note}"),
+            };
+            {
+                let mut guard = runner.lock().await;
+                guard.session_logs.push(line.clone());
+            }
+            let _ = app.emit("process-log", &line);
+            let _ = app.emit("lab-runs-updated", ());
+            let _ = app.emit(
+                "presentmon-status",
+                serde_json::json!({
+                    "state": "skipped",
+                    "run_id": capture.run_id,
+                    "note": note,
+                }),
+            );
         }
     }
 }
@@ -656,16 +733,24 @@ fn spawn_managed_process_inner(
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
-            let mut guard = runner.lock().await;
-            guard.preload_progress = None;
-            let _ = app.emit("preload-progress", Option::<&PreloadProgressPayload>::None);
-            guard.status = ProcessStatusPayload {
-                phase: ProcessPhase::ExitedWithError,
-                task_label,
-                exit_code: Some(-1),
-                message: format!("Failed to start executable: {e}"),
+            let orphan_pm = {
+                let mut guard = runner.lock().await;
+                guard.preload_progress = None;
+                let _ = app.emit("preload-progress", Option::<&PreloadProgressPayload>::None);
+                guard.status = ProcessStatusPayload {
+                    phase: ProcessPhase::ExitedWithError,
+                    task_label,
+                    exit_code: Some(-1),
+                    message: format!("Failed to start executable: {e}"),
+                };
+                let _ = app.emit("process-status", &guard.status);
+                guard.active_presentmon_session.take()
             };
-            let _ = app.emit("process-status", &guard.status);
+            if let Some(pm_sess) = orphan_pm {
+                tokio::spawn(async move {
+                    let _ = crate::presentmon::wait_and_finalize_presentmon(pm_sess, 500).await;
+                });
+            }
             return Err(e.into());
         }
     };
@@ -774,6 +859,7 @@ fn spawn_managed_process_inner(
         let auto_launch_next: Option<PendingPlayLaunch>;
         let mut finished_lab_run: Option<(String, Option<i32>)> = None;
         let mut finished_play_session: Option<(ActivePlaySession, Option<i32>, String)> = None;
+        let mut finished_presentmon: Option<crate::presentmon::ActivePresentMonSession> = None;
         {
             let mut guard = runner.lock().await;
             guard.active_pid = None;
@@ -830,6 +916,7 @@ fn spawn_managed_process_inner(
                 if let Some(run_id) = guard.active_lab_run_id.take() {
                     finished_lab_run = Some((run_id, exit_code));
                 }
+                finished_presentmon = guard.active_presentmon_session.take();
                 if let Some(session) = guard.active_play_session.take() {
                     let stderr_tail = guard
                         .session_logs
@@ -869,16 +956,86 @@ fn spawn_managed_process_inner(
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
         }
 
+        // Wait up to 3s for automatic PresentMon capture to flush & exit cleanly (or terminate gracefully).
+        let had_presentmon_session = finished_presentmon.is_some();
+        let captured_presentmon_csv = if let Some(pm_sess) = finished_presentmon {
+            crate::presentmon::wait_and_finalize_presentmon(pm_sess, 3000).await
+        } else {
+            None
+        };
+
         let victory_home = crate::config::victory_home_dir();
+        let lab_runs_path = crate::lab_runs::lab_runs_file_path();
         let mut finalized_lab_record: Option<crate::lab_runs::LabRunRecord> = None;
         if let Some((run_id, exit_code)) = finished_lab_run {
             if let Ok(rec) = crate::lab_runs::finalize_lab_run(
-                &crate::lab_runs::lab_runs_file_path(),
+                &lab_runs_path,
                 &victory_home,
                 &run_id,
                 exit_code,
             ) {
                 finalized_lab_record = rec;
+            }
+            if let Some(csv_path) = captured_presentmon_csv {
+                let valid_frames = std::fs::read_to_string(&csv_path)
+                    .ok()
+                    .and_then(|txt| crate::lab_runs::parse_presentmon_csv(&txt).ok())
+                    .map(|p| p.valid_frames)
+                    .unwrap_or(0);
+                if valid_frames > 0 {
+                    if let Ok(updated) = crate::lab_runs::attach_presentmon_to_run(
+                        &lab_runs_path,
+                        &victory_home,
+                        &run_id,
+                        &csv_path,
+                    ) {
+                        let fps_str = updated
+                            .performance
+                            .avg_fps
+                            .map(|v| format!("{v:.1} FPS avg"))
+                            .unwrap_or_else(|| "FPS recorded".to_owned());
+                        let p1_str = updated
+                            .performance
+                            .p1_low_fps
+                            .map(|v| format!(", {v:.1} FPS 1% low"))
+                            .unwrap_or_default();
+                        let pm_line = ProcessLogLine {
+                            timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
+                            stream: "launcher".to_owned(),
+                            text: format!(
+                                "[launcher] PresentMon CSV auto-attached ({valid_frames} frames: {fps_str}{p1_str})."
+                            ),
+                        };
+                        {
+                            let mut guard = runner.lock().await;
+                            guard.session_logs.push(pm_line.clone());
+                        }
+                        let _ = app.emit("process-log", &pm_line);
+                        let _ = app.emit(
+                            "presentmon-status",
+                            serde_json::json!({
+                                "state": "attached",
+                                "run_id": run_id,
+                                "note": format!("PresentMon captured {valid_frames} frames ({fps_str}{p1_str})."),
+                            }),
+                        );
+                        finalized_lab_record = Some(updated);
+                    }
+                } else {
+                    let note = "PresentMon captured 0 frames (session ended before presenting or ETW blocked).".to_owned();
+                    let _ = crate::lab_runs::set_lab_run_presentmon_note(
+                        &lab_runs_path,
+                        &run_id,
+                        Some(note),
+                    );
+                }
+            } else if had_presentmon_session {
+                let note = "PresentMon finished without writing frame rows (session may have closed before presenting).".to_owned();
+                let _ = crate::lab_runs::set_lab_run_presentmon_note(
+                    &lab_runs_path,
+                    &run_id,
+                    Some(note),
+                );
             }
             let _ = app.emit("lab-runs-updated", ());
         }
@@ -940,6 +1097,9 @@ fn spawn_managed_process_inner(
                         .unwrap_or(sess.started_at);
                     guard.active_play_session = Some(sess);
                 }
+            }
+            if let Some(ref pm_cap) = play.presentmon_capture {
+                start_presentmon_for_run(&app, &runner, &victory_home, pm_cap).await;
             }
             let _ = spawn_managed_process_inner(
                 app,
@@ -1013,6 +1173,10 @@ pub async fn skip_warmup_and_launch(app: AppHandle, runner: SharedRunner) -> Res
         };
         guard.session_logs.push(skip_line.clone());
         let _ = app.emit("process-log", &skip_line);
+    }
+
+    if let Some(ref pm_cap) = pending.presentmon_capture {
+        start_presentmon_for_run(&app, &runner, &crate::config::victory_home_dir(), pm_cap).await;
     }
 
     spawn_managed_process(
