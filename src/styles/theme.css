@@ -2300,7 +2300,7 @@ body,
 }
 
 .whats-new-modal {
-  max-width: 540px;
+  max-width: 560px;
 }
 
 .whats-new-tabs {
@@ -2308,7 +2308,6 @@ body,
   gap: 6px;
   border-bottom: 1px solid var(--border);
   padding-bottom: 10px;
-  margin-top: 12px;
 }
 
 .whats-new-tab {

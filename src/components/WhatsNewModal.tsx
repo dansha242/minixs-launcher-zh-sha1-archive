@@ -78,8 +78,8 @@ export function WhatsNewModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="modal-card whats-new-modal">
-        <div className="modal-head-row">
+      <div className="modal-dialog whats-new-modal">
+        <div className="modal-header-row">
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <Sparkles size={17} strokeWidth={1.75} style={{ color: "var(--accent)" }} />
             <h2 id="whats-new-title" className="modal-title" style={{ margin: 0 }}>

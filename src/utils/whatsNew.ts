@@ -83,11 +83,11 @@ function cleanLineToPlainEnglish(raw: string): string {
   // Capitalize first character
   line = line.charAt(0).toUpperCase() + line.slice(1);
 
-  // Keep bullets crisp & scannable
-  if (line.length > 150) {
-    const cut = line.slice(0, 147);
+  // Keep bullets crisp & scannable without chopping curated sentences
+  if (line.length > 240) {
+    const cut = line.slice(0, 237);
     const lastSpace = cut.lastIndexOf(" ");
-    line = `${lastSpace > 90 ? cut.slice(0, lastSpace) : cut}...`;
+    line = `${lastSpace > 140 ? cut.slice(0, lastSpace) : cut}...`;
   }
 
   return line;
