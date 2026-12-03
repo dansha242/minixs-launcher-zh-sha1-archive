@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ChevronDown, ChevronRight, Trash2 } from "lucide-react";
+import { Copy, Gamepad2, Keyboard, Plus, RefreshCw, Trash2 } from "lucide-react";
 
 import type {
   EnvOverride,
@@ -60,7 +60,6 @@ const QUICK_OVERRIDES: { key: string; value: string; label: string }[] = [
 
 export function SettingsView({
   hardware,
-  recommendation,
   settings,
   profiles,
   activeProfileId,
@@ -84,7 +83,7 @@ export function SettingsView({
   onResetRecommended,
   onCopyCommand,
 }: SettingsViewProps) {
-  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [tier, setTier] = useState<"general" | "advanced">("general");
   const [newKey, setNewKey] = useState("VICTORY_");
   const [newVal, setNewVal] = useState("1");
   const [addingProfile, setAddingProfile] = useState(false);
@@ -181,14 +180,13 @@ export function SettingsView({
     settings.stats_overlay &&
     settings.dred_mode === "off";
 
+  const activeOverridesCount = settings.extra_vars.filter((v) => v.enabled).length;
+
   return (
-    <div className="view-pad">
-      <div className="view-head">
-        <div>
-          <h1 className="view-title">Settings</h1>
-          <p className="view-sub">{recommendation.headline}</p>
-        </div>
-        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+    <div className="page-wrap">
+      <div className="page-header">
+        <h1 className="page-title">Settings</h1>
+        <div className="page-header-actions">
           <select
             aria-label="Active profile"
             className="select"
@@ -197,12 +195,13 @@ export function SettingsView({
           >
             {profiles.map((p) => (
               <option key={p.id} value={p.id}>
-                Profile: {p.name}
+                {p.name}
               </option>
             ))}
           </select>
           <button type="button" className="btn" onClick={() => setAddingProfile((v) => !v)}>
-            New Profile
+            <Plus size={14} strokeWidth={1.5} />
+            <span>New Profile</span>
           </button>
           {activeProfileId !== "default" && activeProfileId !== "portwatch-lab" && (
             <button
@@ -210,46 +209,16 @@ export function SettingsView({
               className="icon-btn"
               onClick={() => onDeleteProfile(activeProfileId)}
               title="Delete active profile"
+              aria-label="Delete active profile"
             >
-              <Trash2 size={14} />
+              <Trash2 size={15} strokeWidth={1.5} />
             </button>
           )}
           <button type="button" className="btn" onClick={onResetRecommended}>
-            {isPortWatchLab ? "Restore Lab Specs" : "Reset Auto"}
+            {isPortWatchLab ? "Restore Lab Specs" : "Reset Defaults"}
           </button>
         </div>
       </div>
-
-      {isPortWatchLab && (
-        <div
-          className={`notice-strip ${isPortWatchCompliant ? "" : "warn"}`}
-          style={{ flexDirection: "column", alignItems: "flex-start", gap: 4 }}
-        >
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", width: "100%", gap: 10 }}>
-            <strong>
-              {isPortWatchCompliant
-                ? "PortWatch Lab Report Specs Active — 1440p → 4K (Render 2560×1440, Output 3840×2160)"
-                : "Modified from PortWatch Lab Specs"}
-            </strong>
-            {!isPortWatchCompliant && (
-              <button
-                type="button"
-                className="btn btn-primary"
-                style={{ height: 24, padding: "0 9px", fontSize: 11.5 }}
-                onClick={onResetRecommended}
-              >
-                Restore Exact Specs
-              </button>
-            )}
-          </div>
-          <span style={{ color: "var(--text-secondary)", fontSize: 12 }}>
-            Locked to Quality Upscaler (DLSS/FSR Quality) · Frame Generation Off · Fullscreen · F3 FPS Overlay On · Uncapped FPS · DRED Off · No driver upscaling (RSR/NIS). Toggle Ray Tracing On if submitting a Series X RT test.
-          </span>
-          <span style={{ color: "var(--text-muted)", fontSize: 11.5 }}>
-            On a 1440p or 1080p display, enable NVIDIA DSR (2.25× DL / 4.00×) or AMD VSR and set Windows Display resolution to 3840×2160, then press F12 in-world for a 3840×2160 screenshot for #evidence.
-          </span>
-        </div>
-      )}
 
       {addingProfile && (
         <div className="notice-strip">
@@ -257,9 +226,16 @@ export function SettingsView({
             type="text"
             className="input"
             style={{ flex: 1 }}
-            placeholder="Name for new profile (copies current settings)..."
+            placeholder="Profile name (copies current settings)..."
             value={profileName}
             onChange={(e) => setProfileName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && profileName.trim()) {
+                onCreateProfile(profileName.trim(), "");
+                setProfileName("");
+                setAddingProfile(false);
+              }
+            }}
           />
           <button
             type="button"
@@ -279,632 +255,735 @@ export function SettingsView({
         </div>
       )}
 
-      {/* Graphics */}
-      <section className="section-block">
-        <h2 className="section-heading">Graphics</h2>
-        <div className="flat-list">
-          <div className="flat-row">
-            <div className="flat-row-main">
-              <span className="flat-row-title">Console Profile</span>
-              <span className="flat-row-sub">
-                Series X for 10 GB+ VRAM; Series S for 8 GB headroom and faster frame pacing.
-              </span>
-            </div>
-            <div className="seg">
-              <button
-                type="button"
-                className={settings.console_profile === "series-s" ? "active" : ""}
-                onClick={() => patch({ console_profile: "series-s" })}
-              >
-                Series S
-              </button>
-              <button
-                type="button"
-                className={settings.console_profile === "series-x" ? "active" : ""}
-                onClick={() => patch({ console_profile: "series-x" })}
-              >
-                Series X
-              </button>
-            </div>
+      {isPortWatchLab && (
+        <div className={`notice-strip ${isPortWatchCompliant ? "" : "warn"}`}>
+          <div className="notice-body">
+            <span className="notice-title">
+              {isPortWatchCompliant
+                ? "PortWatch Lab Report specs active (2560x1440 to 3840x2160)"
+                : "Modified from PortWatch Lab specs"}
+            </span>
+            <span className="notice-text">
+              Quality upscaler, Frame Gen Off, Fullscreen, F3 overlay On, Uncapped FPS, DRED Off.
+              Enable DSR/VSR at 3840x2160 on 1080p/1440p monitors before capturing F12 evidence.
+            </span>
           </div>
-
-          {settings.console_profile === "series-x" ? (
-            <div className="flat-row">
-              <div className="flat-row-main">
-                <span className="flat-row-title">Output Resolution</span>
-                <span className="flat-row-sub">Native 1440p, 1080p upscaled to 1440p, or stock 4K.</span>
-              </div>
-              <select
-                className="select"
-                value={settings.resolution}
-                onChange={(e) => patch({ resolution: e.target.value })}
-              >
-                <option value="1080to1440">1080p -&gt; 1440p</option>
-                <option value="1440">1440p Native</option>
-                <option value="4k">4K (2160p)</option>
-              </select>
-            </div>
-          ) : (
-            <div className="flat-row">
-              <div className="flat-row-main">
-                <span className="flat-row-title">Series S Scene Height</span>
-                <span className="flat-row-sub">Paired with DLSS mode when DLSS is enabled.</span>
-              </div>
-              <select
-                className="select"
-                value={settings.series_s_res}
-                onChange={(e) => patch({ series_s_res: e.target.value })}
-              >
-                <option value="1080">1080p (DLAA)</option>
-                <option value="720">720p (Quality)</option>
-                <option value="626">626p (Balanced)</option>
-                <option value="540">540p (Performance)</option>
-              </select>
-            </div>
+          {!isPortWatchCompliant && (
+            <button type="button" className="btn btn-sm" onClick={onResetRecommended}>
+              Restore Exact Specs
+            </button>
           )}
-
-          <div className="flat-row">
-            <div className="flat-row-main">
-              <span className="flat-row-title">Upscaler</span>
-              <span className="flat-row-sub">
-                {hardware.gpu.supports_dlss
-                  ? "NVIDIA DLSS supported on this GPU."
-                  : "Built-in / FSR upscaling recommended on non-RTX GPUs."}
-              </span>
-            </div>
-            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-              <div className="seg">
-                {(["dlss", "fsr", "off"] as const).map((u) => (
-                  <button
-                    key={u}
-                    type="button"
-                    className={settings.upscaler === u ? "active" : ""}
-                    onClick={() =>
-                      patch({
-                        upscaler: u,
-                        dlss_mode:
-                          u === "dlss" && settings.dlss_mode === "off"
-                            ? "quality"
-                            : settings.dlss_mode,
-                      })
-                    }
-                  >
-                    {u === "dlss" ? "DLSS" : u === "fsr" ? "FSR" : "Off"}
-                  </button>
-                ))}
-              </div>
-              {settings.upscaler === "dlss" && (
-                <select
-                  className="select"
-                  value={settings.dlss_mode === "off" ? "quality" : settings.dlss_mode}
-                  onChange={(e) => patch({ dlss_mode: e.target.value })}
-                >
-                  <option value="dlaa">DLAA</option>
-                  <option value="quality">Quality</option>
-                  <option value="balanced">Balanced</option>
-                  <option value="performance">Performance</option>
-                </select>
-              )}
-            </div>
-          </div>
-
-          <div className="flat-row">
-            <div className="flat-row-main">
-              <span className="flat-row-title">Frame Generation</span>
-              <span className="flat-row-sub">Uses ~1.5-2 GB extra VRAM. Auto picks DLSS FG (RTX 40/50) or FSR 3.</span>
-            </div>
-            <div style={{ display: "flex", gap: 8 }}>
-              <select
-                className="select"
-                value={settings.frame_gen}
-                onChange={(e) => patch({ frame_gen: e.target.value })}
-              >
-                <option value="off">Off</option>
-                <option value="auto">Auto (2x)</option>
-                <option value="2x">2x</option>
-                <option value="3x">3x</option>
-                <option value="4x">4x</option>
-              </select>
-              <select
-                className="select"
-                value={settings.frame_gen_type}
-                onChange={(e) => patch({ frame_gen_type: e.target.value })}
-              >
-                <option value="auto">Backend: Auto</option>
-                <option value="dlss">Backend: DLSS</option>
-                <option value="fsr">Backend: FSR 3</option>
-              </select>
-            </div>
-          </div>
-
-          <div className="flat-row">
-            <div className="flat-row-main">
-              <span className="flat-row-title">Ray Tracing</span>
-              <span className="flat-row-sub">Hardware BVH ray-traced lighting (heavy VRAM &amp; GPU load).</span>
-            </div>
-            <label className="switch">
-              <input
-                type="checkbox"
-                checked={settings.ray_tracing}
-                onChange={(e) => patch({ ray_tracing: e.target.checked })}
-              />
-              <span className="switch-track"><span className="switch-thumb" /></span>
-            </label>
-          </div>
         </div>
-      </section>
+      )}
 
-      {/* Display & Input */}
-      <section className="section-block">
-        <h2 className="section-heading">Display &amp; Input</h2>
-        <div className="flat-list">
-          <div className="flat-row">
-            <div className="flat-row-main">
-              <span className="flat-row-title">Fullscreen</span>
-              <span className="flat-row-sub">Launch in fullscreen instead of windowed mode.</span>
-            </div>
-            <label className="switch">
-              <input
-                type="checkbox"
-                checked={settings.fullscreen}
-                onChange={(e) => patch({ fullscreen: e.target.checked })}
-              />
-              <span className="switch-track"><span className="switch-thumb" /></span>
-            </label>
-          </div>
-
-          <div className="flat-row">
-            <div className="flat-row-main">
-              <span className="flat-row-title">F3 Stats Overlay on Startup</span>
-              <span className="flat-row-sub">Show FPS, frame time, and VRAM immediately on launch.</span>
-            </div>
-            <label className="switch">
-              <input
-                type="checkbox"
-                checked={settings.stats_overlay}
-                onChange={(e) => patch({ stats_overlay: e.target.checked })}
-              />
-              <span className="switch-track"><span className="switch-thumb" /></span>
-            </label>
-          </div>
-
-          <div className="flat-row">
-            <div className="flat-row-main">
-              <span className="flat-row-title">Frame Rate Limit</span>
-              <span className="flat-row-sub">Cap maximum FPS or leave uncapped for benchmarking.</span>
-            </div>
-            <select
-              className="select mono"
-              value={settings.fps_limit}
-              onChange={(e) => patch({ fps_limit: Number(e.target.value) })}
-            >
-              <option value={1000}>Uncapped</option>
-              <option value={30}>30 FPS</option>
-              <option value={60}>60 FPS</option>
-              <option value={90}>90 FPS</option>
-              <option value={120}>120 FPS</option>
-              <option value={144}>144 FPS</option>
-            </select>
-          </div>
-
-          <div className="flat-row">
-            <div className="flat-row-main">
-              <span className="flat-row-title">Mouse &amp; Keyboard Input</span>
-              <span className="flat-row-sub">
-                Temporarily disables physical controllers until coexistence ships. Enable for Keyboard + Mouse (VICTORY_MNK=1), or leave off for controllers (synced to victory-settings.txt so in-game F1 toggles also work).
-              </span>
-            </div>
-            <label className="switch">
-              <input
-                type="checkbox"
-                checked={settings.mouse_keyboard}
-                onChange={(e) => patch({ mouse_keyboard: e.target.checked })}
-              />
-              <span className="switch-track"><span className="switch-thumb" /></span>
-            </label>
-          </div>
-
-          <div className="flat-row">
-            <div className="flat-row-main">
-              <span className="flat-row-title">Skip Intro Videos</span>
-              <span className="flat-row-sub">Faster startup loop for repeated testing.</span>
-            </div>
-            <label className="switch">
-              <input
-                type="checkbox"
-                checked={settings.skip_intro}
-                onChange={(e) => patch({ skip_intro: e.target.checked })}
-              />
-              <span className="switch-track"><span className="switch-thumb" /></span>
-            </label>
-          </div>
-        </div>
-      </section>
-
-      {/* Storage & Save Profiles */}
-      <section className="section-block">
-        <div className="section-heading">
-          <span>Storage &amp; Save Profiles</span>
-          <button
-            type="button"
-            className="btn-ghost"
-            style={{ fontSize: 11, fontWeight: 500 }}
-            onClick={onRefreshSaveFolders}
-          >
-            Rescan Saves
-          </button>
-        </div>
-        <div className="flat-list">
-          <div className="flat-row" style={{ alignItems: "flex-start" }}>
-            <div className="flat-row-main">
-              <span className="flat-row-title">Save Profile / Saves Folder (VICTORY_DATA_DIR)</span>
-              <span className="flat-row-sub">
-                Defaults to <span className="mono">{defaultDataDir}</span> so saves from other forks carry over automatically.
-              </span>
-              {(() => {
-                const activePath = settings.data_dir ?? defaultDataDir;
-                const activeFolder = saveFolders.find(
-                  (f) => f.path.toLowerCase() === activePath.toLowerCase()
-                );
-                return (
-                  <span className="flat-row-sub mono" style={{ marginTop: 2 }}>
-                    {activePath}
-                    {activeFolder ? ` · ${formatSaveModified(activeFolder)}` : ""}
-                  </span>
-                );
-              })()}
-            </div>
-            <div style={{ display: "flex", gap: 6, alignItems: "center", flexShrink: 0 }}>
-              <select
-                aria-label="Save Profile Folder"
-                className="select"
-                style={{ maxWidth: 270 }}
-                value={settings.data_dir ?? ""}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  patch({ data_dir: val === "" ? null : val });
-                }}
-              >
-                {saveFolders.map((folder) => (
-                  <option
-                    key={folder.path}
-                    value={folder.is_default ? "" : folder.path}
-                  >
-                    {folder.label} — {formatSaveModified(folder)}
-                  </option>
-                ))}
-              </select>
-              <button type="button" className="btn" onClick={onPickDataDir}>
-                Browse...
-              </button>
-              {settings.data_dir && (
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => patch({ data_dir: null })}
-                  title={`Reset to ${defaultDataDir}`}
-                >
-                  Reset
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="flat-row" style={{ alignItems: "flex-start" }}>
-            <div className="flat-row-main">
-              <span className="flat-row-title">Cache Folder (VICTORY_CACHE_DIR)</span>
-              <span className="flat-row-sub">
-                Translated shaders and pipeline caches. Move to another drive if C: is low on space.
-              </span>
-              <span className="flat-row-sub mono" style={{ marginTop: 2 }}>
-                {settings.cache_dir ?? `${defaultCacheDir} (default)`}
-              </span>
-            </div>
-            <div style={{ display: "flex", gap: 6, alignItems: "center", flexShrink: 0 }}>
-              <button type="button" className="btn" onClick={onPickCacheDir}>
-                Browse...
-              </button>
-              {settings.cache_dir && (
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => patch({ cache_dir: null })}
-                  title={`Reset to ${defaultCacheDir}`}
-                >
-                  Reset
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Diagnostics & Testing */}
-      <section className="section-block">
-        <h2 className="section-heading">Diagnostics &amp; Testing</h2>
-        <div className="flat-list">
-          <div className="flat-row">
-            <div className="flat-row-main">
-              <span className="flat-row-title">D3D12 DRED Crash Breadcrumbs</span>
-              <span className="flat-row-sub">
-                Off by default. Light and Full are for GPU crash debugging only and hurt FPS.
-              </span>
-            </div>
-            <div className="seg">
-              {(["off", "light", "full"] as const).map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  className={settings.dred_mode === m ? "active" : ""}
-                  title={
-                    m === "off"
-                      ? "Recommended for normal play and benchmarking (no driver overhead)"
-                      : m === "light"
-                      ? "GPU crash debugging only — reduces FPS"
-                      : "GPU crash debugging only — noticeable NVIDIA driver overhead and lower FPS"
-                  }
-                  onClick={() => patch({ dred_mode: m })}
-                >
-                  {m === "off" ? "Off" : m === "light" ? "Light" : "Full"}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="flat-row">
-            <div className="flat-row-main">
-              <span className="flat-row-title">Log Verbosity</span>
-              <span className="flat-row-sub">Use Debug or Trace when capturing detailed bug reports.</span>
-            </div>
-            <div className="seg">
-              {(["info", "debug", "trace"] as const).map((lvl) => (
-                <button
-                  key={lvl}
-                  type="button"
-                  className={settings.log_level === lvl ? "active" : ""}
-                  onClick={() => patch({ log_level: lvl })}
-                >
-                  {lvl[0].toUpperCase() + lvl.slice(1)}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="flat-row">
-            <div className="flat-row-main">
-              <span className="flat-row-title">GPU Adapter</span>
-              <span className="flat-row-sub">Pin a specific Direct3D 12 adapter on multi-GPU systems.</span>
-            </div>
-            <select
-              className="select"
-              style={{ maxWidth: 280 }}
-              value={settings.gpu_adapter ?? ""}
-              onChange={(e) => patch({ gpu_adapter: e.target.value || null })}
-            >
-              <option value="">Auto (primary discrete GPU)</option>
-              {hardware.all_gpus.map((g, i) => (
-                <option key={`${g.name}-${i}`} value={g.name}>
-                  {g.name} ({g.vram_gb_label})
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="flat-row">
-            <div className="flat-row-main">
-              <span className="flat-row-title">Auto-Warm Shaders on First Play</span>
-              <span className="flat-row-sub">
-                On by default. Runs a one-time shader warmup before your first launch if the shader cache is empty (prevents gameplay freezes; can be skipped anytime).
-              </span>
-            </div>
-            <label className="switch">
-              <input
-                type="checkbox"
-                checked={settings.auto_preload_first_run}
-                onChange={(e) => patch({ auto_preload_first_run: e.target.checked })}
-              />
-              <span className="switch-track"><span className="switch-thumb" /></span>
-            </label>
-          </div>
-
-          <div className="flat-row">
-            <div className="flat-row-main">
-              <span className="flat-row-title">Preload Shaders Before Launch</span>
-              <span className="flat-row-sub">Runs shader preload automatically before starting.</span>
-            </div>
-            <label className="switch">
-              <input
-                type="checkbox"
-                checked={settings.preload_before_launch}
-                onChange={(e) => patch({ preload_before_launch: e.target.checked })}
-              />
-              <span className="switch-track"><span className="switch-thumb" /></span>
-            </label>
-          </div>
-
-          <div className="flat-row">
-            <div className="flat-row-main">
-              <span className="flat-row-title">Auto-Install Launcher Updates on Startup</span>
-              <span className="flat-row-sub">
-                Launcher always checks for updates automatically at startup and in the background; enable this to download and restart automatically without clicking Update.
-              </span>
-            </div>
-            <label className="switch">
-              <input
-                type="checkbox"
-                checked={autoUpdateLauncher}
-                onChange={(e) => onToggleAutoUpdateLauncher(e.target.checked)}
-              />
-              <span className="switch-track"><span className="switch-thumb" /></span>
-            </label>
-          </div>
-
-          <div className="flat-row">
-            <div className="flat-row-main">
-              <span className="flat-row-title">Auto-Send Sanitized Reports After Runs (Opt-In)</span>
-              <span className="flat-row-sub">
-                Off by default. Requires a custom Report Endpoint URL below — automatically POSTs the sanitized JSON report (hardware, build SHA, settings, FPS/VRAM/timings, crash line, and 200 KiB log tail) right after a run exits.
-              </span>
-            </div>
-            <label className="switch">
-              <input
-                type="checkbox"
-                checked={autoSendReports}
-                disabled={!autoSendReports && !reportEndpointUrl?.trim()}
-                onChange={(e) =>
-                  onUpdateReportPreferences(e.target.checked, reportEndpointUrl)
-                }
-              />
-              <span className="switch-track"><span className="switch-thumb" /></span>
-            </label>
-          </div>
-
-          <div className="flat-row" style={{ alignItems: "flex-start" }}>
-            <div className="flat-row-main">
-              <span className="flat-row-title">Report Endpoint URL (Optional Override)</span>
-              <span className="flat-row-sub">
-                HTTPS intake URL for one-click Send Report and opt-in auto-send (no secrets or GitHub tokens are ever stored in the launcher).
-              </span>
-            </div>
-            <div style={{ display: "flex", gap: 6, alignItems: "center", flexShrink: 0 }}>
-              <input
-                type="url"
-                className="input mono"
-                style={{ width: 260 }}
-                placeholder="https://reports.example.workers.dev/submit"
-                value={endpointDraft}
-                onChange={(e) => setEndpointDraft(e.target.value)}
-              />
-              <button
-                type="button"
-                className="btn"
-                onClick={() =>
-                  onUpdateReportPreferences(
-                    autoSendReports,
-                    endpointDraft.trim() || null
-                  )
-                }
-              >
-                Save
-              </button>
-              {reportEndpointUrl && (
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => {
-                    setEndpointDraft("");
-                    onUpdateReportPreferences(autoSendReports, null);
-                  }}
-                >
-                  Clear
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="flat-row" style={{ alignItems: "flex-start" }}>
-            <div className="flat-row-main">
-              <span className="flat-row-title">Fallback Release Feed URL (Optional)</span>
-              <span className="flat-row-sub">
-                Forgejo/Codeberg REST Releases API or static <span className="mono">releases.json</span> mirror used automatically if GitHub returns 404/451.
-              </span>
-            </div>
-            <div style={{ display: "flex", gap: 6, alignItems: "center", flexShrink: 0 }}>
-              <input
-                type="url"
-                className="input mono"
-                style={{ width: 260 }}
-                placeholder="https://codeberg.org/api/v1/repos/.../releases"
-                value={feedDraft}
-                onChange={(e) => setFeedDraft(e.target.value)}
-              />
-              <button
-                type="button"
-                className="btn"
-                onClick={() => onUpdateReleaseFeedUrl(feedDraft.trim() || null)}
-              >
-                Save
-              </button>
-              {releaseFeedUrl && (
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => {
-                    setFeedDraft("");
-                    onUpdateReleaseFeedUrl(null);
-                  }}
-                >
-                  Clear
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Collapsible Advanced Switches */}
-      <section className="section-block">
+      {/* 2 Clean Tiers: General | Advanced */}
+      <div className="subtabs" role="tablist" aria-label="Settings sections">
         <button
           type="button"
-          onClick={() => setAdvancedOpen((v) => !v)}
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            width: "100%",
-            background: "transparent",
-            border: "none",
-            borderTop: "1px solid var(--border)",
-            padding: "12px 0 4px",
-            color: "var(--text-primary)",
-            cursor: "pointer",
-            fontWeight: 600,
-            fontSize: 13,
-          }}
+          role="tab"
+          aria-selected={tier === "general"}
+          className={`subtab-btn ${tier === "general" ? "active" : ""}`}
+          onClick={() => setTier("general")}
         >
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-            {advancedOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-            <span>Advanced Environment Overrides (VICTORY_* / MINIVI_*)</span>
-          </span>
-          <span className="mono" style={{ fontSize: 12, color: "var(--text-muted)", fontWeight: 400 }}>
-            {settings.extra_vars.filter((v) => v.enabled).length} active
-          </span>
+          General
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tier === "advanced"}
+          className={`subtab-btn ${tier === "advanced" ? "active" : ""}`}
+          onClick={() => setTier("advanced")}
+        >
+          <span>Advanced</span>
+          {activeOverridesCount > 0 && (
+            <span className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>
+              {activeOverridesCount}
+            </span>
+          )}
+        </button>
+      </div>
 
-        {advancedOpen && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 10, paddingTop: 6 }}>
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-              <span style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
-                Switch prefix
-              </span>
-              <select
-                className="select mono"
-                value={settings.env_prefix}
-                onChange={(e) => patch({ env_prefix: e.target.value })}
+      {tier === "general" ? (
+        <>
+          {/* Graphics */}
+          <section className="section-block">
+            <h2 className="section-heading">Graphics</h2>
+            <div className="flat-list">
+              <div className="flat-row">
+                <div className="flat-row-main">
+                  <span className="flat-row-title">Console Profile</span>
+                  <span className="flat-row-sub">
+                    Series X for 10 GB+ VRAM; Series S for 8 GB headroom.
+                  </span>
+                </div>
+                <div className="flat-row-control">
+                  <div className="seg">
+                    <button
+                      type="button"
+                      className={settings.console_profile === "series-s" ? "active" : ""}
+                      onClick={() => patch({ console_profile: "series-s" })}
+                    >
+                      Series S
+                    </button>
+                    <button
+                      type="button"
+                      className={settings.console_profile === "series-x" ? "active" : ""}
+                      onClick={() => patch({ console_profile: "series-x" })}
+                    >
+                      Series X
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {settings.console_profile === "series-x" ? (
+                <div className="flat-row">
+                  <div className="flat-row-main">
+                    <span className="flat-row-title">Resolution</span>
+                    <span className="flat-row-sub">
+                      Native 1440p, 1080p upscaled to 1440p, or 4K output.
+                    </span>
+                  </div>
+                  <div className="flat-row-control">
+                    <select
+                      aria-label="Output resolution"
+                      className="select mono"
+                      value={settings.resolution}
+                      onChange={(e) => patch({ resolution: e.target.value })}
+                    >
+                      <option value="1080to1440">1080p -&gt; 1440p</option>
+                      <option value="1440">1440p Native</option>
+                      <option value="4k">4K (2160p)</option>
+                    </select>
+                  </div>
+                </div>
+              ) : (
+                <div className="flat-row">
+                  <div className="flat-row-main">
+                    <span className="flat-row-title">Resolution (Series S)</span>
+                    <span className="flat-row-sub">Internal scene height for Series S profile.</span>
+                  </div>
+                  <div className="flat-row-control">
+                    <select
+                      aria-label="Series S scene height"
+                      className="select mono"
+                      value={settings.series_s_res}
+                      onChange={(e) => patch({ series_s_res: e.target.value })}
+                    >
+                      <option value="1080">1080p (DLAA)</option>
+                      <option value="720">720p (Quality)</option>
+                      <option value="626">626p (Balanced)</option>
+                      <option value="540">540p (Performance)</option>
+                    </select>
+                  </div>
+                </div>
+              )}
+
+              <div className="flat-row">
+                <div className="flat-row-main">
+                  <span className="flat-row-title">Upscaler</span>
+                  <span className="flat-row-sub">
+                    {hardware.gpu.supports_dlss
+                      ? "NVIDIA DLSS is supported on this GPU."
+                      : "FSR upscaling recommended on non-RTX GPUs."}
+                  </span>
+                </div>
+                <div className="flat-row-control">
+                  <div className="seg">
+                    {(["dlss", "fsr", "off"] as const).map((u) => (
+                      <button
+                        key={u}
+                        type="button"
+                        className={settings.upscaler === u ? "active" : ""}
+                        onClick={() =>
+                          patch({
+                            upscaler: u,
+                            dlss_mode:
+                              u === "dlss" && settings.dlss_mode === "off"
+                                ? "quality"
+                                : settings.dlss_mode,
+                          })
+                        }
+                      >
+                        {u === "dlss" ? "DLSS" : u === "fsr" ? "FSR" : "Off"}
+                      </button>
+                    ))}
+                  </div>
+                  {settings.upscaler === "dlss" && (
+                    <select
+                      aria-label="DLSS quality mode"
+                      className="select"
+                      value={settings.dlss_mode === "off" ? "quality" : settings.dlss_mode}
+                      onChange={(e) => patch({ dlss_mode: e.target.value })}
+                    >
+                      <option value="dlaa">DLAA</option>
+                      <option value="quality">Quality</option>
+                      <option value="balanced">Balanced</option>
+                      <option value="performance">Performance</option>
+                    </select>
+                  )}
+                </div>
+              </div>
+
+              <div className="flat-row">
+                <div className="flat-row-main">
+                  <span className="flat-row-title">Frame Generation</span>
+                  <span className="flat-row-sub">
+                    Requires ~1.5-2 GB extra VRAM. Auto picks DLSS FG (RTX 40/50) or FSR 3.
+                  </span>
+                </div>
+                <div className="flat-row-control">
+                  <select
+                    aria-label="Frame generation multiplier"
+                    className="select"
+                    value={settings.frame_gen}
+                    onChange={(e) => patch({ frame_gen: e.target.value })}
+                  >
+                    <option value="off">Off</option>
+                    <option value="auto">Auto (2x)</option>
+                    <option value="2x">2x</option>
+                    <option value="3x">3x</option>
+                    <option value="4x">4x</option>
+                  </select>
+                  <select
+                    aria-label="Frame generation backend"
+                    className="select"
+                    value={settings.frame_gen_type}
+                    onChange={(e) => patch({ frame_gen_type: e.target.value })}
+                  >
+                    <option value="auto">Auto</option>
+                    <option value="dlss">DLSS</option>
+                    <option value="fsr">FSR 3</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="flat-row">
+                <div className="flat-row-main">
+                  <span className="flat-row-title">Ray Tracing</span>
+                  <span className="flat-row-sub">
+                    Hardware BVH ray-traced lighting (higher GPU and VRAM load).
+                  </span>
+                </div>
+                <div className="flat-row-control">
+                  <label className="switch">
+                    <input
+                      type="checkbox"
+                      checked={settings.ray_tracing}
+                      onChange={(e) => patch({ ray_tracing: e.target.checked })}
+                    />
+                    <span className="switch-track">
+                      <span className="switch-thumb" />
+                    </span>
+                  </label>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* Controls & Display */}
+          <section className="section-block">
+            <h2 className="section-heading">Controls &amp; Display</h2>
+            <div className="flat-list">
+              <div className="flat-row">
+                <div className="flat-row-main">
+                  <span className="flat-row-title">Controls</span>
+                  <span className="flat-row-sub">
+                    Keyboard + Mouse temporarily disables physical controllers until coexistence
+                    ships. Also toggleable via F1 in-game.
+                  </span>
+                </div>
+                <div className="flat-row-control">
+                  <div className="seg">
+                    <button
+                      type="button"
+                      className={!settings.mouse_keyboard ? "active" : ""}
+                      onClick={() => patch({ mouse_keyboard: false })}
+                    >
+                      <Gamepad2 size={14} strokeWidth={1.5} />
+                      <span>Controller</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={settings.mouse_keyboard ? "active" : ""}
+                      onClick={() => patch({ mouse_keyboard: true })}
+                    >
+                      <Keyboard size={14} strokeWidth={1.5} />
+                      <span>Keyboard + Mouse</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flat-row">
+                <div className="flat-row-main">
+                  <span className="flat-row-title">FPS Cap</span>
+                  <span className="flat-row-sub">Limit maximum frame rate or leave uncapped.</span>
+                </div>
+                <div className="flat-row-control">
+                  <select
+                    aria-label="FPS cap"
+                    className="select mono"
+                    value={settings.fps_limit}
+                    onChange={(e) => patch({ fps_limit: Number(e.target.value) })}
+                  >
+                    <option value={1000}>Uncapped</option>
+                    <option value={30}>30 FPS</option>
+                    <option value={60}>60 FPS</option>
+                    <option value={90}>90 FPS</option>
+                    <option value={120}>120 FPS</option>
+                    <option value={144}>144 FPS</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="flat-row">
+                <div className="flat-row-main">
+                  <span className="flat-row-title">Fullscreen</span>
+                  <span className="flat-row-sub">Launch game in borderless fullscreen.</span>
+                </div>
+                <div className="flat-row-control">
+                  <label className="switch">
+                    <input
+                      type="checkbox"
+                      checked={settings.fullscreen}
+                      onChange={(e) => patch({ fullscreen: e.target.checked })}
+                    />
+                    <span className="switch-track">
+                      <span className="switch-thumb" />
+                    </span>
+                  </label>
+                </div>
+              </div>
+
+              <div className="flat-row">
+                <div className="flat-row-main">
+                  <span className="flat-row-title">F3 Stats Overlay</span>
+                  <span className="flat-row-sub">Show FPS, frame time, and VRAM on launch.</span>
+                </div>
+                <div className="flat-row-control">
+                  <label className="switch">
+                    <input
+                      type="checkbox"
+                      checked={settings.stats_overlay}
+                      onChange={(e) => patch({ stats_overlay: e.target.checked })}
+                    />
+                    <span className="switch-track">
+                      <span className="switch-thumb" />
+                    </span>
+                  </label>
+                </div>
+              </div>
+
+              <div className="flat-row">
+                <div className="flat-row-main">
+                  <span className="flat-row-title">Skip Intro Videos</span>
+                  <span className="flat-row-sub">Skip startup videos for faster launch loops.</span>
+                </div>
+                <div className="flat-row-control">
+                  <label className="switch">
+                    <input
+                      type="checkbox"
+                      checked={settings.skip_intro}
+                      onChange={(e) => patch({ skip_intro: e.target.checked })}
+                    />
+                    <span className="switch-track">
+                      <span className="switch-thumb" />
+                    </span>
+                  </label>
+                </div>
+              </div>
+            </div>
+          </section>
+        </>
+      ) : (
+        <>
+          {/* Diagnostics & Performance */}
+          <section className="section-block">
+            <h2 className="section-heading">Diagnostics &amp; Hardware</h2>
+            <div className="flat-list">
+              <div className="flat-row">
+                <div className="flat-row-main">
+                  <span className="flat-row-title">D3D12 DRED Breadcrumbs</span>
+                  <span className="flat-row-sub">
+                    Off by default. Light and Full are for GPU crash debugging and reduce FPS.
+                  </span>
+                </div>
+                <div className="flat-row-control">
+                  <div className="seg">
+                    {(["off", "light", "full"] as const).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        className={settings.dred_mode === m ? "active" : ""}
+                        onClick={() => patch({ dred_mode: m })}
+                      >
+                        {m === "off" ? "Off" : m === "light" ? "Light" : "Full"}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flat-row">
+                <div className="flat-row-main">
+                  <span className="flat-row-title">Log Verbosity</span>
+                  <span className="flat-row-sub">
+                    Use Debug or Trace when capturing detailed bug reports.
+                  </span>
+                </div>
+                <div className="flat-row-control">
+                  <div className="seg">
+                    {(["info", "debug", "trace"] as const).map((lvl) => (
+                      <button
+                        key={lvl}
+                        type="button"
+                        className={settings.log_level === lvl ? "active" : ""}
+                        onClick={() => patch({ log_level: lvl })}
+                      >
+                        {lvl[0].toUpperCase() + lvl.slice(1)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flat-row">
+                <div className="flat-row-main">
+                  <span className="flat-row-title">GPU Adapter</span>
+                  <span className="flat-row-sub">
+                    Pin a specific Direct3D 12 adapter on multi-GPU systems.
+                  </span>
+                </div>
+                <div className="flat-row-control">
+                  <select
+                    aria-label="GPU adapter"
+                    className="select"
+                    style={{ maxWidth: 280 }}
+                    value={settings.gpu_adapter ?? ""}
+                    onChange={(e) => patch({ gpu_adapter: e.target.value || null })}
+                  >
+                    <option value="">Auto (primary discrete GPU)</option>
+                    {hardware.all_gpus.map((g, i) => (
+                      <option key={`${g.name}-${i}`} value={g.name}>
+                        {g.name} ({g.vram_gb_label})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="flat-row">
+                <div className="flat-row-main">
+                  <span className="flat-row-title">Auto-Warm Shaders on First Play</span>
+                  <span className="flat-row-sub">
+                    Runs a one-time warmup if the shader cache is cold (skippable anytime).
+                  </span>
+                </div>
+                <div className="flat-row-control">
+                  <label className="switch">
+                    <input
+                      type="checkbox"
+                      checked={settings.auto_preload_first_run}
+                      onChange={(e) => patch({ auto_preload_first_run: e.target.checked })}
+                    />
+                    <span className="switch-track">
+                      <span className="switch-thumb" />
+                    </span>
+                  </label>
+                </div>
+              </div>
+
+              <div className="flat-row">
+                <div className="flat-row-main">
+                  <span className="flat-row-title">Preload Shaders Before Every Launch</span>
+                  <span className="flat-row-sub">Passes --preload on every launch.</span>
+                </div>
+                <div className="flat-row-control">
+                  <label className="switch">
+                    <input
+                      type="checkbox"
+                      checked={settings.preload_before_launch}
+                      onChange={(e) => patch({ preload_before_launch: e.target.checked })}
+                    />
+                    <span className="switch-track">
+                      <span className="switch-thumb" />
+                    </span>
+                  </label>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* Custom Paths & Saves */}
+          <section className="section-block">
+            <div className="section-heading">
+              <span>Custom Paths &amp; Saves</span>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={onRefreshSaveFolders}
               >
-                <option value="auto">Auto-detect</option>
-                <option value="VICTORY_">VICTORY_*</option>
-                <option value="MINIVI_">MINIVI_*</option>
-              </select>
+                <RefreshCw size={12} strokeWidth={1.5} />
+                <span>Rescan</span>
+              </button>
+            </div>
+            <div className="flat-list">
+              <div className="flat-row top">
+                <div className="flat-row-main">
+                  <span className="flat-row-title">Saves Folder (VICTORY_DATA_DIR)</span>
+                  {(() => {
+                    const activePath = settings.data_dir ?? defaultDataDir;
+                    const activeFolder = saveFolders.find(
+                      (f) => f.path.toLowerCase() === activePath.toLowerCase()
+                    );
+                    return (
+                      <span className="flat-row-sub mono">
+                        {activePath}
+                        {activeFolder ? ` · ${formatSaveModified(activeFolder)}` : ""}
+                      </span>
+                    );
+                  })()}
+                </div>
+                <div className="flat-row-control">
+                  <select
+                    aria-label="Save profile folder"
+                    className="select"
+                    style={{ maxWidth: 230 }}
+                    value={settings.data_dir ?? ""}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      patch({ data_dir: val === "" ? null : val });
+                    }}
+                  >
+                    {saveFolders.map((folder) => (
+                      <option
+                        key={folder.path}
+                        value={folder.is_default ? "" : folder.path}
+                      >
+                        {folder.label}
+                      </option>
+                    ))}
+                  </select>
+                  <button type="button" className="btn" onClick={onPickDataDir}>
+                    Browse...
+                  </button>
+                  {settings.data_dir && (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => patch({ data_dir: null })}
+                      title={`Reset to ${defaultDataDir}`}
+                    >
+                      Reset
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="flat-row top">
+                <div className="flat-row-main">
+                  <span className="flat-row-title">Cache Folder (VICTORY_CACHE_DIR)</span>
+                  <span className="flat-row-sub mono">
+                    {settings.cache_dir ?? `${defaultCacheDir} (default)`}
+                  </span>
+                </div>
+                <div className="flat-row-control">
+                  <button type="button" className="btn" onClick={onPickCacheDir}>
+                    Browse...
+                  </button>
+                  {settings.cache_dir && (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => patch({ cache_dir: null })}
+                      title={`Reset to ${defaultCacheDir}`}
+                    >
+                      Reset
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* Launcher, Feeds & Custom Report Endpoint */}
+          <section className="section-block">
+            <h2 className="section-heading">Updates &amp; Endpoints</h2>
+            <div className="flat-list">
+              <div className="flat-row">
+                <div className="flat-row-main">
+                  <span className="flat-row-title">Auto-Install Launcher Updates</span>
+                  <span className="flat-row-sub">
+                    Automatically download, verify, and restart on startup when a new release ships.
+                  </span>
+                </div>
+                <div className="flat-row-control">
+                  <label className="switch">
+                    <input
+                      type="checkbox"
+                      checked={autoUpdateLauncher}
+                      onChange={(e) => onToggleAutoUpdateLauncher(e.target.checked)}
+                    />
+                    <span className="switch-track">
+                      <span className="switch-thumb" />
+                    </span>
+                  </label>
+                </div>
+              </div>
+
+              <div className="flat-row top">
+                <div className="flat-row-main">
+                  <span className="flat-row-title">Custom Report Endpoint</span>
+                  <span className="flat-row-sub">
+                    Optional HTTPS intake URL for one-click report submission.
+                  </span>
+                </div>
+                <div className="flat-row-control">
+                  <input
+                    type="url"
+                    className="input mono"
+                    style={{ width: 300 }}
+                    placeholder="https://reports.example/submit"
+                    value={endpointDraft}
+                    onChange={(e) => setEndpointDraft(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() =>
+                      onUpdateReportPreferences(autoSendReports, endpointDraft.trim() || null)
+                    }
+                  >
+                    Save
+                  </button>
+                  {reportEndpointUrl && (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => {
+                        setEndpointDraft("");
+                        onUpdateReportPreferences(autoSendReports, null);
+                      }}
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="flat-row">
+                <div className="flat-row-main">
+                  <span className="flat-row-title">Auto-Send Reports After Runs</span>
+                  <span className="flat-row-sub">
+                    Opt-in. Requires a Custom Report Endpoint URL above.
+                  </span>
+                </div>
+                <div className="flat-row-control">
+                  <label className="switch">
+                    <input
+                      type="checkbox"
+                      checked={autoSendReports}
+                      disabled={!autoSendReports && !reportEndpointUrl?.trim()}
+                      onChange={(e) =>
+                        onUpdateReportPreferences(e.target.checked, reportEndpointUrl)
+                      }
+                    />
+                    <span className="switch-track">
+                      <span className="switch-thumb" />
+                    </span>
+                  </label>
+                </div>
+              </div>
+
+              <div className="flat-row top">
+                <div className="flat-row-main">
+                  <span className="flat-row-title">Fallback Release Feed URL</span>
+                  <span className="flat-row-sub">
+                    Optional Forgejo/Codeberg API or static releases.json mirror.
+                  </span>
+                </div>
+                <div className="flat-row-control">
+                  <input
+                    type="url"
+                    className="input mono"
+                    style={{ width: 300 }}
+                    placeholder="https://codeberg.org/api/v1/repos/.../releases"
+                    value={feedDraft}
+                    onChange={(e) => setFeedDraft(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => onUpdateReleaseFeedUrl(feedDraft.trim() || null)}
+                  >
+                    Save
+                  </button>
+                  {releaseFeedUrl && (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => {
+                        setFeedDraft("");
+                        onUpdateReleaseFeedUrl(null);
+                      }}
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* Extra Environment Overrides */}
+          <section className="section-block">
+            <div className="section-heading">
+              <span>Environment Overrides (VICTORY_* / MINIVI_*)</span>
+              <span className="mono">{activeOverridesCount} active</span>
             </div>
 
-            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            <div className="flat-list">
+              <div className="flat-row">
+                <div className="flat-row-main">
+                  <span className="flat-row-title">Switch Prefix</span>
+                  <span className="flat-row-sub">
+                    Prefix used for generated --set arguments.
+                  </span>
+                </div>
+                <div className="flat-row-control">
+                  <select
+                    aria-label="Switch prefix"
+                    className="select mono"
+                    value={settings.env_prefix}
+                    onChange={(e) => patch({ env_prefix: e.target.value })}
+                  >
+                    <option value="auto">Auto-detect</option>
+                    <option value="VICTORY_">VICTORY_*</option>
+                    <option value="MINIVI_">MINIVI_*</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", paddingTop: 4 }}>
               {QUICK_OVERRIDES.map((q) => (
                 <button
                   key={q.key}
                   type="button"
-                  className="btn"
+                  className="btn btn-sm"
                   onClick={() => addOverride(q.key, q.value)}
                 >
-                  + {q.label}
+                  <Plus size={12} strokeWidth={1.5} />
+                  <span>{q.label}</span>
                 </button>
               ))}
             </div>
 
-            <div style={{ display: "flex", gap: 8, alignItems: "flex-end" }}>
-              <label style={{ display: "flex", flexDirection: "column", gap: 3, flex: 2 }}>
-                <span style={{ fontSize: 11, color: "var(--text-muted)", fontWeight: 500 }}>
-                  Key (pasting KEY=VALUE auto-splits)
+            <div style={{ display: "flex", gap: 8, alignItems: "flex-end", paddingTop: 4 }}>
+              <label style={{ display: "flex", flexDirection: "column", gap: 4, flex: 2 }}>
+                <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                  Key (pasting KEY=VALUE splits automatically)
                 </span>
                 <input
                   type="text"
@@ -920,10 +999,8 @@ export function SettingsView({
                   placeholder="VICTORY_WAVE_WIDE"
                 />
               </label>
-              <label style={{ display: "flex", flexDirection: "column", gap: 3, flex: 1 }}>
-                <span style={{ fontSize: 11, color: "var(--text-muted)", fontWeight: 500 }}>
-                  Value
-                </span>
+              <label style={{ display: "flex", flexDirection: "column", gap: 4, flex: 1 }}>
+                <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>Value</span>
                 <input
                   type="text"
                   className="input mono"
@@ -948,10 +1025,17 @@ export function SettingsView({
             </div>
 
             {settings.extra_vars.length > 0 && (
-              <div className="flat-list">
+              <div className="flat-list" style={{ marginTop: 4 }}>
                 {settings.extra_vars.map((ov, i) => (
                   <div key={`${ov.key}-${i}`} className="flat-row">
-                    <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
+                    <label
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 8,
+                        cursor: "pointer",
+                      }}
+                    >
                       <input
                         type="checkbox"
                         checked={ov.enabled}
@@ -973,39 +1057,25 @@ export function SettingsView({
                       onClick={() =>
                         patch({ extra_vars: settings.extra_vars.filter((_, idx) => idx !== i) })
                       }
+                      aria-label={`Remove ${ov.key}`}
                     >
-                      <Trash2 size={13} />
+                      <Trash2 size={14} strokeWidth={1.5} />
                     </button>
                   </div>
                 ))}
               </div>
             )}
 
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
-              <code
-                className="mono"
-                style={{
-                  flex: 1,
-                  fontSize: 11.5,
-                  padding: "7px 9px",
-                  background: "var(--bg-console)",
-                  color: "#cbd5e1",
-                  borderRadius: 4,
-                  border: "1px solid var(--border)",
-                  overflowX: "auto",
-                  whiteSpace: "nowrap",
-                  userSelect: "text",
-                }}
-              >
-                {cliPreview}
-              </code>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, paddingTop: 6 }}>
+              <code className="cli-preview mono">{cliPreview}</code>
               <button type="button" className="btn" onClick={() => onCopyCommand(cliPreview)}>
-                Copy CLI
+                <Copy size={14} strokeWidth={1.5} />
+                <span>Copy CLI</span>
               </button>
             </div>
-          </div>
-        )}
-      </section>
+          </section>
+        </>
+      )}
     </div>
   );
 }

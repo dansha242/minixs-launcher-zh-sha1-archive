@@ -43,22 +43,12 @@ export default function App() {
   const selfUpdateLockRef = useRef(false);
   const lastUpdateCheckRef = useRef(0);
   const notifiedVersionRef = useRef<string | null>(null);
-  const [splashState, setSplashState] = useState<"visible" | "fading" | "gone">("visible");
 
   useEffect(() => {
     autoSendReportsRef.current = Boolean(
       state?.config.auto_send_reports && state?.config.report_endpoint_url?.trim()
     );
   }, [state?.config.auto_send_reports, state?.config.report_endpoint_url]);
-
-  useEffect(() => {
-    const fadeTimer = setTimeout(() => setSplashState("fading"), 650);
-    const doneTimer = setTimeout(() => setSplashState("gone"), 1150);
-    return () => {
-      clearTimeout(fadeTimer);
-      clearTimeout(doneTimer);
-    };
-  }, []);
 
   const [selectedLogPath, setSelectedLogPath] = useState<string>("");
   const [selectedLogContent, setSelectedLogContent] = useState<string>("");
@@ -953,7 +943,7 @@ export default function App() {
 
       {toast && <div className="toast">{toast}</div>}
 
-      {splashState === "gone" && !state.config.input_mode_chosen && (
+      {!state.config.input_mode_chosen && (
         <div
           className="modal-backdrop"
           role="dialog"
@@ -967,7 +957,7 @@ export default function App() {
             <p className="modal-desc">
               MiniVI uses either <strong>Controller</strong> or <strong>Keyboard + Mouse</strong>{" "}
               mode — when Keyboard + Mouse is enabled, controllers will not respond until you switch
-              back. Pick how you plan to play:
+              back.
             </p>
             <div className="modal-choices">
               <button
@@ -990,7 +980,7 @@ export default function App() {
                 }}
               >
                 <span className="modal-choice-head">
-                  <Gamepad2 size={16} />
+                  <Gamepad2 size={16} strokeWidth={1.5} />
                   <span>Controller</span>
                 </span>
                 <span className="modal-choice-sub">
@@ -1019,7 +1009,7 @@ export default function App() {
                 }}
               >
                 <span className="modal-choice-head">
-                  <Keyboard size={16} />
+                  <Keyboard size={16} strokeWidth={1.5} />
                   <span>Keyboard + Mouse</span>
                 </span>
                 <span className="modal-choice-sub">
@@ -1029,19 +1019,10 @@ export default function App() {
               </button>
             </div>
             <p className="modal-footer-note">
-              You can change this anytime in <strong>Settings &rarr; Mouse &amp; Keyboard Input</strong>{" "}
+              You can change this anytime in <strong>Settings -&gt; General -&gt; Controls</strong>{" "}
               (or toggle it in-game via the <strong>F1</strong> menu).
             </p>
           </div>
-        </div>
-      )}
-
-      {splashState !== "gone" && (
-        <div
-          className={`welcome-splash${splashState === "fading" ? " fading" : ""}`}
-          aria-hidden={splashState === "fading"}
-        >
-          <h1 className="welcome-splash-text">Welcome</h1>
         </div>
       )}
     </div>

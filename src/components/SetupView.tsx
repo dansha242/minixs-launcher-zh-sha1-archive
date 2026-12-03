@@ -1,3 +1,5 @@
+import { FolderOpen, RefreshCw, Square } from "lucide-react";
+
 import { PreloadProgressBar } from "./PreloadProgressBar";
 import type {
   CheckStatus,
@@ -77,22 +79,19 @@ export function SetupView({
   const recentLogs = sessionLogs.slice(-30);
 
   return (
-    <div className="view-pad">
-      <div className="view-head">
-        <div>
-          <h1 className="view-title">Setup &amp; Preflight</h1>
-          <p className="view-sub">
-            Verify your title folder read-only and install optional runtime components.
-          </p>
-        </div>
-        <div style={{ display: "flex", gap: 8 }}>
+    <div className="page-wrap">
+      <div className="page-header">
+        <h1 className="page-title">Setup</h1>
+        <div className="page-header-actions">
           {isBusy && (
             <button type="button" className="btn" onClick={onStopProcess}>
-              Stop Task
+              <Square size={14} strokeWidth={1.5} />
+              <span>Stop Task</span>
             </button>
           )}
           <button type="button" className="btn" onClick={onRefreshPreflight}>
-            Recheck
+            <RefreshCw size={14} strokeWidth={1.5} />
+            <span>Recheck</span>
           </button>
         </div>
       </div>
@@ -100,8 +99,8 @@ export function SetupView({
       {/* Title Folder / Executable */}
       <section className="section-block">
         <div className="section-heading">
-          <span>Title Directory / Executable (auto-detects MicrosoftGame.config or pick any non-MiniVI .exe — never modified)</span>
-          <span style={{ color: preflight.title_dir_valid ? "var(--ok)" : "var(--warn)" }}>
+          <span>Title Directory (Read-Only)</span>
+          <span className={`tag ${preflight.title_dir_valid ? "ok" : "warn"}`}>
             {preflight.title_dir_valid ? "Verified" : "Not selected"}
           </span>
         </div>
@@ -114,7 +113,8 @@ export function SetupView({
             value={config.title_exe ?? config.title_dir ?? "No folder or executable selected"}
           />
           <button type="button" className="btn btn-primary" onClick={onPickTitleDir}>
-            Browse Folder...
+            <FolderOpen size={14} strokeWidth={1.5} />
+            <span>Browse Folder</span>
           </button>
           <button
             type="button"
@@ -122,24 +122,24 @@ export function SetupView({
             onClick={onPickTitleExe}
             title="Select any non-MiniVI.exe title executable directly"
           >
-            Pick .exe...
+            Pick .exe
           </button>
         </div>
       </section>
 
-      {/* Runtime Dependencies Table */}
+      {/* Runtime Dependencies */}
       <section className="section-block">
         <div className="section-heading">
           <span>Runtime Dependencies &amp; Cache</span>
-          <span className="mono" style={{ fontWeight: 400 }}>
+          <span className="mono" style={{ textTransform: "none", fontWeight: 400 }}>
             %LOCALAPPDATA%\victory
           </span>
         </div>
 
         <div className="flat-list">
           {preflight.items.map((item) => (
-            <div key={item.id} className="flat-row" style={{ padding: "11px 2px" }}>
-              <div style={{ display: "flex", alignItems: "flex-start", gap: 10, minWidth: 0 }}>
+            <div key={item.id} className="flat-row top">
+              <div style={{ display: "flex", alignItems: "flex-start", gap: 10, minWidth: 0, flex: 1 }}>
                 <span
                   className={`dot ${statusDotClass(item.status)}`}
                   style={{ marginTop: 6 }}
@@ -154,29 +154,31 @@ export function SetupView({
               </div>
 
               {item.helper_action && (
-                <button
-                  type="button"
-                  className={
-                    item.status === "warning" || item.status === "corrupt"
-                      ? "btn btn-primary"
-                      : "btn"
-                  }
-                  disabled={
-                    isBusy ||
-                    !preflight.build_valid ||
-                    (item.helper_action === "preload" && !preflight.title_dir_valid)
-                  }
-                  onClick={() => onRunHelper(item.helper_action!)}
-                >
-                  {helperLabel(item.helper_action, item.status)}
-                </button>
+                <div className="flat-row-control">
+                  <button
+                    type="button"
+                    className={
+                      item.status === "warning" || item.status === "corrupt"
+                        ? "btn btn-primary"
+                        : "btn"
+                    }
+                    disabled={
+                      isBusy ||
+                      !preflight.build_valid ||
+                      (item.helper_action === "preload" && !preflight.title_dir_valid)
+                    }
+                    onClick={() => onRunHelper(item.helper_action!)}
+                  >
+                    {helperLabel(item.helper_action, item.status)}
+                  </button>
+                </div>
               )}
             </div>
           ))}
 
           {hardware.gpu.older_rtx && (
-            <div className="flat-row" style={{ padding: "11px 2px" }}>
-              <div style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
+            <div className="flat-row top">
+              <div style={{ display: "flex", alignItems: "flex-start", gap: 10, minWidth: 0, flex: 1 }}>
                 <span className="dot" style={{ marginTop: 6 }} />
                 <div className="flat-row-main">
                   <span className="flat-row-title">MFG Unlocker (Optional, RTX 20 / 30)</span>
@@ -185,21 +187,23 @@ export function SetupView({
                   </span>
                 </div>
               </div>
-              <button
-                type="button"
-                className="btn"
-                disabled={isBusy || !preflight.build_valid}
-                onClick={() => onRunHelper("get-mfg")}
-              >
-                Install MFG
-              </button>
+              <div className="flat-row-control">
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={isBusy || !preflight.build_valid}
+                  onClick={() => onRunHelper("get-mfg")}
+                >
+                  Install MFG
+                </button>
+              </div>
             </div>
           )}
         </div>
 
         {preflight.mod_proxy_dlls.length > 0 && (
-          <div className="notice-strip" style={{ marginTop: 8 }}>
-            <span>
+          <div className="notice-strip" style={{ marginTop: 6 }}>
+            <span className="notice-text">
               Proxy DLLs beside build:{" "}
               <span className="mono">{preflight.mod_proxy_dlls.join(", ")}</span>
             </span>
@@ -207,29 +211,25 @@ export function SetupView({
         )}
       </section>
 
-      {/* Live Shader Preload Progress Bar */}
       {preloadProgress?.active && (
-        <section className="section-block">
-          <PreloadProgressBar
-            progress={preloadProgress}
-            onStop={onStopProcess}
-            onSkip={onSkipWarmup}
-          />
-        </section>
+        <PreloadProgressBar
+          progress={preloadProgress}
+          onStop={onStopProcess}
+          onSkip={onSkipWarmup}
+        />
       )}
 
-      {/* Inline Output Drawer when running helpers/preload */}
       {(isBusy || recentLogs.length > 0) && (
         <section className="section-block">
           <div className="section-heading">
             <span>Task Output</span>
-            <span className="mono" style={{ fontWeight: 400 }}>
+            <span className="mono" style={{ textTransform: "none", fontWeight: 400 }}>
               {processStatus.message}
             </span>
           </div>
           <div
             className="console-canvas"
-            style={{ height: 170, borderRadius: 5, border: "1px solid var(--border)" }}
+            style={{ height: 170, borderRadius: 6, border: "1px solid var(--border)" }}
           >
             {recentLogs.map((l, i) => (
               <div key={i} className={`console-line ${l.stream}`}>

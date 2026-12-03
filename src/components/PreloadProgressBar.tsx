@@ -39,14 +39,8 @@ export function PreloadProgressBar({ progress, onStop, onSkip }: PreloadProgress
   return (
     <div className="preload-banner">
       {progress.is_first_run_warmup && (
-        <div
-          style={{
-            fontSize: 12.5,
-            fontWeight: 600,
-            color: "var(--accent)",
-          }}
-        >
-          First-time shader warmup (prevents gameplay freezes)
+        <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text-primary)" }}>
+          First-run shader warmup
         </div>
       )}
       <div className="preload-banner-top">
@@ -58,35 +52,33 @@ export function PreloadProgressBar({ progress, onStop, onSkip }: PreloadProgress
         </div>
         <div className="preload-banner-stats mono">
           {isDeterminate && <strong>{Math.round(pctClamped)}%</strong>}
-          <span>Elapsed {formatDuration(liveElapsed)}</span>
-          {progress.eta_secs != null && (
-            <span>~{formatDuration(progress.eta_secs)} left (step)</span>
-          )}
+          <span>{formatDuration(liveElapsed)}</span>
+          {progress.eta_secs != null && <span>~{formatDuration(progress.eta_secs)} left</span>}
           {progress.is_first_run_warmup && onSkip && (
             <button
               type="button"
-              className="btn btn-primary"
-              style={{ height: 24, padding: "0 10px", fontSize: 11.5 }}
+              className="btn btn-primary btn-sm"
               onClick={onSkip}
-              title="Skip remaining shader warmup and launch the game now (already translated shaders stay cached)"
+              title="Skip remaining shader warmup and launch now"
             >
               Skip
             </button>
           )}
           {onStop && (
-            <button
-              type="button"
-              className="btn"
-              style={{ height: 24, padding: "0 8px", fontSize: 11.5 }}
-              onClick={onStop}
-            >
+            <button type="button" className="btn btn-sm" onClick={onStop}>
               Stop
             </button>
           )}
         </div>
       </div>
 
-      <div className="preload-track" role="progressbar" aria-valuenow={isDeterminate ? Math.round(pctClamped) : undefined} aria-valuemin={0} aria-valuemax={100}>
+      <div
+        className="preload-track"
+        role="progressbar"
+        aria-valuenow={isDeterminate ? Math.round(pctClamped) : undefined}
+        aria-valuemin={0}
+        aria-valuemax={100}
+      >
         <div
           className={`preload-fill${isDeterminate ? "" : " indeterminate"}`}
           style={isDeterminate ? { width: `${pctClamped}%` } : undefined}
@@ -97,8 +89,8 @@ export function PreloadProgressBar({ progress, onStop, onSkip }: PreloadProgress
         <span className="mono">{progress.detail}</span>
         <span>
           {progress.is_first_run_warmup
-            ? "Game will launch automatically when finished — or click Skip to launch now."
-            : "Safe to stop anytime — completed shaders stay cached."}
+            ? "Launches automatically when complete."
+            : "Completed shaders stay cached if stopped."}
         </span>
       </div>
     </div>

@@ -1,5 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Camera, Copy, FolderOpen } from "lucide-react";
+import {
+  Archive,
+  Camera,
+  Copy,
+  ExternalLink,
+  FolderOpen,
+  RefreshCw,
+  Send,
+} from "lucide-react";
 
 import type {
   LogAnalysis,
@@ -162,15 +170,224 @@ export function LogsReportView({
     }
   };
 
+  const activeEndpoint = (reportPreview?.report_endpoint ?? reportEndpointUrl ?? "").trim();
+  const hasEndpoint = activeEndpoint.length > 0;
+
+  const timingSummary =
+    analysis &&
+    (analysis.median_preparing_ms != null ||
+      analysis.median_gpu_ms != null ||
+      analysis.median_copyback_ms != null)
+      ? [
+          analysis.median_preparing_ms != null
+            ? `prep ${analysis.median_preparing_ms.toFixed(1)}ms`
+            : null,
+          analysis.median_gpu_ms != null ? `GPU ${analysis.median_gpu_ms.toFixed(1)}ms` : null,
+          analysis.median_copyback_ms != null
+            ? `copy ${analysis.median_copyback_ms.toFixed(1)}ms`
+            : null,
+        ]
+          .filter(Boolean)
+          .join(" · ")
+      : null;
+
   return (
     <div className="logs-shell">
-      {/* Compact Top Console Toolbar */}
+      {/* Compact Run-Summary Strip & Primary Report Actions */}
+      <div className="logs-summary-bar">
+        <div className="logs-metrics">
+          <div className="metric-pair">
+            <span className="metric-label">FPS</span>
+            <span
+              className={`metric-value mono ${
+                analysis?.detected_fps_median != null && analysis.fps_window_count > 0 ? "ok" : ""
+              }`}
+            >
+              {analysis?.detected_fps_median != null && analysis.fps_window_count > 0
+                ? `${analysis.detected_fps_median.toFixed(1)} med (${analysis.detected_fps_min?.toFixed(0)}-${analysis.detected_fps_max?.toFixed(0)})`
+                : "--"}
+            </span>
+          </div>
+
+          <div className="metric-pair">
+            <span className="metric-label">Peak VRAM</span>
+            <span className="metric-value mono">
+              {analysis?.peak_vram_mb != null && analysis.vram_budget_mb != null
+                ? `${analysis.peak_vram_mb} / ${analysis.vram_budget_mb} MiB`
+                : "--"}
+            </span>
+          </div>
+
+          {timingSummary && (
+            <div className="metric-pair">
+              <span className="metric-label">Frame Time</span>
+              <span className="metric-value mono">{timingSummary}</span>
+            </div>
+          )}
+
+          <div className="metric-pair">
+            <span className="metric-label">Issues</span>
+            <span
+              className={`metric-value mono ${
+                analysis && (analysis.error_count > 0 || analysis.diagnostics.length > 0)
+                  ? "err"
+                  : ""
+              }`}
+            >
+              {analysis
+                ? `${analysis.error_count} err · ${analysis.warning_count} warn`
+                : "0 err · 0 warn"}
+            </span>
+          </div>
+        </div>
+
+        <div className="logs-report-actions">
+          {hasEndpoint && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={sendingReport}
+              onClick={onSendReport}
+              title={`POST sanitized JSON report to ${activeEndpoint}`}
+            >
+              <Send size={14} strokeWidth={1.5} />
+              <span>{sendingReport ? "Sending..." : "Send Report"}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className={hasEndpoint ? "btn" : "btn btn-primary"}
+            onClick={onExportZip}
+            title="Export a privacy-sanitized .zip with logs, hardware/settings snapshot, and F12 screenshots"
+          >
+            <Archive size={14} strokeWidth={1.5} />
+            <span>Export Report (.zip)</span>
+          </button>
+          <button
+            type="button"
+            className="btn"
+            onClick={onSubmitGithubIssue}
+            title="Open a pre-filled GitHub issue on Androtim/MiniVI"
+          >
+            <ExternalLink size={14} strokeWidth={1.5} />
+            <span>Open GitHub Issue</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Detected Diagnostic Issues (only when issues are present) */}
+      {analysis && analysis.diagnostics.length > 0 && (
+        <div className="logs-diag-list">
+          {analysis.diagnostics.map((d) => (
+            <div
+              key={d.id}
+              className={`notice-strip ${d.severity === "error" ? "err" : "warn"}`}
+            >
+              <div className="notice-body">
+                <span className="notice-title">{d.title}</span>
+                <span className="notice-text">
+                  {d.explanation} — {d.suggestion}
+                </span>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Compact Session Screenshots (F12) Bar */}
+      <div className="screenshots-strip">
+        <div className="screenshots-strip-head">
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+            <Camera size={15} strokeWidth={1.5} style={{ color: "var(--text-secondary)" }} />
+            <span style={{ fontSize: 12.5, fontWeight: 500, color: "var(--text-primary)" }}>
+              Session Screenshots (F12)
+            </span>
+            <span className="mono" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+              {screenshots.length > 0
+                ? `${screenshots.length} captured · bundled in Export (.zip)`
+                : "Press F12 in-game for lossless native-res PNGs"}
+            </span>
+          </div>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={!isGameRunning || capturingScreenshot}
+              onClick={onCaptureScreenshot}
+              title={
+                isGameRunning
+                  ? "Capture full-resolution PNG of the running MiniVI.exe window"
+                  : "Launch Play first, or press F12 while playing"
+              }
+            >
+              <Camera size={13} strokeWidth={1.5} />
+              <span>{capturingScreenshot ? "Capturing..." : "Capture Now"}</span>
+            </button>
+            <button type="button" className="btn btn-sm" onClick={onOpenScreenshotsFolder}>
+              <FolderOpen size={13} strokeWidth={1.5} />
+              <span>Folder</span>
+            </button>
+          </div>
+        </div>
+
+        {screenshots.length > 0 && (
+          <div className="screenshots-row">
+            {screenshots.map((shot) => {
+              const sizeLabel =
+                shot.size_bytes >= 1024 * 1024
+                  ? `${(shot.size_bytes / (1024 * 1024)).toFixed(1)} MB`
+                  : `${Math.max(1, Math.round(shot.size_bytes / 1024))} KB`;
+              const isCopied = copiedShotPath === shot.path;
+              return (
+                <div key={shot.path} className="shot-item" title={`${shot.name} (${sizeLabel})`}>
+                  <div className="shot-thumb-wrap">
+                    {shot.thumbnail_data_url ? (
+                      <img
+                        src={shot.thumbnail_data_url}
+                        alt={shot.name}
+                        className="shot-thumb"
+                      />
+                    ) : (
+                      <div className="shot-thumb shot-thumb-empty mono">PNG</div>
+                    )}
+                    <span className="shot-badge mono">
+                      {shot.width}x{shot.height}
+                    </span>
+                  </div>
+                  <div className="shot-meta">
+                    <span className="mono shot-name">{shot.name}</span>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      style={{ height: 22, padding: "0 7px", fontSize: 11 }}
+                      onClick={async () => {
+                        await onCopyScreenshot(shot);
+                        setCopiedShotPath(shot.path);
+                        setTimeout(
+                          () => setCopiedShotPath((cur) => (cur === shot.path ? null : cur)),
+                          2000
+                        );
+                      }}
+                      title={`Copy full-res ${shot.width}x${shot.height} image to clipboard`}
+                    >
+                      <Copy size={11} strokeWidth={1.5} />
+                      <span>{isCopied ? "Copied" : "Copy"}</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Console Filter Toolbar */}
       <div className="logs-toolbar">
         <div className="logs-toolbar-group">
           <select
             aria-label="Log source"
             className="select mono"
-            style={{ maxWidth: 270 }}
+            style={{ maxWidth: 260 }}
             value={selectedLogPath}
             onChange={(e) => onSelectLogSource(e.target.value)}
           >
@@ -206,7 +423,7 @@ export function LogsReportView({
             type="text"
             className="input"
             style={{ width: 175 }}
-            placeholder="Filter text..."
+            placeholder="Filter logs..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
@@ -232,185 +449,28 @@ export function LogsReportView({
           </label>
           <button
             type="button"
-            className="btn"
+            className="btn btn-sm"
             disabled={displayLines.length === 0}
             onClick={handleCopyVisibleLog}
             title="Copy the visible lines from the current log view"
           >
-            {copiedLog ? "Copied Log" : "Copy Log"}
+            <Copy size={13} strokeWidth={1.5} />
+            <span>{copiedLog ? "Copied" : "Copy Log"}</span>
           </button>
-          <button type="button" className="btn" onClick={onRefreshLogs}>
-            Refresh
+          <button type="button" className="btn btn-sm" onClick={onRefreshLogs}>
+            <RefreshCw size={13} strokeWidth={1.5} />
+            <span>Refresh</span>
           </button>
           {selectedLogPath === "" && sessionLogs.length > 0 && (
-            <button type="button" className="btn btn-ghost" onClick={onClearSessionLogs}>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={onClearSessionLogs}>
               Clear
             </button>
           )}
-          <button type="button" className="btn" onClick={onOpenLogsFolder}>
-            Logs Folder
+          <button type="button" className="btn btn-sm" onClick={onOpenLogsFolder}>
+            <FolderOpen size={13} strokeWidth={1.5} />
+            <span>Logs Folder</span>
           </button>
         </div>
-      </div>
-
-      {/* Inline Diagnostics & Telemetry Strip */}
-      {analysis &&
-        (analysis.diagnostics.length > 0 ||
-          analysis.detected_fps_median != null ||
-          analysis.peak_vram_mb != null) && (
-          <div className="logs-diag-strip">
-            <div
-              className="mono"
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 14,
-                fontSize: 12,
-                color: "var(--text-secondary)",
-                flexWrap: "wrap",
-              }}
-            >
-              {analysis.detected_fps_median != null && analysis.fps_window_count > 0 && (
-                <span style={{ color: "var(--ok)" }}>
-                  FPS {analysis.detected_fps_median.toFixed(1)} median /{" "}
-                  {analysis.detected_fps_min?.toFixed(1)} min /{" "}
-                  {analysis.detected_fps_max?.toFixed(1)} max ({analysis.fps_window_count}{" "}
-                  {analysis.fps_window_count === 1 ? "window" : "windows"})
-                </span>
-              )}
-              {analysis.peak_vram_mb != null && analysis.vram_budget_mb != null && (
-                <span>
-                  VRAM peak {analysis.peak_vram_mb}/{analysis.vram_budget_mb} MiB
-                </span>
-              )}
-              {(analysis.median_preparing_ms != null ||
-                analysis.median_gpu_ms != null ||
-                analysis.median_copyback_ms != null) && (
-                <span>
-                  {[
-                    analysis.median_preparing_ms != null
-                      ? `prep ${analysis.median_preparing_ms.toFixed(1)}ms`
-                      : null,
-                    analysis.median_gpu_ms != null
-                      ? `GPU ${analysis.median_gpu_ms.toFixed(1)}ms`
-                      : null,
-                    analysis.median_copyback_ms != null
-                      ? `copyback ${analysis.median_copyback_ms.toFixed(1)}ms`
-                      : null,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
-                </span>
-              )}
-              <span>{analysis.error_count} errors</span>
-              <span>{analysis.warning_count} warnings</span>
-            </div>
-            {analysis.diagnostics.map((d) => (
-              <div
-                key={d.id}
-                className={`notice-strip ${d.severity === "error" ? "err" : "warn"}`}
-                style={{ flexDirection: "column", alignItems: "flex-start", gap: 2 }}
-              >
-                <strong>{d.title}</strong>
-                <span style={{ color: "var(--text-secondary)" }}>
-                  {d.explanation} — {d.suggestion}
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
-
-      {/* Compact Session Screenshots (F12) Strip */}
-      <div className="screenshots-strip">
-        <div className="screenshots-strip-head">
-          <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-            <Camera size={13} style={{ color: "var(--accent)" }} />
-            <span style={{ fontSize: 12, fontWeight: 600, color: "var(--text-primary)" }}>
-              Session Screenshots (F12)
-            </span>
-            <span className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>
-              {screenshots.length > 0
-                ? `${screenshots.length} captured · auto-bundled in Export .zip (up to 5)`
-                : "Press F12 in-game for lossless native-res PNGs (auto-bundled in Export .zip)"}
-            </span>
-          </div>
-          <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-            <button
-              type="button"
-              className="btn"
-              style={{ height: 25, padding: "0 9px", fontSize: 11.5 }}
-              disabled={!isGameRunning || capturingScreenshot}
-              onClick={onCaptureScreenshot}
-              title={
-                isGameRunning
-                  ? "Capture full-resolution client-area PNG of the running MiniVI.exe window"
-                  : "Launch Play first, or press F12 while playing"
-              }
-            >
-              <Camera size={12} />
-              <span>{capturingScreenshot ? "Capturing..." : "Capture Now"}</span>
-            </button>
-            <button
-              type="button"
-              className="btn"
-              style={{ height: 25, padding: "0 9px", fontSize: 11.5 }}
-              onClick={onOpenScreenshotsFolder}
-            >
-              <FolderOpen size={12} />
-              <span>Open Screenshots Folder</span>
-            </button>
-          </div>
-        </div>
-
-        {screenshots.length > 0 && (
-          <div className="screenshots-row">
-            {screenshots.map((shot) => {
-              const sizeLabel =
-                shot.size_bytes >= 1024 * 1024
-                  ? `${(shot.size_bytes / (1024 * 1024)).toFixed(1)} MB`
-                  : `${Math.max(1, Math.round(shot.size_bytes / 1024))} KB`;
-              const isCopied = copiedShotPath === shot.path;
-              return (
-                <div key={shot.path} className="shot-card" title={`${shot.name} (${sizeLabel})`}>
-                  <div className="shot-thumb-wrap">
-                    {shot.thumbnail_data_url ? (
-                      <img
-                        src={shot.thumbnail_data_url}
-                        alt={shot.name}
-                        className="shot-thumb"
-                      />
-                    ) : (
-                      <div className="shot-thumb shot-thumb-empty mono">PNG</div>
-                    )}
-                    <span className="shot-badge mono">
-                      {shot.width}x{shot.height}
-                    </span>
-                  </div>
-                  <div className="shot-meta">
-                    <span className="mono shot-name">{shot.name}</span>
-                    <button
-                      type="button"
-                      className="btn"
-                      style={{ height: 22, padding: "0 7px", fontSize: 11 }}
-                      onClick={async () => {
-                        await onCopyScreenshot(shot);
-                        setCopiedShotPath(shot.path);
-                        setTimeout(
-                          () => setCopiedShotPath((cur) => (cur === shot.path ? null : cur)),
-                          2000
-                        );
-                      }}
-                      title={`Copy full-res ${shot.width}x${shot.height} image to clipboard`}
-                    >
-                      <Copy size={11} />
-                      <span>{isCopied ? "Copied" : "Copy Image"}</span>
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
       </div>
 
       {/* Optional Sanitized Summary / JSON Payload Preview Drawer */}
@@ -418,7 +478,7 @@ export function LogsReportView({
         <div
           className="console-canvas"
           style={{
-            flex: "0 0 205px",
+            flex: "0 0 190px",
             borderBottom: "1px solid var(--border)",
             color: "#cbd5e1",
           }}
@@ -433,7 +493,7 @@ export function LogsReportView({
               color: "#94a3b8",
               paddingBottom: 6,
               marginBottom: 6,
-              borderBottom: "1px solid rgba(148,163,184,0.18)",
+              borderBottom: "1px solid rgba(148,163,184,0.16)",
             }}
           >
             <span>
@@ -441,12 +501,13 @@ export function LogsReportView({
                 ? `Sanitized JSON Payload (${Math.max(
                     1,
                     Math.round(reportPreview.sanitized_json_preview.length / 1024)
-                  )} KiB, log tail capped at 200 KiB)`
+                  )} KiB)`
                 : "Sanitized Markdown Summary"}
             </span>
             <span>
-              Endpoint:{" "}
-              {reportPreview.report_endpoint ?? "Custom webhook not set (optional in Settings)"}
+              {reportPreview.report_endpoint
+                ? `Endpoint: ${reportPreview.report_endpoint}`
+                : "Local export only"}
             </span>
           </div>
           <pre style={{ margin: 0, whiteSpace: "pre-wrap", fontFamily: "inherit" }}>
@@ -457,12 +518,12 @@ export function LogsReportView({
         </div>
       )}
 
-      {/* Full-Height Monospace Log Console */}
+      {/* Monospace Log Viewer */}
       <div className="console-canvas" ref={boxRef}>
         {displayLines.length === 0 ? (
-          <div style={{ color: "#667085", padding: "6px 4px" }}>
+          <div style={{ color: "#68707c", padding: "8px 4px" }}>
             {selectedLogPath === ""
-              ? "No captured output yet. Launch Play or run a Setup helper to stream live logs."
+              ? "No output captured yet. Launch Play or run a Setup task to stream live logs."
               : "No log lines match the active filter."}
           </div>
         ) : (
@@ -478,54 +539,16 @@ export function LogsReportView({
         )}
       </div>
 
-      {/* Bottom Report & Sanitizer Action Strip */}
+      {/* Quiet Utility Footer: Copy Summary, Previews & Redactions */}
       <div className="logs-footer">
-        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-          {(() => {
-            const activeEndpoint = (
-              reportPreview?.report_endpoint ??
-              reportEndpointUrl ??
-              ""
-            ).trim();
-            const hasEndpoint = activeEndpoint.length > 0;
-            return (
-              <>
-                {hasEndpoint && (
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    disabled={sendingReport}
-                    onClick={onSendReport}
-                    title={`POST sanitized JSON report to ${activeEndpoint}`}
-                  >
-                    {sendingReport ? "Sending..." : "Send Report"}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className={hasEndpoint ? "btn" : "btn btn-primary"}
-                  onClick={onExportZip}
-                  title="Export a privacy-sanitized .zip with logs, hardware/settings snapshot, and F12 screenshots"
-                >
-                  Export .zip
-                </button>
-                <button
-                  type="button"
-                  className={hasEndpoint ? "btn" : "btn btn-primary"}
-                  onClick={onSubmitGithubIssue}
-                  title="Open a pre-filled GitHub issue on Androtim/MiniVI (attach your exported .zip)"
-                >
-                  Open GitHub Issue
-                </button>
-              </>
-            );
-          })()}
-          <button type="button" className="btn" onClick={handleCopy}>
-            {copied ? "Copied Summary" : "Copy Summary"}
+        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+          <button type="button" className="btn btn-sm" onClick={handleCopy}>
+            <Copy size={13} strokeWidth={1.5} />
+            <span>{copied ? "Copied Summary" : "Copy Summary"}</span>
           </button>
           <button
             type="button"
-            className="btn btn-ghost"
+            className="btn btn-ghost btn-sm"
             onClick={() =>
               setPreviewMode((m) => (m === "markdown" ? "none" : "markdown"))
             }
@@ -534,7 +557,7 @@ export function LogsReportView({
           </button>
           <button
             type="button"
-            className="btn btn-ghost"
+            className="btn btn-ghost btn-sm"
             onClick={() => setPreviewMode((m) => (m === "json" ? "none" : "json"))}
           >
             {previewMode === "json" ? "Hide JSON" : "Preview JSON"}
@@ -548,7 +571,7 @@ export function LogsReportView({
           <input
             type="text"
             className="input"
-            style={{ width: 210, height: 28, fontSize: 12 }}
+            style={{ width: 200, height: 26, fontSize: 12 }}
             placeholder="Extra words to redact..."
             value={redactInput}
             onChange={(e) => setRedactInput(e.target.value)}
