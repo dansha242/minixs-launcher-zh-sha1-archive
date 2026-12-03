@@ -107,12 +107,20 @@ export function Sidebar({
     <aside className="rail">
       <div className="rail-brand">
         <div className="rail-logo" aria-hidden="true">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
-            <path
-              d="M4.5 5.5L10.8 19H13.2L19.5 5.5H16.4L12 15.3L7.6 5.5H4.5Z"
-              fill="var(--accent)"
+          <svg
+            width="18"
+            height="18"
+            viewBox="0 0 32 32"
+            fill="none"
+            shapeRendering="geometricPrecision"
+          >
+            {/* Official MiniVI Concept 1 monogram: crisp white V + diagonal-split two-tone blue I */}
+            <polygon
+              points="5.8,7 9.8,7 13.0,19.4 16.2,7 20.2,7 15.0,25 11.0,25"
+              fill="#ececf4"
             />
-            <rect x="4.5" y="5.5" width="3.1" height="2.2" fill="var(--text-primary)" />
+            <polygon points="21.8,7 25.6,7 25.6,10.8 21.8,14.0" fill="#6cb1f6" />
+            <polygon points="21.8,15.8 25.6,12.6 25.6,25 21.8,25" fill="#2a7cfa" />
           </svg>
         </div>
         <div>

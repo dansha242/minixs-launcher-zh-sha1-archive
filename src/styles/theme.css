@@ -130,7 +130,7 @@ body,
   width: 26px;
   height: 26px;
   border-radius: 5px;
-  background: var(--bg-elevated);
+  background: #111214;
   border: 1px solid var(--border-strong);
   display: flex;
   align-items: center;
@@ -2100,7 +2100,7 @@ body,
   width: 50px;
   height: 50px;
   border-radius: 12px;
-  background: var(--bg-rail);
+  background: #111214;
   border: 1px solid var(--border-strong);
   display: flex;
   align-items: center;

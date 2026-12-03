@@ -79,7 +79,21 @@ export function UpdaterSplashCard({
             {stage === "ready" ? (
               <Check size={24} strokeWidth={2.4} />
             ) : (
-              <span className="updater-emblem-v">V</span>
+              <svg
+                width="30"
+                height="30"
+                viewBox="0 0 32 32"
+                fill="none"
+                shapeRendering="geometricPrecision"
+                aria-hidden="true"
+              >
+                <polygon
+                  points="5.8,7 9.8,7 13.0,19.4 16.2,7 20.2,7 15.0,25 11.0,25"
+                  fill="#ececf4"
+                />
+                <polygon points="21.8,7 25.6,7 25.6,10.8 21.8,14.0" fill="#6cb1f6" />
+                <polygon points="21.8,15.8 25.6,12.6 25.6,25 21.8,25" fill="#2a7cfa" />
+              </svg>
             )}
           </div>
         </div>
