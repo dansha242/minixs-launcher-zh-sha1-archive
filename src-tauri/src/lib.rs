@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::Mutex;
 
@@ -46,8 +46,8 @@ use crate::report::{
 };
 use crate::runner::{
     skip_warmup_and_launch, spawn_managed_process, spawn_managed_process_with_followup,
-    stop_active_process, PendingPlayLaunch, PreloadProgressPayload, ProcessLogLine, ProcessPhase,
-    ProcessStatusPayload, RunnerState, SharedRunner,
+    stop_active_process, ActivePlaySession, PendingPlayLaunch, PreloadProgressPayload,
+    ProcessLogLine, ProcessPhase, ProcessStatusPayload, RunnerState, SharedRunner,
 };
 use crate::sanitizer::SanitizeContext;
 use crate::screenshots::{
@@ -56,7 +56,7 @@ use crate::screenshots::{
 };
 use crate::telemetry::{
     build_telemetry_preview, dispatch_telemetry_ping, ensure_telemetry_install_id,
-    generate_uuid_v4, TelemetryEventKind, TelemetryPreview,
+    fetch_online_count, generate_uuid_v4, TelemetryEventKind, TelemetryPreview,
 };
 use crate::updater::{
     check_build_toolchain, check_launcher_update, fetch_minivi_releases, fetch_recent_commits,
@@ -698,6 +698,15 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
             &warmed_shas,
         );
 
+    let play_session = ActivePlaySession {
+        started_at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+        hardware: state.hardware.clone(),
+        killed_by_user: false,
+    };
+
     if should_auto_warm {
         let title_dir = title_exe
             .parent()
@@ -711,6 +720,7 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
             task_label: play_label,
             build_sha: Some(build.sha256.clone()),
             lab_run_id,
+            play_session: Some(play_session),
         };
         return spawn_managed_process_with_followup(
             app,
@@ -728,7 +738,9 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
     }
 
     {
-        state.runner.lock().await.active_lab_run_id = lab_run_id;
+        let mut guard = state.runner.lock().await;
+        guard.active_lab_run_id = lab_run_id;
+        guard.active_play_session = Some(play_session);
     }
 
     let phase = if cfg.launch_settings.preload_before_launch {
@@ -1072,7 +1084,24 @@ async fn set_telemetry_preferences(
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());
     save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
-    Ok(cfg.clone())
+    let snapshot = cfg.clone();
+    drop(cfg);
+
+    if snapshot.presence_opt_in == Some(true) || snapshot.telemetry_opt_in == Some(true) {
+        dispatch_telemetry_ping(
+            &snapshot,
+            &state.hardware,
+            env!("CARGO_PKG_VERSION"),
+            TelemetryEventKind::Heartbeat,
+        );
+    }
+    Ok(snapshot)
+}
+
+#[tauri::command]
+async fn get_online_count(state: State<'_, AppState>) -> Result<Option<u64>, String> {
+    let snapshot = state.config.lock().await.clone();
+    Ok(fetch_online_count(&snapshot, env!("CARGO_PKG_VERSION")).await)
 }
 
 #[tauri::command]
@@ -1182,8 +1211,9 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(state)
-        .setup(move |_app| {
-            // Fire-and-forget app_open presence/telemetry ping (only if user opted in for this version).
+        .setup(move |app| {
+            // Fire-and-forget app_open presence/telemetry ping (only if user opted in).
+            let startup_hw_hb = startup_hw.clone();
             tauri::async_runtime::spawn(async move {
                 dispatch_telemetry_ping(
                     &startup_cfg,
@@ -1191,6 +1221,23 @@ pub fn run() {
                     env!("CARGO_PKG_VERSION"),
                     TelemetryEventKind::AppOpen,
                 );
+            });
+
+            // Lightweight 2-minute heartbeat while the launcher is open (only sends when opted in).
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let mut ticker = tokio::time::interval(std::time::Duration::from_secs(120));
+                ticker.tick().await; // skip immediate tick (covered by AppOpen above)
+                loop {
+                    ticker.tick().await;
+                    let cfg_snapshot = handle.state::<AppState>().config.lock().await.clone();
+                    dispatch_telemetry_ping(
+                        &cfg_snapshot,
+                        &startup_hw_hb,
+                        env!("CARGO_PKG_VERSION"),
+                        TelemetryEventKind::Heartbeat,
+                    );
+                }
             });
             Ok(())
         })
@@ -1243,6 +1290,7 @@ pub fn run() {
             save_telemetry_consent,
             set_telemetry_preferences,
             reset_telemetry_install_id,
+            get_online_count,
             list_lab_runs,
             refresh_lab_run,
             attach_presentmon_csv,

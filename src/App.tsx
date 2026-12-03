@@ -79,6 +79,7 @@ export default function App() {
 
   const [labRuns, setLabRuns] = useState<LabRunRecord[]>([]);
   const [telemetryPreview, setTelemetryPreview] = useState<TelemetryPreview | null>(null);
+  const [onlineCount, setOnlineCount] = useState<number | null>(null);
   const [consentPresence, setConsentPresence] = useState(false);
   const [consentTelemetry, setConsentTelemetry] = useState(false);
   const [consentPreviewOpen, setConsentPreviewOpen] = useState(false);
@@ -107,6 +108,17 @@ export default function App() {
       setTelemetryPreview(preview);
     } catch {
       // Non-fatal
+    }
+  }, []);
+
+  const refreshOnlineCount = useCallback(async () => {
+    try {
+      const count = await api.getOnlineCount();
+      if (typeof count === "number") {
+        setOnlineCount(count);
+      }
+    } catch {
+      // Non-fatal / offline
     }
   }, []);
 
@@ -316,6 +328,7 @@ export default function App() {
     refreshCommits();
     refreshLabRuns();
     refreshTelemetryPreview();
+    refreshOnlineCount();
     api
       .listSessionScreenshots()
       .then(setScreenshots)
@@ -342,15 +355,26 @@ export default function App() {
     const updatePollId = window.setInterval(() => {
       silentCheckForUpdate(false, false);
     }, 10 * 60 * 1000);
+    const onlinePollId = window.setInterval(() => {
+      refreshOnlineCount();
+    }, 60 * 1000);
 
     return () => {
       active = false;
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("focus", onWindowFocus);
       window.clearInterval(updatePollId);
+      window.clearInterval(onlinePollId);
       unlisteners.forEach((u) => u());
     };
-  }, [refreshReleases, refreshCommits, refreshLabRuns, refreshTelemetryPreview, showToast]);
+  }, [
+    refreshReleases,
+    refreshCommits,
+    refreshLabRuns,
+    refreshTelemetryPreview,
+    refreshOnlineCount,
+    showToast,
+  ]);
 
   useEffect(() => {
     if (!state || consentInitializedRef.current) return;
@@ -795,6 +819,11 @@ export default function App() {
       setConsentPresence(false);
       setConsentTelemetry(false);
       refreshTelemetryPreview();
+      if (presence || telemetry) {
+        window.setTimeout(() => {
+          refreshOnlineCount();
+        }, 1200);
+      }
       if (presence && telemetry) {
         showToast("Saved: presence & anonymous telemetry enabled and remembered.");
       } else if (telemetry) {
@@ -985,6 +1014,9 @@ export default function App() {
                   setConsentPresence(Boolean(config.presence_opt_in));
                   setConsentTelemetry(Boolean(config.telemetry_opt_in));
                   refreshTelemetryPreview();
+                  window.setTimeout(() => {
+                    refreshOnlineCount();
+                  }, 1200);
                   showToast("Presence & telemetry settings saved.");
                 } catch (e) {
                   showToast(`Could not save telemetry preferences: ${e}`);
@@ -1162,6 +1194,15 @@ export default function App() {
           <span>{state.hardware.os_name}</span>
         </div>
         <div className="statusbar-group">
+          {onlineCount !== null && (
+            <span
+              className="statusbar-item online-pill"
+              title="Users currently online in MiniVI Launcher (active in last 5 min)"
+            >
+              <span className={`online-led ${onlineCount > 0 ? "live" : "idle"}`} />
+              <span>{onlineCount} online</span>
+            </span>
+          )}
           {isSourceBuild ? (
             <span className="statusbar-item">
               <span className={`dot ${state.toolchain.ready_to_build ? "ok" : "warn"}`} />
@@ -1329,11 +1370,13 @@ export default function App() {
                   />
                   <span className="consent-option-body">
                     <span className="consent-option-title">
-                      Anonymous Build &amp; Hardware Telemetry
+                      Anonymous Build, Hardware &amp; Session Performance Telemetry
                     </span>
                     <span className="consent-option-sub">
                       Shares zero-PII MiniVI build tag, GPU/VRAM, CPU, RAM, OS/driver, preset, and
-                      render settings on startup and launch. Never includes IPs, usernames, or paths.
+                      post-session summary metrics (duration, avg/min/max FPS, frametime, peak
+                      VRAM/RAM, and exit/DRED/crash counts). Never includes IPs, logs, file paths,
+                      usernames, or screenshots.
                     </span>
                   </span>
                 </label>

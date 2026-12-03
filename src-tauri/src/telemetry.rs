@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -7,6 +8,7 @@ use sha2::{Digest, Sha256};
 
 use crate::config::LauncherConfig;
 use crate::hardware::{classify_preset_slug, classify_rt_mode, HardwareInfo};
+use crate::lab_runs::{find_session_play_log, parse_run_log, LabRunRecord};
 
 /// Compiled-in default telemetry/presence endpoint (overridable at build time via
 /// `MINIVI_TELEMETRY_ENDPOINT`, or at runtime in Settings -> Telemetry Endpoint URL).
@@ -22,6 +24,8 @@ const TELEMETRY_TIMEOUT_SECS: u64 = 3;
 pub enum TelemetryEventKind {
     AppOpen,
     GameLaunch,
+    GameExit,
+    Heartbeat,
 }
 
 impl TelemetryEventKind {
@@ -29,18 +33,44 @@ impl TelemetryEventKind {
         match self {
             Self::AppOpen => "app_open",
             Self::GameLaunch => "game_launch",
+            Self::GameExit => "game_exit",
+            Self::Heartbeat => "heartbeat",
         }
     }
+}
+
+/// Optional anonymous post-session summary metrics sent strictly on `event: "game_exit"` when
+/// `telemetry_opt_in == Some(true)`. Never includes logs, paths, usernames, screenshots, or PII.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SessionExitMetrics {
+    pub perf_source: Option<String>,
+    pub duration_secs: Option<u64>,
+    pub avg_fps: Option<f64>,
+    pub min_fps: Option<f64>,
+    pub max_fps: Option<f64>,
+    pub avg_frametime_ms: Option<f64>,
+    pub gpu_busy_ms: Option<f64>,
+    pub cpu_submit_ms: Option<f64>,
+    pub peak_vram_mb: Option<u64>,
+    pub min_vram_budget_mb: Option<u64>,
+    pub peak_shared_vram_mb: Option<u64>,
+    pub peak_ram_mb: Option<u64>,
+    pub peak_ws_mb: Option<u64>,
+    pub exit_status: Option<String>,
+    pub dred_count: Option<u64>,
+    pub device_removed_count: Option<u64>,
+    pub fatal_error_count: Option<u64>,
 }
 
 /// Strict zero-PII payload sent to `POST /ping`.
 ///
 /// - When `mode == "presence"` (Active User Presence ON, Telemetry OFF), only `mode`, `install_id`,
-///   `event`, and `launcher_version` are serialized — zero hardware specs, build info, or settings.
+///   `event`, and `launcher_version` are serialized — zero hardware specs, build info, settings,
+///   or session performance metrics.
 /// - When `mode == "telemetry"` (Anonymous Hardware & Build Telemetry ON), strictly non-identifying
-///   hardware/build/settings fields are included. Never includes IPs, usernames, paths, CLI args,
-///   or hardware serials.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///   hardware/build/settings fields are included, plus optional post-session summary metrics on
+///   `event: "game_exit"`. Never includes IPs, usernames, paths, CLI args, logs, screenshots, or serials.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TelemetryPayload {
     pub mode: String,
     pub install_id: String,
@@ -72,6 +102,40 @@ pub struct TelemetryPayload {
     pub fg_mode: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preset: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub perf_source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_secs: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avg_fps: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_fps: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_fps: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avg_frametime_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu_busy_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_submit_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peak_vram_mb: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_vram_budget_mb: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peak_shared_vram_mb: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peak_ram_mb: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peak_ws_mb: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit_status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dred_count: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_removed_count: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fatal_error_count: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -305,6 +369,23 @@ pub fn build_presence_payload(
         rt_mode: None,
         fg_mode: None,
         preset: None,
+        perf_source: None,
+        duration_secs: None,
+        avg_fps: None,
+        min_fps: None,
+        max_fps: None,
+        avg_frametime_ms: None,
+        gpu_busy_ms: None,
+        cpu_submit_ms: None,
+        peak_vram_mb: None,
+        min_vram_budget_mb: None,
+        peak_shared_vram_mb: None,
+        peak_ram_mb: None,
+        peak_ws_mb: None,
+        exit_status: None,
+        dred_count: None,
+        device_removed_count: None,
+        fatal_error_count: None,
     }
 }
 
@@ -367,17 +448,233 @@ pub fn build_full_telemetry_payload(
         rt_mode: Some(classify_rt_mode(s).to_owned()),
         fg_mode: Some(fg_mode.to_owned()),
         preset: Some(classify_preset_slug(&cfg.active_profile_id, s).to_owned()),
+        perf_source: None,
+        duration_secs: None,
+        avg_fps: None,
+        min_fps: None,
+        max_fps: None,
+        avg_frametime_ms: None,
+        gpu_busy_ms: None,
+        cpu_submit_ms: None,
+        peak_vram_mb: None,
+        min_vram_budget_mb: None,
+        peak_shared_vram_mb: None,
+        peak_ram_mb: None,
+        peak_ws_mb: None,
+        exit_status: None,
+        dred_count: None,
+        device_removed_count: None,
+        fatal_error_count: None,
     }
+}
+
+fn round_opt_f64(v: Option<f64>) -> Option<f64> {
+    v.filter(|n| n.is_finite() && *n >= 0.0)
+        .map(|n| (n * 100.0).round() / 100.0)
+}
+
+/// Normalizes process exit status into `"clean" | "crash" | "device_removed" | "killed"`.
+pub fn classify_exit_status(
+    exit_code: Option<i32>,
+    killed_by_user: bool,
+    device_removed_count: u64,
+    dred_count: u64,
+) -> String {
+    if killed_by_user {
+        "killed".to_owned()
+    } else if device_removed_count > 0 || dred_count > 0 {
+        "device_removed".to_owned()
+    } else if exit_code == Some(0) {
+        "clean".to_owned()
+    } else {
+        "crash".to_owned()
+    }
+}
+
+/// Collects anonymous post-session performance, VRAM/RAM, and stability summary metrics from a
+/// finalized `LabRunRecord` (if available, preserving PresentMon CSV overrides) or directly by
+/// parsing the session's `minivi-play-*.log` via `lab_runs::parse_run_log()`.
+pub fn collect_session_exit_metrics(
+    victory_home: &Path,
+    started_at: u64,
+    ended_at: u64,
+    exit_code: Option<i32>,
+    killed_by_user: bool,
+    lab_run: Option<&LabRunRecord>,
+) -> SessionExitMetrics {
+    let wall_secs = ended_at.saturating_sub(started_at);
+
+    if let Some(rec) = lab_run {
+        let perf_source = match rec.performance.source.as_str() {
+            "presentmon" | "log" | "none" => rec.performance.source.clone(),
+            _ => "none".to_owned(),
+        };
+        let duration_secs = rec
+            .performance
+            .session_duration_secs
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .map(|v| v.round() as u64)
+            .or(Some(wall_secs));
+        let dred = rec.stability.dred_count as u64;
+        let dev_rem = rec.stability.device_removed_count as u64;
+        let fatal = rec.stability.fatal_error_count as u64;
+        return SessionExitMetrics {
+            perf_source: Some(perf_source),
+            duration_secs,
+            avg_fps: round_opt_f64(rec.performance.avg_fps),
+            min_fps: round_opt_f64(rec.performance.min_fps),
+            max_fps: round_opt_f64(rec.performance.max_fps),
+            avg_frametime_ms: round_opt_f64(rec.performance.avg_frametime_ms),
+            gpu_busy_ms: round_opt_f64(rec.performance.gpu_busy_ms),
+            cpu_submit_ms: round_opt_f64(rec.performance.cpu_submit_ms),
+            peak_vram_mb: rec.memory.peak_dedicated_vram_mb,
+            min_vram_budget_mb: rec.memory.min_dxgi_budget_mb,
+            peak_shared_vram_mb: rec.memory.peak_shared_vram_mb,
+            peak_ram_mb: rec.memory.peak_private_commit_mb,
+            peak_ws_mb: rec.memory.peak_working_set_mb,
+            exit_status: Some(classify_exit_status(exit_code, killed_by_user, dev_rem, dred)),
+            dred_count: Some(dred),
+            device_removed_count: Some(dev_rem),
+            fatal_error_count: Some(fatal),
+        };
+    }
+
+    if let Some(log_path) = find_session_play_log(victory_home, started_at, Some(ended_at)) {
+        if let Ok(content) = std::fs::read_to_string(&log_path) {
+            let parsed = parse_run_log(&content);
+            let perf_source = match parsed.performance.source.as_str() {
+                "presentmon" | "log" | "none" => parsed.performance.source.clone(),
+                _ => "none".to_owned(),
+            };
+            let dred = parsed.stability.dred_count as u64;
+            let dev_rem = parsed.stability.device_removed_count as u64;
+            let fatal = parsed.stability.fatal_error_count as u64;
+            return SessionExitMetrics {
+                perf_source: Some(perf_source),
+                duration_secs: Some(wall_secs),
+                avg_fps: round_opt_f64(parsed.performance.avg_fps),
+                min_fps: round_opt_f64(parsed.performance.min_fps),
+                max_fps: round_opt_f64(parsed.performance.max_fps),
+                avg_frametime_ms: round_opt_f64(parsed.performance.avg_frametime_ms),
+                gpu_busy_ms: round_opt_f64(parsed.performance.gpu_busy_ms),
+                cpu_submit_ms: round_opt_f64(parsed.performance.cpu_submit_ms),
+                peak_vram_mb: parsed.memory.peak_dedicated_vram_mb,
+                min_vram_budget_mb: parsed.memory.min_dxgi_budget_mb,
+                peak_shared_vram_mb: parsed.memory.peak_shared_vram_mb,
+                peak_ram_mb: parsed.memory.peak_private_commit_mb,
+                peak_ws_mb: parsed.memory.peak_working_set_mb,
+                exit_status: Some(classify_exit_status(exit_code, killed_by_user, dev_rem, dred)),
+                dred_count: Some(dred),
+                device_removed_count: Some(dev_rem),
+                fatal_error_count: Some(fatal),
+            };
+        }
+    }
+
+    SessionExitMetrics {
+        perf_source: Some("none".to_owned()),
+        duration_secs: Some(wall_secs),
+        exit_status: Some(classify_exit_status(exit_code, killed_by_user, 0, 0)),
+        dred_count: Some(0),
+        device_removed_count: Some(0),
+        fatal_error_count: Some(0),
+        ..Default::default()
+    }
+}
+
+/// Builds an authorized `event: "game_exit"` payload with anonymous post-session metrics.
+/// STRICT OPT-IN: returns `Some` ONLY when `cfg.telemetry_opt_in == Some(true)`.
+/// Never sends performance metrics in presence-only mode or when opted out.
+pub fn build_authorized_game_exit_payload(
+    cfg: &LauncherConfig,
+    hw: &HardwareInfo,
+    app_version: &str,
+    metrics: &SessionExitMetrics,
+) -> Option<TelemetryPayload> {
+    if cfg.telemetry_opt_in != Some(true) {
+        return None;
+    }
+    let mut payload =
+        build_full_telemetry_payload(cfg, hw, app_version, TelemetryEventKind::GameExit);
+    payload.perf_source = metrics
+        .perf_source
+        .as_deref()
+        .map(|s| sanitize_telemetry_field(s, 16))
+        .filter(|s| matches!(s.as_str(), "log" | "presentmon" | "none"));
+    payload.duration_secs = metrics.duration_secs;
+    payload.avg_fps = round_opt_f64(metrics.avg_fps);
+    payload.min_fps = round_opt_f64(metrics.min_fps);
+    payload.max_fps = round_opt_f64(metrics.max_fps);
+    payload.avg_frametime_ms = round_opt_f64(metrics.avg_frametime_ms);
+    payload.gpu_busy_ms = round_opt_f64(metrics.gpu_busy_ms);
+    payload.cpu_submit_ms = round_opt_f64(metrics.cpu_submit_ms);
+    payload.peak_vram_mb = metrics.peak_vram_mb;
+    payload.min_vram_budget_mb = metrics.min_vram_budget_mb;
+    payload.peak_shared_vram_mb = metrics.peak_shared_vram_mb;
+    payload.peak_ram_mb = metrics.peak_ram_mb;
+    payload.peak_ws_mb = metrics.peak_ws_mb;
+    payload.exit_status = metrics
+        .exit_status
+        .as_deref()
+        .map(|s| sanitize_telemetry_field(s, 32))
+        .filter(|s| !s.is_empty());
+    payload.dred_count = metrics.dred_count;
+    payload.device_removed_count = metrics.device_removed_count;
+    payload.fatal_error_count = metrics.fatal_error_count;
+    Some(payload)
+}
+
+/// Fire-and-forget async `POST /ping` with `event: "game_exit"` (strictly when full telemetry is opted in).
+pub fn dispatch_game_exit_telemetry(
+    cfg: &LauncherConfig,
+    hw: &HardwareInfo,
+    app_version: &str,
+    metrics: &SessionExitMetrics,
+) {
+    let Some(endpoint) = resolve_telemetry_endpoint(cfg) else {
+        return;
+    };
+    let Some(payload) = build_authorized_game_exit_payload(cfg, hw, app_version, metrics) else {
+        return;
+    };
+
+    let url = if endpoint.ends_with("/ping") {
+        endpoint
+    } else {
+        format!("{}/ping", endpoint.trim_end_matches('/'))
+    };
+
+    tokio::spawn(async move {
+        let Ok(client) = reqwest::Client::builder()
+            .timeout(Duration::from_secs(TELEMETRY_TIMEOUT_SECS))
+            .user_agent(format!("MiniVI-Launcher/{}", payload.launcher_version))
+            .build()
+        else {
+            return;
+        };
+        let _ = client.post(url).json(&payload).send().await;
+    });
 }
 
 /// Returns the exact payload that should be sent for `(cfg, hw, app_version, event)`, or `None`
 /// if neither option is opted in. Already-selected options stay active across launcher updates.
+/// Periodic `Heartbeat` events always use the minimal 4-field presence payload (no hardware data).
 pub fn build_authorized_payload(
     cfg: &LauncherConfig,
     hw: &HardwareInfo,
     app_version: &str,
     event: TelemetryEventKind,
 ) -> Option<TelemetryPayload> {
+    if event == TelemetryEventKind::GameExit {
+        return None;
+    }
+    if event == TelemetryEventKind::Heartbeat {
+        return if cfg.presence_opt_in == Some(true) || cfg.telemetry_opt_in == Some(true) {
+            Some(build_presence_payload(cfg, app_version, event))
+        } else {
+            None
+        };
+    }
     if cfg.telemetry_opt_in == Some(true) {
         Some(build_full_telemetry_payload(cfg, hw, app_version, event))
     } else if cfg.presence_opt_in == Some(true) {
@@ -395,8 +692,28 @@ pub fn build_telemetry_preview(
     app_version: &str,
 ) -> TelemetryPreview {
     let presence_payload = build_presence_payload(cfg, app_version, TelemetryEventKind::AppOpen);
-    let telemetry_payload =
-        build_full_telemetry_payload(cfg, hw, app_version, TelemetryEventKind::GameLaunch);
+    let mut telemetry_payload =
+        build_full_telemetry_payload(cfg, hw, app_version, TelemetryEventKind::GameExit);
+    // Transparently show the exact post-session summary fields included on `game_exit`
+    // (omitted on `app_open` and `game_launch`).
+    telemetry_payload.perf_source = Some("log".to_owned());
+    telemetry_payload.duration_secs = Some(300);
+    telemetry_payload.avg_fps = Some(60.0);
+    telemetry_payload.min_fps = Some(48.5);
+    telemetry_payload.max_fps = Some(74.2);
+    telemetry_payload.avg_frametime_ms = Some(16.67);
+    telemetry_payload.gpu_busy_ms = Some(13.4);
+    telemetry_payload.cpu_submit_ms = Some(2.8);
+    telemetry_payload.peak_vram_mb = Some(6420);
+    telemetry_payload.min_vram_budget_mb = Some(7180);
+    telemetry_payload.peak_shared_vram_mb = Some(412);
+    telemetry_payload.peak_ram_mb = Some(9840);
+    telemetry_payload.peak_ws_mb = Some(7650);
+    telemetry_payload.exit_status = Some("clean".to_owned());
+    telemetry_payload.dred_count = Some(0);
+    telemetry_payload.device_removed_count = Some(0);
+    telemetry_payload.fatal_error_count = Some(0);
+
     let endpoint = resolve_telemetry_endpoint(cfg);
     TelemetryPreview {
         needs_consent: needs_telemetry_consent(cfg, app_version),
@@ -440,6 +757,34 @@ pub fn dispatch_telemetry_ping(
         };
         let _ = client.post(url).json(&payload).send().await;
     });
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct OnlineCountResponse {
+    online: u64,
+}
+
+/// Pure read-only GET `{endpoint}/online` returning the aggregate number of users currently online.
+/// Sends zero user data and silently returns `None` when offline or unreachable.
+pub async fn fetch_online_count(cfg: &LauncherConfig, app_version: &str) -> Option<u64> {
+    let endpoint = resolve_telemetry_endpoint(cfg)?;
+    let base = endpoint
+        .trim_end_matches('/')
+        .strip_suffix("/ping")
+        .unwrap_or_else(|| endpoint.trim_end_matches('/'));
+    let url = format!("{base}/online");
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(TELEMETRY_TIMEOUT_SECS))
+        .user_agent(format!("MiniVI-Launcher/{app_version}"))
+        .build()
+        .ok()?;
+    let resp = client.get(url).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body = resp.json::<OnlineCountResponse>().await.ok()?;
+    Some(body.online)
 }
 
 #[cfg(test)]
@@ -550,6 +895,29 @@ mod tests {
         assert!(!json.contains("RTX"));
         assert!(!json.contains("13700F"));
         assert!(!json.contains("preset"));
+
+        // Heartbeat stays minimal even when full telemetry is enabled, and returns None when opted out
+        cfg.telemetry_opt_in = Some(true);
+        let hb = build_authorized_payload(
+            &cfg,
+            &sample_hw(),
+            "0.1.29",
+            TelemetryEventKind::Heartbeat,
+        )
+        .expect("heartbeat authorized when opted in");
+        assert_eq!(hb.event, "heartbeat");
+        assert_eq!(hb.mode, "presence");
+        assert!(hb.gpu.is_none());
+
+        cfg.presence_opt_in = Some(false);
+        cfg.telemetry_opt_in = Some(false);
+        assert!(build_authorized_payload(
+            &cfg,
+            &sample_hw(),
+            "0.1.29",
+            TelemetryEventKind::Heartbeat,
+        )
+        .is_none());
     }
 
     #[test]
@@ -625,5 +993,94 @@ mod tests {
             resolve_telemetry_endpoint(&cfg).as_deref(),
             Some("https://custom.example.workers.dev")
         );
+    }
+
+    #[test]
+    fn game_exit_telemetry_requires_full_opt_in_and_serializes_exact_metrics() {
+        let hw = sample_hw();
+        let mut cfg = LauncherConfig::default();
+        ensure_telemetry_install_id(&mut cfg);
+
+        let metrics = SessionExitMetrics {
+            perf_source: Some("log".to_owned()),
+            duration_secs: Some(245),
+            avg_fps: Some(61.234),
+            min_fps: Some(47.1),
+            max_fps: Some(79.8),
+            avg_frametime_ms: Some(16.333),
+            gpu_busy_ms: Some(13.2),
+            cpu_submit_ms: Some(2.9),
+            peak_vram_mb: Some(6820),
+            min_vram_budget_mb: Some(7180),
+            peak_shared_vram_mb: Some(390),
+            peak_ram_mb: Some(10240),
+            peak_ws_mb: Some(7910),
+            exit_status: Some("clean".to_owned()),
+            dred_count: Some(0),
+            device_removed_count: Some(0),
+            fatal_error_count: Some(0),
+        };
+
+        // 1. Opted out -> NEVER sent
+        assert!(build_authorized_game_exit_payload(&cfg, &hw, "0.1.29", &metrics).is_none());
+
+        // 2. Presence-only mode -> NEVER sends game_exit performance metrics
+        cfg.presence_opt_in = Some(true);
+        cfg.telemetry_opt_in = Some(false);
+        assert!(build_authorized_game_exit_payload(&cfg, &hw, "0.1.29", &metrics).is_none());
+
+        // 3. Full telemetry opted in -> sends all 17 optional fields with exact JSON keys
+        cfg.telemetry_opt_in = Some(true);
+        let payload =
+            build_authorized_game_exit_payload(&cfg, &hw, "0.1.29", &metrics).expect("authorized");
+        assert_eq!(payload.event, "game_exit");
+        assert_eq!(payload.mode, "telemetry");
+        assert_eq!(payload.perf_source.as_deref(), Some("log"));
+        assert_eq!(payload.duration_secs, Some(245));
+        assert_eq!(payload.avg_fps, Some(61.23));
+        assert_eq!(payload.peak_vram_mb, Some(6820));
+        assert_eq!(payload.min_vram_budget_mb, Some(7180));
+        assert_eq!(payload.peak_shared_vram_mb, Some(390));
+        assert_eq!(payload.peak_ram_mb, Some(10240));
+        assert_eq!(payload.peak_ws_mb, Some(7910));
+        assert_eq!(payload.exit_status.as_deref(), Some("clean"));
+
+        let json = serde_json::to_string(&payload).unwrap();
+        for key in [
+            "\"perf_source\"",
+            "\"duration_secs\"",
+            "\"avg_fps\"",
+            "\"min_fps\"",
+            "\"max_fps\"",
+            "\"avg_frametime_ms\"",
+            "\"gpu_busy_ms\"",
+            "\"cpu_submit_ms\"",
+            "\"peak_vram_mb\"",
+            "\"min_vram_budget_mb\"",
+            "\"peak_shared_vram_mb\"",
+            "\"peak_ram_mb\"",
+            "\"peak_ws_mb\"",
+            "\"exit_status\"",
+            "\"dred_count\"",
+            "\"device_removed_count\"",
+            "\"fatal_error_count\"",
+        ] {
+            assert!(json.contains(key), "missing key {key} in {json}");
+        }
+
+        // 4. Backwards compatibility: app_open & game_launch omit all game_exit metrics
+        let open_payload =
+            build_authorized_payload(&cfg, &hw, "0.1.29", TelemetryEventKind::AppOpen).unwrap();
+        let open_json = serde_json::to_string(&open_payload).unwrap();
+        assert!(!open_json.contains("avg_fps"));
+        assert!(!open_json.contains("peak_vram_mb"));
+        assert!(!open_json.contains("exit_status"));
+
+        // 5. Exit status classification
+        assert_eq!(classify_exit_status(Some(0), false, 0, 0), "clean");
+        assert_eq!(classify_exit_status(Some(1), false, 0, 0), "crash");
+        assert_eq!(classify_exit_status(Some(1), false, 1, 0), "device_removed");
+        assert_eq!(classify_exit_status(Some(0), false, 0, 2), "device_removed");
+        assert_eq!(classify_exit_status(Some(1), true, 0, 0), "killed");
     }
 }

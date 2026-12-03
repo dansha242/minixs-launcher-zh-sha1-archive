@@ -903,10 +903,14 @@ export function SettingsView({
 
           <div className="flat-row">
             <div className="flat-row-main">
-              <span className="flat-row-title">Anonymous Build &amp; Hardware Telemetry</span>
+              <span className="flat-row-title">
+                Anonymous Build, Hardware &amp; Session Performance Telemetry
+              </span>
               <span className="flat-row-sub">
-                Shares zero-PII GPU, VRAM, CPU, RAM, OS, driver, MiniVI build version, and preset
-                on startup and launch. Never includes IPs, usernames, file paths, or CLI arguments.
+                Shares zero-PII GPU, VRAM, CPU, RAM, OS, driver, MiniVI build, preset, and
+                post-session summary metrics (duration, avg/min/max FPS, frametime, peak VRAM/RAM,
+                and exit/DRED/crash counts). Never includes IPs, logs, usernames, paths, or
+                screenshots.
               </span>
             </div>
             <label className="switch">

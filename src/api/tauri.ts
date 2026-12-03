@@ -165,6 +165,8 @@ export const api = {
 
   openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
 
+  getOnlineCount: () => invoke<number | null>("get_online_count"),
+
   onProcessLog: (cb: (line: ProcessLogLine) => void): Promise<UnlistenFn> =>
     listen<ProcessLogLine>("process-log", (e) => cb(e.payload)),
 

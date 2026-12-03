@@ -724,7 +724,11 @@ pub fn scan_run_screenshots(
     shots
 }
 
-fn find_session_play_log(victory_home: &Path, started_at: u64, ended_at: Option<u64>) -> Option<PathBuf> {
+pub fn find_session_play_log(
+    victory_home: &Path,
+    started_at: u64,
+    ended_at: Option<u64>,
+) -> Option<PathBuf> {
     let min_ts = started_at.saturating_sub(5);
     let max_ts = ended_at.map(|e| e.saturating_add(30));
     let mut candidates: Vec<(u64, PathBuf)> = Vec::new();

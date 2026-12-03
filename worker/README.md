@@ -28,6 +28,13 @@ Either:
 1. Compile with `MINIVI_TELEMETRY_ENDPOINT=https://<your-worker>.workers.dev` before building the launcher, **or**
 2. Paste `https://<your-worker>.workers.dev` into **Settings -> Telemetry Endpoint URL**.
 
+## Query Online Count (Public, Aggregate Only)
+
+```bash
+curl https://<your-worker>.workers.dev/online
+# {"online":4,"window_secs":300}
+```
+
 ## Query Stats
 
 ```bash

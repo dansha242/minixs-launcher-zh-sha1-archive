@@ -75,6 +75,13 @@ impl PreloadProgressPayload {
 }
 
 #[derive(Debug, Clone)]
+pub struct ActivePlaySession {
+    pub started_at: u64,
+    pub hardware: crate::hardware::HardwareInfo,
+    pub killed_by_user: bool,
+}
+
+#[derive(Debug, Clone)]
 pub struct PendingPlayLaunch {
     pub exe_path: std::path::PathBuf,
     pub args: Vec<String>,
@@ -82,6 +89,7 @@ pub struct PendingPlayLaunch {
     pub task_label: String,
     pub build_sha: Option<String>,
     pub lab_run_id: Option<String>,
+    pub play_session: Option<ActivePlaySession>,
 }
 
 pub struct RunnerState {
@@ -93,6 +101,7 @@ pub struct RunnerState {
     pub skipping_warmup: bool,
     pub last_launch_epoch_secs: Option<u64>,
     pub active_lab_run_id: Option<String>,
+    pub active_play_session: Option<ActivePlaySession>,
 }
 
 impl Default for RunnerState {
@@ -111,6 +120,7 @@ impl Default for RunnerState {
             skipping_warmup: false,
             last_launch_epoch_secs: None,
             active_lab_run_id: None,
+            active_play_session: None,
         }
     }
 }
@@ -763,6 +773,7 @@ fn spawn_managed_process_inner(
 
         let auto_launch_next: Option<PendingPlayLaunch>;
         let mut finished_lab_run: Option<(String, Option<i32>)> = None;
+        let mut finished_play_session: Option<(ActivePlaySession, Option<i32>)> = None;
         {
             let mut guard = runner.lock().await;
             guard.active_pid = None;
@@ -819,6 +830,9 @@ fn spawn_managed_process_inner(
                 if let Some(run_id) = guard.active_lab_run_id.take() {
                     finished_lab_run = Some((run_id, exit_code));
                 }
+                if let Some(session) = guard.active_play_session.take() {
+                    finished_play_session = Some((session, exit_code));
+                }
 
                 let end_line = ProcessLogLine {
                     timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
@@ -838,14 +852,47 @@ fn spawn_managed_process_inner(
             }
         }
 
+        // Brief pause so MiniVI.exe finishes flushing minivi-play-*.log before parsing.
+        if finished_lab_run.is_some() || finished_play_session.is_some() {
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+
+        let victory_home = crate::config::victory_home_dir();
+        let mut finalized_lab_record: Option<crate::lab_runs::LabRunRecord> = None;
         if let Some((run_id, exit_code)) = finished_lab_run {
-            let _ = crate::lab_runs::finalize_lab_run(
+            if let Ok(rec) = crate::lab_runs::finalize_lab_run(
                 &crate::lab_runs::lab_runs_file_path(),
-                &crate::config::victory_home_dir(),
+                &victory_home,
                 &run_id,
                 exit_code,
-            );
+            ) {
+                finalized_lab_record = rec;
+            }
             let _ = app.emit("lab-runs-updated", ());
+        }
+
+        if let Some((session, exit_code)) = finished_play_session {
+            let ended_at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(session.started_at);
+            let latest_cfg = crate::config::load_config_from(&crate::config::config_file_path());
+            if latest_cfg.telemetry_opt_in == Some(true) {
+                let metrics = crate::telemetry::collect_session_exit_metrics(
+                    &victory_home,
+                    session.started_at,
+                    ended_at.max(session.started_at),
+                    exit_code,
+                    session.killed_by_user,
+                    finalized_lab_record.as_ref(),
+                );
+                crate::telemetry::dispatch_game_exit_telemetry(
+                    &latest_cfg,
+                    &session.hardware,
+                    env!("CARGO_PKG_VERSION"),
+                    &metrics,
+                );
+            }
         }
 
         if let Some(play) = auto_launch_next {
@@ -856,8 +903,18 @@ fn spawn_managed_process_inner(
                     let _ = crate::config::save_config_to(&cfg_path, &disk_cfg);
                 }
             }
-            if play.lab_run_id.is_some() {
-                runner.lock().await.active_lab_run_id = play.lab_run_id;
+            {
+                let mut guard = runner.lock().await;
+                if play.lab_run_id.is_some() {
+                    guard.active_lab_run_id = play.lab_run_id;
+                }
+                if let Some(mut sess) = play.play_session {
+                    sess.started_at = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(sess.started_at);
+                    guard.active_play_session = Some(sess);
+                }
             }
             let _ = spawn_managed_process_inner(
                 app,
@@ -917,6 +974,13 @@ pub async fn skip_warmup_and_launch(app: AppHandle, runner: SharedRunner) -> Res
         if pending.lab_run_id.is_some() {
             guard.active_lab_run_id = pending.lab_run_id;
         }
+        if let Some(mut sess) = pending.play_session {
+            sess.started_at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(sess.started_at);
+            guard.active_play_session = Some(sess);
+        }
         let skip_line = ProcessLogLine {
             timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
             stream: "launcher".to_owned(),
@@ -945,6 +1009,9 @@ pub async fn stop_active_process(app: &AppHandle, runner: &SharedRunner) -> Resu
         let mut guard = runner.lock().await;
         guard.pending_play = None;
         guard.skipping_warmup = false;
+        if let Some(ref mut sess) = guard.active_play_session {
+            sess.killed_by_user = true;
+        }
         guard.active_pid
     };
     let Some(pid) = pid else {

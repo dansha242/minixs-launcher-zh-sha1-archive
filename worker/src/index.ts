@@ -25,8 +25,9 @@ interface PingBody {
 
 const UUID_V4_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-const ALLOWED_EVENTS = new Set(["app_open", "game_launch"]);
+const ALLOWED_EVENTS = new Set(["app_open", "game_launch", "heartbeat"]);
 const ALLOWED_MODES = new Set(["presence", "telemetry"]);
+const ONLINE_WINDOW_SECS = 300;
 const ALLOWED_RT = new Set(["off", "hw", "sw"]);
 const ALLOWED_CONSOLES = new Set(["series-x", "series-s"]);
 const ALLOWED_PRESETS = new Set(["portwatch-normal", "portwatch-rt", "custom"]);
@@ -118,6 +119,20 @@ async function handlePing(request: Request, env: Env): Promise<Response> {
   const nowSecs = Math.floor(Date.now() / 1000);
   const day = new Date(nowSecs * 1000).toISOString().slice(0, 10);
 
+  const upsertActive = env.DB.prepare(
+    `INSERT INTO daily_active (day, install_id, mode, launcher_version, last_seen)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(day, install_id) DO UPDATE SET
+       mode = CASE WHEN excluded.mode = 'telemetry' THEN 'telemetry' ELSE daily_active.mode END,
+       launcher_version = excluded.launcher_version,
+       last_seen = excluded.last_seen`
+  ).bind(day, installId, rawMode, launcherVersion, nowSecs);
+
+  if (event === "heartbeat") {
+    await upsertActive.run();
+    return jsonResponse({ ok: true });
+  }
+
   await env.DB.batch([
     env.DB.prepare(
       `INSERT INTO pings (
@@ -146,17 +161,37 @@ async function handlePing(request: Request, env: Env): Promise<Response> {
       fgMode,
       safePreset
     ),
-    env.DB.prepare(
-      `INSERT INTO daily_active (day, install_id, mode, launcher_version, last_seen)
-       VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT(day, install_id) DO UPDATE SET
-         mode = CASE WHEN excluded.mode = 'telemetry' THEN 'telemetry' ELSE daily_active.mode END,
-         launcher_version = excluded.launcher_version,
-         last_seen = excluded.last_seen`
-    ).bind(day, installId, rawMode, launcherVersion, nowSecs),
+    upsertActive,
   ]);
 
   return jsonResponse({ ok: true });
+}
+
+async function handleOnline(env: Env): Promise<Response> {
+  const nowSecs = Math.floor(Date.now() / 1000);
+  const cutoff = nowSecs - ONLINE_WINDOW_SECS;
+  const row = await env.DB.prepare(
+    `SELECT COUNT(DISTINCT install_id) AS online
+     FROM daily_active
+     WHERE last_seen >= ?`
+  )
+    .bind(cutoff)
+    .first<{ online: number }>();
+
+  return new Response(
+    JSON.stringify({
+      online: row?.online ?? 0,
+      window_secs: ONLINE_WINDOW_SECS,
+    }),
+    {
+      status: 200,
+      headers: {
+        "content-type": "application/json; charset=utf-8",
+        "cache-control": "public, max-age=15",
+        "access-control-allow-origin": "*",
+      },
+    }
+  );
 }
 
 async function handleStats(request: Request, env: Env): Promise<Response> {
@@ -265,6 +300,9 @@ export default {
     const url = new URL(request.url);
     if (request.method === "POST" && url.pathname === "/ping") {
       return handlePing(request, env);
+    }
+    if (request.method === "GET" && url.pathname === "/online") {
+      return handleOnline(env);
     }
     if (request.method === "GET" && url.pathname === "/stats") {
       return handleStats(request, env);
