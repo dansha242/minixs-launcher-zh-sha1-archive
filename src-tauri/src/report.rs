@@ -249,7 +249,11 @@ pub fn generate_markdown_summary(input: &ReportInput<'_>, latest_victory_log: Op
     ));
     md.push_str(&format!(
         "- **Ray Tracing:** `{}` | **Fullscreen:** `{}` | **F3 Overlay:** `{}` | **FPS Cap:** `{}`\n",
-        if input.settings.ray_tracing { "On" } else { "Off" },
+        match crate::hardware::classify_rt_mode(input.settings) {
+            "hw" => "Hardware RT (DXR 1.1)",
+            "sw" => "Software RT",
+            _ => "Off",
+        },
         if input.settings.fullscreen { "On" } else { "Off" },
         if input.settings.stats_overlay { "On" } else { "Off" },
         if input.settings.fps_limit >= 1000 {

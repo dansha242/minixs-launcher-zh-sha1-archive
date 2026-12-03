@@ -1311,7 +1311,7 @@ pub fn build_objective_report_markdown(run: &LabRunRecord) -> String {
     } else {
         "enabled (fails rule!)"
     };
-    let rt_slug = if run.settings.ray_tracing || run.preset == "portwatch-rt" {
+    let rt_slug = if classify_rt_mode(&run.settings) != "off" || run.preset == "portwatch-rt" {
         "on"
     } else {
         "off"

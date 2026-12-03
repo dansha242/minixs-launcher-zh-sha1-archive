@@ -79,7 +79,11 @@ function computePortWatchFields(run: LabRunRecord) {
       : `${run.settings_summary.upscaler} (fails rule — must be Quality)`;
 
   const frameGenOk = run.settings.frame_gen === "off" && !run.settings.frame_gen_ready;
-  const rtOn = run.settings.ray_tracing || run.preset === "portwatch-rt";
+  const rtOn =
+    run.settings.ray_tracing_mode === "hw" ||
+    run.settings.ray_tracing_mode === "sw" ||
+    (run.settings.ray_tracing && run.settings.ray_tracing_mode !== "off") ||
+    run.preset === "portwatch-rt";
 
   const minutes =
     run.performance.session_duration_secs != null &&

@@ -1647,6 +1647,7 @@ mod tests {
             upscaler: "dlss".to_owned(),
             dlss_mode: "quality".to_owned(),
             ray_tracing: true,
+            ray_tracing_mode: "hw".to_owned(),
             frame_gen: "off".to_owned(),
             ..Default::default()
         };
@@ -1685,6 +1686,7 @@ mod tests {
         // Normal PortWatch preset classification
         cfg.active_profile_id = PORTWATCH_LAB_PROFILE_ID.to_owned();
         cfg.launch_settings.ray_tracing = false;
+        cfg.launch_settings.ray_tracing_mode = "off".to_owned();
         let p_norm = build_full_telemetry_payload(
             &cfg,
             &hw,

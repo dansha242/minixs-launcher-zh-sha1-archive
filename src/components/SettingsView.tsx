@@ -15,6 +15,7 @@ import type {
 interface SettingsViewProps {
   hardware: HardwareInfo;
   recommendation: HardwareRecommendation;
+  activeBuildVersion: string | null;
   settings: LaunchSettings;
   profiles: LaunchProfile[];
   activeProfileId: string;
@@ -83,6 +84,7 @@ const QUICK_OVERRIDES: { key: string; value: string; label: string }[] = [
 export function SettingsView({
   hardware,
   recommendation,
+  activeBuildVersion,
   settings,
   profiles,
   activeProfileId,
@@ -181,6 +183,38 @@ export function SettingsView({
     setNewVal("1");
   };
 
+  const effectiveRtMode: "off" | "sw" | "hw" =
+    settings.ray_tracing_mode === "hw"
+      ? "hw"
+      : settings.ray_tracing_mode === "sw"
+      ? "sw"
+      : settings.ray_tracing_mode === "off"
+      ? "off"
+      : settings.ray_tracing
+      ? "sw"
+      : "off";
+
+  const versionSupportsHwRt = (() => {
+    const raw = (activeBuildVersion ?? "").trim().toLowerCase();
+    if (!raw) return true;
+    if (raw === "local" || raw.startsWith("source") || raw === "dev") return true;
+    const nums = raw
+      .replace(/^v/, "")
+      .split(/[.\-_]/)
+      .slice(0, 4)
+      .map((n) => Number.parseInt(n, 10));
+    if (nums.length >= 4 && nums.every((n) => Number.isFinite(n))) {
+      const target = [2026, 12, 3, 8];
+      for (let i = 0; i < 4; i++) {
+        if (nums[i] !== target[i]) return nums[i] > target[i];
+      }
+      return true;
+    }
+    return false;
+  })();
+
+  const supportsDxr11 = Boolean(hardware.gpu.supports_dxr11);
+
   const cliPreview = (() => {
     const parts = ["MiniVI.exe play <TITLE_EXE>"];
     if (settings.console_profile === "series-s") parts.push("--series-s");
@@ -197,7 +231,11 @@ export function SettingsView({
     parts.push("--fg-type", settings.frame_gen_type);
     parts.push("--fps", String(settings.fps_limit));
     if (settings.preload_before_launch) parts.push("--preload");
-    if (settings.ray_tracing) parts.push(`--set ${prefix}BVH_BUILDER=1 --set ${prefix}RAYS=1`);
+    if (effectiveRtMode === "hw") {
+      parts.push(`--set ${prefix}HW_RT=1 --set ${prefix}RAYS=1`);
+    } else if (effectiveRtMode === "sw") {
+      parts.push(`--set ${prefix}BVH_BUILDER=1 --set ${prefix}RAYS=1`);
+    }
     if (settings.fullscreen) parts.push(`--set ${prefix}FULLSCREEN=1`);
     if (settings.stats_overlay) parts.push(`--set ${prefix}OVERLAY=1`);
     if (settings.dred_mode !== "off") parts.push(`--set ${prefix}D3D12_DRED=${settings.dred_mode}`);
@@ -237,7 +275,7 @@ export function SettingsView({
     settings.fullscreen &&
     settings.stats_overlay &&
     settings.dred_mode === "off" &&
-    (!isPortWatchRt || settings.ray_tracing);
+    (!isPortWatchRt || effectiveRtMode !== "off");
 
   return (
     <div className="view-pad">
@@ -630,16 +668,48 @@ export function SettingsView({
           <div className="flat-row">
             <div className="flat-row-main">
               <span className="flat-row-title">Ray Tracing</span>
-              <span className="flat-row-sub">Hardware BVH ray-traced lighting (heavy VRAM &amp; GPU load).</span>
+              <span className="flat-row-sub">
+                {effectiveRtMode === "hw"
+                  ? "Hardware RT (DXR 1.1) — uses dedicated RT cores (RTX / RDNA 2+ / Arc; requires MiniVI v2026.12.03.08+)."
+                  : effectiveRtMode === "sw"
+                  ? "Software RT — compute BVH ray-traced lighting (works on all GPUs; heavier GPU load)."
+                  : supportsDxr11 && versionSupportsHwRt
+                  ? "Ray-traced lighting. Hardware RT (DXR 1.1) is recommended on your GPU when turning RT on."
+                  : supportsDxr11
+                  ? "Ray-traced lighting. Update to MiniVI v2026.12.03.08+ to use Hardware RT (DXR 1.1)."
+                  : "Ray-traced lighting (Hardware RT requires NVIDIA RTX, AMD RDNA 2+, or Intel Arc)."}
+              </span>
             </div>
-            <label className="switch">
-              <input
-                type="checkbox"
-                checked={settings.ray_tracing}
-                onChange={(e) => patch({ ray_tracing: e.target.checked })}
-              />
-              <span className="switch-track"><span className="switch-thumb" /></span>
-            </label>
+            <div className="seg">
+              <button
+                type="button"
+                className={effectiveRtMode === "off" ? "active" : ""}
+                onClick={() => patch({ ray_tracing: false, ray_tracing_mode: "off" })}
+              >
+                Off
+              </button>
+              <button
+                type="button"
+                className={effectiveRtMode === "sw" ? "active" : ""}
+                onClick={() => patch({ ray_tracing: true, ray_tracing_mode: "sw" })}
+                title="Software RT (VICTORY_BVH_BUILDER=1, VICTORY_RAYS=1)"
+              >
+                Software RT
+              </button>
+              <button
+                type="button"
+                className={effectiveRtMode === "hw" ? "active" : ""}
+                disabled={!supportsDxr11}
+                onClick={() => patch({ ray_tracing: true, ray_tracing_mode: "hw" })}
+                title={
+                  supportsDxr11
+                    ? "Hardware RT DXR 1.1 (VICTORY_HW_RT=1, VICTORY_RAYS=1 — MiniVI v2026.12.03.08+)"
+                    : "Requires NVIDIA RTX, AMD RDNA 2+ (RX 6000+), or Intel Arc GPU"
+                }
+              >
+                Hardware RT (DXR 1.1)
+              </button>
+            </div>
           </div>
         </div>
       </section>

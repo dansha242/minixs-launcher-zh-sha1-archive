@@ -31,8 +31,14 @@ pub struct LaunchSettings {
     pub frame_gen_type: String,
     /// Passes `--framegen-ready` so frame generation can be toggled in the F1 menu.
     pub frame_gen_ready: bool,
-    /// Enables ray tracing switches (`VICTORY_BVH_BUILDER=1`, `VICTORY_RAYS=1`, etc.).
+    /// Legacy boolean ray tracing flag kept in sync with `ray_tracing_mode` for backwards
+    /// compatibility with saved `config.json` profiles (`true` when `ray_tracing_mode != "off"`).
     pub ray_tracing: bool,
+    /// 3-way Ray Tracing selector: `"off"`, `"sw"` (`VICTORY_BVH_BUILDER=1`, `VICTORY_RAYS=1`),
+    /// or `"hw"` (`VICTORY_HW_RT=1`, `VICTORY_RAYS=1`, DXR 1.1). Missing in legacy JSON configs
+    /// deserializes as `""` via `#[serde(default)]` so `ray_tracing: true` migrates cleanly.
+    #[serde(default)]
+    pub ray_tracing_mode: String,
     /// Starts in fullscreen (`VICTORY_FULLSCREEN=1`).
     pub fullscreen: bool,
     /// Shows the F3 stats overlay on start (`VICTORY_OVERLAY=1`).
@@ -77,6 +83,7 @@ impl Default for LaunchSettings {
             frame_gen_type: "auto".to_owned(),
             frame_gen_ready: false,
             ray_tracing: false,
+            ray_tracing_mode: String::new(),
             fullscreen: false,
             stats_overlay: false,
             fps_limit: 1000,
@@ -357,6 +364,92 @@ impl LauncherConfig {
     }
 }
 
+/// Returns the normalized 3-way ray tracing mode (`"off"`, `"sw"`, or `"hw"`) for `settings`,
+/// transparently supporting legacy configs that only have `ray_tracing: bool`.
+pub fn effective_ray_tracing_mode(settings: &LaunchSettings) -> &'static str {
+    match settings.ray_tracing_mode.trim().to_ascii_lowercase().as_str() {
+        "hw" | "hardware" | "dxr" => "hw",
+        "sw" | "software" => "sw",
+        "off" | "none" => "off",
+        _ => {
+            if settings.ray_tracing {
+                "sw"
+            } else {
+                "off"
+            }
+        }
+    }
+}
+
+/// Returns `true` if `version` is `v2026.12.03.08` or newer (or a local/source build where
+/// Hardware RT DXR 1.1 is supported).
+pub fn version_supports_hw_rt(version: &str) -> bool {
+    let trimmed = version.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower == "local" || lower.starts_with("source") || lower == "dev" {
+        return true;
+    }
+    let cleaned = lower.trim_start_matches('v');
+    let parts: Vec<u32> = cleaned
+        .split(['.', '-', '_'])
+        .take(4)
+        .filter_map(|p| p.parse::<u32>().ok())
+        .collect();
+    if parts.len() >= 4 {
+        let tup = (parts[0], parts[1], parts[2], parts[3]);
+        return tup >= (2026, 12, 3, 8);
+    }
+    false
+}
+
+/// Migrates a single `LaunchSettings` from legacy boolean `ray_tracing` to `ray_tracing_mode`
+/// (`"off"` | `"sw"` | `"hw"`), keeping both fields in sync without clobbering explicit choices.
+/// Returns `true` if any field was modified.
+pub fn migrate_launch_settings_rt(
+    settings: &mut LaunchSettings,
+    prefer_hw_when_legacy_on: bool,
+) -> bool {
+    let before_mode = settings.ray_tracing_mode.clone();
+    let before_bool = settings.ray_tracing;
+
+    let resolved = match settings.ray_tracing_mode.trim().to_ascii_lowercase().as_str() {
+        "hw" | "hardware" | "dxr" => "hw",
+        "sw" | "software" => "sw",
+        "off" | "none" => "off",
+        _ => {
+            if settings.ray_tracing {
+                if prefer_hw_when_legacy_on {
+                    "hw"
+                } else {
+                    "sw"
+                }
+            } else {
+                "off"
+            }
+        }
+    };
+    settings.ray_tracing_mode = resolved.to_owned();
+    settings.ray_tracing = resolved != "off";
+
+    settings.ray_tracing_mode != before_mode || settings.ray_tracing != before_bool
+}
+
+/// Migrates `cfg.launch_settings` and every saved profile in `cfg.profiles` from legacy boolean
+/// `ray_tracing` to 3-way `ray_tracing_mode` without breaking saved profiles.
+pub fn migrate_config_rt_modes(cfg: &mut LauncherConfig, prefer_hw_when_legacy_on: bool) -> bool {
+    let mut changed =
+        migrate_launch_settings_rt(&mut cfg.launch_settings, prefer_hw_when_legacy_on);
+    for p in &mut cfg.profiles {
+        if migrate_launch_settings_rt(&mut p.settings, prefer_hw_when_legacy_on) {
+            changed = true;
+        }
+    }
+    changed
+}
+
 /// Returns `true` if `profile_id` is a protected built-in profile (`default`, `portwatch-lab`,
 /// `portwatch-lab-rt`) whose saved preset must never be overwritten by user edits.
 pub fn is_builtin_profile_id(profile_id: &str) -> bool {
@@ -369,7 +462,10 @@ pub fn is_builtin_profile_id(profile_id: &str) -> bool {
 /// - Always updates `cfg.launch_settings` so the active session uses the new settings.
 /// - If the active profile is a custom profile, automatically saves the settings into it.
 /// - Never overwrites protected built-in profiles (`default`, `portwatch-lab`, `portwatch-lab-rt`).
-pub fn apply_launch_settings_to_config(cfg: &mut LauncherConfig, settings: LaunchSettings) {
+pub fn apply_launch_settings_to_config(cfg: &mut LauncherConfig, mut settings: LaunchSettings) {
+    let mode = effective_ray_tracing_mode(&settings);
+    settings.ray_tracing_mode = mode.to_owned();
+    settings.ray_tracing = mode != "off";
     cfg.launch_settings = settings.clone();
     cfg.auto_settings_applied = true;
     let active_pid = cfg.active_profile_id.clone();
@@ -970,11 +1066,18 @@ pub fn build_play_args_with_prefix(
         push_set("UPSCALER", "6");
     }
 
-    if settings.ray_tracing {
-        push_set("BVH_BUILDER", "1");
-        push_set("RAYS", "1");
-        push_set("FIRSTLANE_OWN", "1");
-        push_set("AMBIENT_RT", "0.5,2.0,0.8");
+    match effective_ray_tracing_mode(settings) {
+        "hw" => {
+            push_set("HW_RT", "1");
+            push_set("RAYS", "1");
+        }
+        "sw" => {
+            push_set("BVH_BUILDER", "1");
+            push_set("RAYS", "1");
+            push_set("FIRSTLANE_OWN", "1");
+            push_set("AMBIENT_RT", "0.5,2.0,0.8");
+        }
+        _ => {}
     }
 
     if settings.fullscreen {
@@ -1117,10 +1220,28 @@ pub fn sync_victory_menu_file(runtime_home: &Path, settings: &LaunchSettings) ->
         );
 
         let bvh_key = key("BVH_BUILDER");
-        if settings.ray_tracing {
-            entries.insert(bvh_key, "1".to_owned());
-        } else if entries.contains_key(&bvh_key) {
-            entries.insert(bvh_key, String::new());
+        let hw_rt_key = key("HW_RT");
+        match effective_ray_tracing_mode(settings) {
+            "hw" => {
+                entries.insert(hw_rt_key, "1".to_owned());
+                if entries.contains_key(&bvh_key) {
+                    entries.insert(bvh_key, String::new());
+                }
+            }
+            "sw" => {
+                entries.insert(bvh_key, "1".to_owned());
+                if entries.contains_key(&hw_rt_key) {
+                    entries.insert(hw_rt_key, String::new());
+                }
+            }
+            _ => {
+                if entries.contains_key(&bvh_key) {
+                    entries.insert(bvh_key, String::new());
+                }
+                if entries.contains_key(&hw_rt_key) {
+                    entries.insert(hw_rt_key, String::new());
+                }
+            }
         }
 
         let mnk_key = key("MNK");
@@ -1454,5 +1575,46 @@ mod tests {
                 .fps_limit,
             120
         );
+    }
+
+    #[test]
+    fn three_way_ray_tracing_flags_and_legacy_config_migration() {
+        // 1. Legacy JSON with `ray_tracing: true` and NO `ray_tracing_mode` migrates cleanly
+        let legacy_json = r#"{"ray_tracing": true, "resolution": "4k"}"#;
+        let mut legacy_hw: LaunchSettings = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(legacy_hw.ray_tracing_mode, "");
+        assert!(migrate_launch_settings_rt(&mut legacy_hw, true));
+        assert_eq!(legacy_hw.ray_tracing_mode, "hw");
+        assert!(legacy_hw.ray_tracing);
+
+        let mut legacy_sw: LaunchSettings = serde_json::from_str(legacy_json).unwrap();
+        assert!(migrate_launch_settings_rt(&mut legacy_sw, false));
+        assert_eq!(legacy_sw.ray_tracing_mode, "sw");
+        assert!(legacy_sw.ray_tracing);
+
+        // 2. Explicit `"sw"` emits VICTORY_BVH_BUILDER=1 + VICTORY_RAYS=1 (not VICTORY_HW_RT)
+        let sw_args = build_play_args(Path::new(r"D:\Title\sample.exe"), &legacy_sw);
+        assert!(sw_args.contains(&"VICTORY_BVH_BUILDER=1".to_owned()));
+        assert!(sw_args.contains(&"VICTORY_RAYS=1".to_owned()));
+        assert!(!sw_args.iter().any(|a| a.contains("VICTORY_HW_RT")));
+
+        // 3. Explicit `"hw"` emits VICTORY_HW_RT=1 + VICTORY_RAYS=1 (not VICTORY_BVH_BUILDER)
+        let hw_args = build_play_args(Path::new(r"D:\Title\sample.exe"), &legacy_hw);
+        assert!(hw_args.contains(&"VICTORY_HW_RT=1".to_owned()));
+        assert!(hw_args.contains(&"VICTORY_RAYS=1".to_owned()));
+        assert!(!hw_args.iter().any(|a| a.contains("VICTORY_BVH_BUILDER")));
+
+        // 4. `"off"` emits neither
+        let off_args = build_play_args(Path::new(r"D:\Title\sample.exe"), &LaunchSettings::default());
+        assert!(!off_args.iter().any(|a| a.contains("VICTORY_HW_RT")));
+        assert!(!off_args.iter().any(|a| a.contains("VICTORY_BVH_BUILDER")));
+        assert!(!off_args.iter().any(|a| a.contains("VICTORY_RAYS")));
+
+        // 5. Version gate for v2026.12.03.08+
+        assert!(!version_supports_hw_rt("v2026.12.03.07"));
+        assert!(!version_supports_hw_rt("v2026.12.03.04"));
+        assert!(version_supports_hw_rt("v2026.12.03.08"));
+        assert!(version_supports_hw_rt("v2026.12.03.12"));
+        assert!(version_supports_hw_rt("local"));
     }
 }

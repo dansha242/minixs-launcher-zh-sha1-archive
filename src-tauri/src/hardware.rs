@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::config::{LaunchProfile, LaunchSettings};
+use crate::config::{effective_ray_tracing_mode, version_supports_hw_rt, LaunchProfile, LaunchSettings};
 
 /// Reserved profile ID for the built-in PortWatch Lab benchmark & evidence report preset (Normal / RT Off).
 pub const PORTWATCH_LAB_PROFILE_ID: &str = "portwatch-lab";
@@ -82,6 +82,8 @@ pub struct GpuAdapterInfo {
     pub supports_dlss: bool,
     pub supports_dlss_fg: bool,
     pub older_rtx: bool,
+    #[serde(default)]
+    pub supports_dxr11: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -168,6 +170,46 @@ pub fn gpu_is_older_rtx(vendor: GpuVendor, name: &str) -> bool {
     digits.len() == 4 && (digits.starts_with("20") || digits.starts_with("30"))
 }
 
+/// Detects whether a GPU supports Hardware Ray Tracing (DXR 1.1):
+/// - NVIDIA: RTX 20/30/40/50 & RTX workstation cards
+/// - AMD: RDNA 2+ (RX 6000/7000/8000/9000, Radeon PRO W6/W7/W8/W9, RDNA 2/3/3.5 iGPUs like 680M/780M/880M/890M)
+/// - Intel: Arc discrete & integrated GPUs (Alchemist / Battlemage / Core Ultra Arc)
+pub fn gpu_supports_dxr11(vendor: GpuVendor, name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    match vendor {
+        GpuVendor::Nvidia => upper.contains("RTX"),
+        GpuVendor::Intel => upper.contains("ARC"),
+        GpuVendor::Amd => {
+            if upper.contains("RDNA 2") || upper.contains("RDNA 3") || upper.contains("RDNA 4") {
+                return true;
+            }
+            if let Some(at) = upper.find("RX") {
+                let digits: String = upper[at + 2..]
+                    .trim_start()
+                    .chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect();
+                if digits.len() == 4 {
+                    if let Ok(model) = digits.parse::<u32>() {
+                        return model >= 6000;
+                    }
+                }
+            }
+            for token in [
+                "PRO W6", "PRO W7", "PRO W8", "PRO W9",
+                "660M", "680M", "740M", "760M", "780M", "840M", "860M", "880M", "890M",
+                "8050S", "8060S",
+            ] {
+                if upper.contains(token) {
+                    return true;
+                }
+            }
+            false
+        }
+        GpuVendor::Unknown => upper.contains("RTX") || upper.contains("ARC"),
+    }
+}
+
 pub fn make_gpu_info(
     name: String,
     vendor_id: u32,
@@ -180,6 +222,7 @@ pub fn make_gpu_info(
     let supports_dlss = gpu_supports_dlss(vendor, &name);
     let supports_dlss_fg = gpu_supports_dlss_fg(vendor, &name);
     let older_rtx = gpu_is_older_rtx(vendor, &name);
+    let supports_dxr11 = gpu_supports_dxr11(vendor, &name);
     GpuAdapterInfo {
         vram_gb_label: format_gb_label(vram_mb),
         name,
@@ -192,6 +235,7 @@ pub fn make_gpu_info(
         supports_dlss,
         supports_dlss_fg,
         older_rtx,
+        supports_dxr11,
     }
 }
 
@@ -320,6 +364,7 @@ pub fn portwatch_lab_settings(hw: &HardwareInfo) -> LaunchSettings {
     settings.frame_gen_type = "auto".to_owned();
     settings.frame_gen_ready = false;
     settings.ray_tracing = false;
+    settings.ray_tracing_mode = "off".to_owned();
     settings.fullscreen = true;
     settings.stats_overlay = true;
     settings.fps_limit = 1000;
@@ -348,12 +393,24 @@ pub fn portwatch_lab_profile(hw: &HardwareInfo) -> LaunchProfile {
     }
 }
 
-/// Builds the PortWatch Lab **RT-On** specification (same 1440p -> 4K Quality / FG Off / F3 Overlay specs,
-/// with Hardware Ray Tracing enabled).
-pub fn portwatch_lab_rt_settings(hw: &HardwareInfo) -> LaunchSettings {
+/// Builds the PortWatch Lab **RT-On** specification tailored to GPU DXR 1.1 capability and
+/// active MiniVI build version (defaults to Hardware RT DXR 1.1 on DXR 1.1 GPUs with `v2026.12.03.08+`).
+pub fn portwatch_lab_rt_settings_for_version(
+    hw: &HardwareInfo,
+    minivi_version: Option<&str>,
+) -> LaunchSettings {
     let mut settings = portwatch_lab_settings(hw);
+    let use_hw_rt = hw.gpu.supports_dxr11
+        && minivi_version.is_none_or(version_supports_hw_rt);
     settings.ray_tracing = true;
+    settings.ray_tracing_mode = if use_hw_rt { "hw" } else { "sw" }.to_owned();
     settings
+}
+
+/// Builds the PortWatch Lab **RT-On** specification (same 1440p -> 4K Quality / FG Off / F3 Overlay specs,
+/// with Hardware RT on DXR 1.1 GPUs or Software RT otherwise).
+pub fn portwatch_lab_rt_settings(hw: &HardwareInfo) -> LaunchSettings {
+    portwatch_lab_rt_settings_for_version(hw, None)
 }
 
 /// Returns the built-in **PortWatch Lab Report (RT On)** launch profile.
@@ -383,29 +440,38 @@ pub fn is_portwatch_lab_profile(profile_id: &str) -> bool {
 
 /// Classifies the active ray-tracing mode (`"off"`, `"hw"`, or `"sw"`) from launch settings.
 pub fn classify_rt_mode(settings: &LaunchSettings) -> &'static str {
-    let sw_override = settings.extra_vars.iter().any(|ov| {
-        if !ov.enabled {
-            return false;
-        }
-        let k = ov.key.trim().to_ascii_uppercase();
-        let v = ov.value.trim().to_ascii_lowercase();
-        ((k == "VICTORY_SW_RT" || k == "MINIVI_SW_RT") && v == "1")
-            || ((k == "VICTORY_RT_MODE" || k == "MINIVI_RT_MODE") && v == "sw")
-    });
-    if sw_override {
-        return "sw";
-    }
     let hw_override = settings.extra_vars.iter().any(|ov| {
         if !ov.enabled {
             return false;
         }
         let k = ov.key.trim().to_ascii_uppercase();
         let v = ov.value.trim().to_ascii_lowercase();
-        ((k == "VICTORY_RAYS" || k == "MINIVI_RAYS" || k == "VICTORY_BVH_BUILDER") && v == "1")
+        ((k == "VICTORY_HW_RT" || k == "MINIVI_HW_RT") && v == "1")
             || ((k == "VICTORY_RT_MODE" || k == "MINIVI_RT_MODE") && v == "hw")
     });
-    if settings.ray_tracing || hw_override {
-        "hw"
+    if hw_override {
+        return "hw";
+    }
+    let sw_override = settings.extra_vars.iter().any(|ov| {
+        if !ov.enabled {
+            return false;
+        }
+        let k = ov.key.trim().to_ascii_uppercase();
+        let v = ov.value.trim().to_ascii_lowercase();
+        ((k == "VICTORY_SW_RT"
+            || k == "MINIVI_SW_RT"
+            || k == "VICTORY_BVH_BUILDER"
+            || k == "MINIVI_BVH_BUILDER"
+            || k == "VICTORY_RAYS"
+            || k == "MINIVI_RAYS")
+            && v == "1")
+            || ((k == "VICTORY_RT_MODE" || k == "MINIVI_RT_MODE") && v == "sw")
+    });
+    let base = effective_ray_tracing_mode(settings);
+    if base != "off" {
+        base
+    } else if sw_override {
+        "sw"
     } else {
         "off"
     }
@@ -795,5 +861,42 @@ mod tests {
         assert!(amd_prof.settings.fullscreen);
         assert!(amd_prof.settings.stats_overlay);
         assert!(amd_prof.settings.auto_capture_presentmon);
+    }
+
+    #[test]
+    fn detects_dxr11_support_across_nvidia_amd_and_intel_gpus() {
+        // Supported DXR 1.1 GPUs: RTX, RDNA 2+, Intel Arc
+        assert!(gpu_supports_dxr11(GpuVendor::Nvidia, "NVIDIA GeForce RTX 2060"));
+        assert!(gpu_supports_dxr11(GpuVendor::Nvidia, "NVIDIA GeForce RTX 4060 Ti"));
+        assert!(gpu_supports_dxr11(GpuVendor::Nvidia, "NVIDIA GeForce RTX 5090"));
+        assert!(gpu_supports_dxr11(GpuVendor::Amd, "AMD Radeon RX 6600 XT"));
+        assert!(gpu_supports_dxr11(GpuVendor::Amd, "AMD Radeon RX 7900 XTX"));
+        assert!(gpu_supports_dxr11(GpuVendor::Amd, "AMD Radeon RX 9070 XT"));
+        assert!(gpu_supports_dxr11(GpuVendor::Amd, "AMD Radeon 780M Graphics"));
+        assert!(gpu_supports_dxr11(GpuVendor::Amd, "AMD Radeon PRO W7900"));
+        assert!(gpu_supports_dxr11(GpuVendor::Intel, "Intel(R) Arc(TM) A770 Graphics"));
+        assert!(gpu_supports_dxr11(GpuVendor::Intel, "Intel(R) Arc(TM) B580 Graphics"));
+
+        // Non-DXR 1.1 GPUs
+        assert!(!gpu_supports_dxr11(GpuVendor::Nvidia, "NVIDIA GeForce GTX 1080 Ti"));
+        assert!(!gpu_supports_dxr11(GpuVendor::Nvidia, "NVIDIA GeForce GTX 1660 SUPER"));
+        assert!(!gpu_supports_dxr11(GpuVendor::Amd, "AMD Radeon RX 5700 XT"));
+        assert!(!gpu_supports_dxr11(GpuVendor::Amd, "AMD Radeon RX 580 Series"));
+        assert!(!gpu_supports_dxr11(GpuVendor::Intel, "Intel(R) UHD Graphics 770"));
+
+        // Version-aware PortWatch Lab RT preset: HW-RT on DXR 1.1 + v2026.12.03.08+, SW-RT on .07 or GTX
+        let rtx = fake_hw("NVIDIA GeForce RTX 4060 Ti", 0x10DE, 8192, 26100);
+        let s08 = portwatch_lab_rt_settings_for_version(&rtx, Some("v2026.12.03.08"));
+        assert_eq!(s08.ray_tracing_mode, "hw");
+        assert_eq!(classify_rt_mode(&s08), "hw");
+
+        let s07 = portwatch_lab_rt_settings_for_version(&rtx, Some("v2026.12.03.07"));
+        assert_eq!(s07.ray_tracing_mode, "sw");
+        assert_eq!(classify_rt_mode(&s07), "sw");
+
+        let gtx = fake_hw("NVIDIA GeForce GTX 1080 Ti", 0x10DE, 11264, 26100);
+        let gtx08 = portwatch_lab_rt_settings_for_version(&gtx, Some("v2026.12.03.08"));
+        assert_eq!(gtx08.ray_tracing_mode, "sw");
+        assert_eq!(classify_rt_mode(&gtx08), "sw");
     }
 }

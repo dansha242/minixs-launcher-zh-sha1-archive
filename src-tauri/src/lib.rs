@@ -21,16 +21,16 @@ use tokio::sync::Mutex;
 
 use crate::config::{
     apply_launch_settings_to_config, build_play_args_with_prefix, build_play_env,
-    config_file_path, default_cache_dir, default_data_dir,
-    discover_save_folders, effective_env_prefix, ensure_builtin_profiles, is_builtin_profile_id,
+    config_file_path, default_cache_dir, default_data_dir, discover_save_folders,
+    effective_env_prefix, ensure_builtin_profiles, is_builtin_profile_id,
     is_minivi_or_launcher_exe_name, is_shader_cache_cold_for_build, load_config_from,
-    normalize_perf_log_share_mode, sanitize_extra_vars, save_config_to, sync_victory_menu_file,
-    update_custom_profile_in_config, victory_home_dir, LaunchProfile, LaunchSettings,
-    LauncherConfig, SaveFolderInfo,
+    migrate_config_rt_modes, normalize_perf_log_share_mode, sanitize_extra_vars, save_config_to,
+    sync_victory_menu_file, update_custom_profile_in_config, version_supports_hw_rt,
+    victory_home_dir, LaunchProfile, LaunchSettings, LauncherConfig, SaveFolderInfo,
 };
 use crate::hardware::{
     classify_preset_slug, classify_rt_mode, detect_hardware, is_portwatch_lab_profile,
-    portwatch_lab_profile, portwatch_lab_rt_profile, portwatch_lab_rt_settings,
+    portwatch_lab_profile, portwatch_lab_rt_profile, portwatch_lab_rt_settings_for_version,
     portwatch_lab_settings, recommend_settings, HardwareInfo, HardwareRecommendation,
     PORTWATCH_LAB_PROFILE_ID, PORTWATCH_LAB_RT_PROFILE_ID,
 };
@@ -403,8 +403,9 @@ async fn reset_to_recommended(state: State<'_, AppState>) -> Result<LauncherConf
     let prev_cache = cfg.launch_settings.cache_dir.clone();
     let prev_data = cfg.launch_settings.data_dir.clone();
 
+    let active_ver = cfg.active_build().map(|b| b.version.clone());
     let mut rec = if cfg.active_profile_id == PORTWATCH_LAB_RT_PROFILE_ID {
-        portwatch_lab_rt_settings(&state.hardware)
+        portwatch_lab_rt_settings_for_version(&state.hardware, active_ver.as_deref())
     } else if cfg.active_profile_id == PORTWATCH_LAB_PROFILE_ID {
         portwatch_lab_settings(&state.hardware)
     } else {
@@ -1784,6 +1785,13 @@ pub fn run() {
         dirty = true;
     }
     if ensure_builtin_profiles(&mut cfg, portwatch_lab_rt_profile(&hardware)) {
+        dirty = true;
+    }
+    let prefer_hw_rt = hardware.gpu.supports_dxr11
+        && cfg
+            .active_build()
+            .is_some_and(|b| version_supports_hw_rt(&b.version));
+    if migrate_config_rt_modes(&mut cfg, prefer_hw_rt) {
         dirty = true;
     }
     if !cfg.presentmon_auto_default_applied {

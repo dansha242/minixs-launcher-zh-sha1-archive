@@ -264,7 +264,11 @@ export function PlayView({
       ? "FSR"
       : "No upscaler",
     s.frame_gen === "off" ? "FG Off" : `FG ${s.frame_gen}`,
-    s.ray_tracing ? "RT On" : "RT Off",
+    s.ray_tracing_mode === "hw"
+      ? "HW-RT (DXR 1.1)"
+      : s.ray_tracing_mode === "sw" || (s.ray_tracing && s.ray_tracing_mode !== "off")
+      ? "SW-RT"
+      : "RT Off",
     s.fps_limit >= 1000 ? "Uncapped" : `${s.fps_limit} FPS`,
     s.mouse_keyboard ? "Keyboard + Mouse" : "Controller",
   ];

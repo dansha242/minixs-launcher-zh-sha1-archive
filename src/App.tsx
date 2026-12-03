@@ -1140,6 +1140,7 @@ export default function App() {
             <SettingsView
               hardware={state.hardware}
               recommendation={state.recommendation}
+              activeBuildVersion={activeBuild?.version ?? null}
               settings={state.config.launch_settings}
               profiles={state.config.profiles}
               activeProfileId={state.config.active_profile_id}

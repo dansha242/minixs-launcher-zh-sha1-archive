@@ -13,6 +13,7 @@ export interface GpuAdapterInfo {
   supports_dlss: boolean;
   supports_dlss_fg: boolean;
   older_rtx: boolean;
+  supports_dxr11: boolean;
 }
 
 export interface HardwareInfo {
@@ -44,6 +45,7 @@ export interface LaunchSettings {
   frame_gen_type: "auto" | "dlss" | "fsr" | string;
   frame_gen_ready: boolean;
   ray_tracing: boolean;
+  ray_tracing_mode?: "off" | "sw" | "hw" | string;
   fullscreen: boolean;
   stats_overlay: boolean;
   fps_limit: number;
