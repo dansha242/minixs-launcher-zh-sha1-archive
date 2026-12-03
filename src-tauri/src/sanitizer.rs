@@ -372,7 +372,7 @@ pub fn build_high_signal_log_slice(redacted: &str, max_bytes: usize) -> (String,
     let mid_budget = max_bytes.saturating_sub(head.len() + tail.len() + MARKER_RESERVE);
 
     let mut selected: Vec<usize> = Vec::new();
-    let mut used_bytes: usize = 0;
+    let used_bytes: usize;
 
     // 1. Keep ALL diagnostic lines (WARN/ERROR/crash/DRED/no room/rayquery/pipeline library).
     // If diagnostics alone exceed mid_budget, keep both early and late diagnostics symmetrically.

@@ -1036,8 +1036,24 @@ fn spawn_managed_process_inner(
 
             if will_silent_restart {
                 let old_pm = guard.active_presentmon_session.take();
-                if let Some(ref mut sess) = guard.active_play_session {
+                let restart_info = guard.active_play_session.as_mut().map(|sess| {
                     sess.auto_restarts_done = sess.auto_restarts_done.saturating_add(1);
+                    (
+                        sess.launch_exe.clone(),
+                        sess.launch_args.clone(),
+                        sess.launch_env.clone(),
+                        sess.task_label.clone(),
+                        sess.presentmon_capture.clone(),
+                    )
+                });
+                if let Some((
+                    launch_exe,
+                    launch_args,
+                    launch_env,
+                    restart_task_label,
+                    pm_cap,
+                )) = restart_info
+                {
                     let restart_msg =
                         "Finishing first-launch setup — restarting automatically...".to_owned();
                     let restart_line = ProcessLogLine {
@@ -1050,18 +1066,18 @@ fn spawn_managed_process_inner(
 
                     guard.status = ProcessStatusPayload {
                         phase: ProcessPhase::Running,
-                        task_label: sess.task_label.clone(),
+                        task_label: restart_task_label.clone(),
                         exit_code: None,
                         message: restart_msg,
                     };
                     let _ = app.emit("process-status", &guard.status);
 
                     silent_restart_next = Some((
-                        sess.launch_exe.clone(),
-                        sess.launch_args.clone(),
-                        sess.launch_env.clone(),
-                        sess.task_label.clone(),
-                        sess.presentmon_capture.clone(),
+                        launch_exe,
+                        launch_args,
+                        launch_env,
+                        restart_task_label,
+                        pm_cap,
                         old_pm,
                     ));
                 }
