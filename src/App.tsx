@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, Gamepad2, Keyboard } from "lucide-react";
 
 import { api } from "./api/tauri";
+import { findNewerStableMiniViRelease } from "./utils/updates";
 import { LabRunsView } from "./components/LabRunsView";
 import { LogsReportView } from "./components/LogsReportView";
 import { PlayView } from "./components/PlayView";
@@ -38,6 +39,7 @@ export default function App() {
   const [commitsLoading, setCommitsLoading] = useState(false);
   const [commitsError, setCommitsError] = useState<string | null>(null);
   const [buildProgress, setBuildProgress] = useState<SourceBuildProgress | null>(null);
+  const [installingReleaseTag, setInstallingReleaseTag] = useState<string | null>(null);
   const [launcherUpdate, setLauncherUpdate] = useState<LauncherUpdateInfo | null>(null);
   const [advisories, setAdvisories] = useState<LauncherAdvisories | null>(null);
   const [launcherUpdateProgress, setLauncherUpdateProgress] =
@@ -472,15 +474,18 @@ export default function App() {
   };
 
   const handleInstallRelease = async (release: MiniViReleaseInfo) => {
+    setInstallingReleaseTag(release.tag_name);
     try {
       const res = await api.installRelease(release);
       setState((prev) =>
         prev ? { ...prev, config: res.config, preflight: res.preflight } : prev
       );
-      showToast(`Installed MiniVI ${release.tag_name} (SHA-256 verified).`);
+      showToast(`Installed & switched to MiniVI ${release.tag_name} (SHA-256 verified).`);
     } catch (e) {
       setBuildProgress(null);
       showToast(`Install failed: ${e}`);
+    } finally {
+      setInstallingReleaseTag(null);
     }
   };
 
@@ -760,6 +765,11 @@ export default function App() {
     (b) => b.id === state.config.active_build_id
   );
   const isSourceBuild = activeBuild?.source === "source";
+  const miniViUpdateRelease = findNewerStableMiniViRelease(
+    releases,
+    activeBuild ?? null,
+    advisories
+  );
 
   const showConsentBanner =
     splashState === "gone" &&
@@ -809,6 +819,7 @@ export default function App() {
           preflight={state.preflight}
           processStatus={state.process_status}
           labRunsCount={labRuns.length}
+          miniViUpdateTag={miniViUpdateRelease?.tag_name ?? null}
           launcherVersion={state.launcher_version}
           launcherUpdate={launcherUpdate}
           launcherUpdateProgress={launcherUpdateProgress}
@@ -924,6 +935,7 @@ export default function App() {
               launcherVersion={state.launcher_version}
               launcherUpdate={launcherUpdate}
               launcherUpdateProgress={launcherUpdateProgress}
+              installingReleaseTag={installingReleaseTag}
               onInstallSelfUpdate={handleInstallSelfUpdate}
               onLaunchPlay={handleLaunchPlay}
               onSkipWarmup={handleSkipWarmup}

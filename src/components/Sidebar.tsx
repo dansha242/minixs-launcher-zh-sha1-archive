@@ -25,6 +25,7 @@ interface SidebarProps {
   preflight: PreflightReport;
   processStatus: ProcessStatusPayload;
   labRunsCount: number;
+  miniViUpdateTag: string | null;
   launcherVersion: string;
   launcherUpdate: LauncherUpdateInfo | null;
   launcherUpdateProgress: LauncherUpdateProgress | null;
@@ -41,6 +42,7 @@ export function Sidebar({
   preflight,
   processStatus,
   labRunsCount,
+  miniViUpdateTag,
   launcherVersion,
   launcherUpdate,
   launcherUpdateProgress,
@@ -59,8 +61,18 @@ export function Sidebar({
     icon: typeof Play;
     count?: string;
     isErr?: boolean;
+    hasUpdateDot?: boolean;
+    title?: string;
   }[] = [
-    { id: "play", label: "Play", icon: Play },
+    {
+      id: "play",
+      label: "Play",
+      icon: Play,
+      hasUpdateDot: Boolean(miniViUpdateTag),
+      title: miniViUpdateTag
+        ? `New MiniVI build available: ${miniViUpdateTag}`
+        : undefined,
+    },
     {
       id: "setup",
       label: "Setup",
@@ -99,8 +111,15 @@ export function Sidebar({
         </div>
         <div>
           <div className="rail-name">MiniVI</div>
-          <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
             <span className="rail-ver mono">v{launcherVersion}</span>
+            {launcherUpdate?.update_available && (
+              <span
+                className="rail-dot-accent"
+                title={`MiniVI Launcher v${launcherUpdate.latest_version} available`}
+                aria-label="Launcher update available"
+              />
+            )}
             <button
               type="button"
               onClick={onCheckSelfUpdate}
@@ -131,11 +150,18 @@ export function Sidebar({
               type="button"
               className={`rail-btn ${activeTab === item.id ? "active" : ""}`}
               onClick={() => onSelectTab(item.id)}
+              title={item.title}
             >
               <span className="rail-btn-left">
                 <Icon size={15} strokeWidth={1.85} />
                 <span>{item.label}</span>
               </span>
+              {item.hasUpdateDot && (
+                <span
+                  className="rail-dot-accent"
+                  aria-label="New MiniVI build available"
+                />
+              )}
               {item.count && (
                 <span className={`rail-count mono ${item.isErr ? "err" : ""}`}>
                   {item.count}

@@ -1,7 +1,22 @@
 import { useState } from "react";
-import { Camera, FolderOpen, Play, Square, Trash2 } from "lucide-react";
+import {
+  ArrowUpCircle,
+  Camera,
+  ChevronDown,
+  ChevronRight,
+  Download,
+  ExternalLink,
+  FolderOpen,
+  Play,
+  Square,
+  Trash2,
+} from "lucide-react";
 
 import { PreloadProgressBar } from "./PreloadProgressBar";
+import {
+  extractReleaseSummaryLine,
+  findNewerStableMiniViRelease,
+} from "../utils/updates";
 import type {
   BuildToolchainStatus,
   HardwareInfo,
@@ -36,6 +51,7 @@ interface PlayViewProps {
   launcherVersion: string;
   launcherUpdate: LauncherUpdateInfo | null;
   launcherUpdateProgress: LauncherUpdateProgress | null;
+  installingReleaseTag: string | null;
   onInstallSelfUpdate: () => void;
   onLaunchPlay: () => void;
   onSkipWarmup: () => void;
@@ -93,6 +109,7 @@ export function PlayView({
   launcherVersion,
   launcherUpdate,
   launcherUpdateProgress,
+  installingReleaseTag,
   onInstallSelfUpdate,
   onLaunchPlay,
   onSkipWarmup,
@@ -114,6 +131,8 @@ export function PlayView({
   const [paneMode, setPaneMode] = useState<"releases" | "source">("releases");
   const [selectedTag, setSelectedTag] = useState<string>("");
   const [buildProfile, setBuildProfile] = useState<"release" | "diag">("release");
+  const [showMiniViNotes, setShowMiniViNotes] = useState(false);
+  const [showLauncherNotes, setShowLauncherNotes] = useState(false);
 
   const isBusy =
     processStatus.phase === "running" ||
@@ -173,6 +192,32 @@ export function PlayView({
     recommendedRelease != null
       ? config.builds.find((b) => b.version === recommendedRelease.tag_name) ?? null
       : null;
+
+  const miniViUpdateRelease = findNewerStableMiniViRelease(
+    releases,
+    activeBuild,
+    advisories
+  );
+  const installedMiniViUpdateBuild =
+    miniViUpdateRelease != null
+      ? config.builds.find((b) => b.version === miniViUpdateRelease.tag_name) ?? null
+      : null;
+  const miniViUpdateSummary = extractReleaseSummaryLine(miniViUpdateRelease?.body);
+  const launcherUpdateSummary = extractReleaseSummaryLine(launcherUpdate?.notes);
+  const isInstallingMiniViUpdate =
+    miniViUpdateRelease != null &&
+    (installingReleaseTag === miniViUpdateRelease.tag_name || buildProgress != null);
+
+  const handleDownloadAndSwitchMiniVi = () => {
+    if (!miniViUpdateRelease) return;
+    setSelectedTag(miniViUpdateRelease.tag_name);
+    if (installedMiniViUpdateBuild) {
+      onSelectBuild(installedMiniViUpdateBuild.id);
+    } else {
+      onInstallRelease(miniViUpdateRelease);
+    }
+  };
+
   const latestCommit = commits[0] ?? null;
   const st = statusMeta(processStatus, preflight.ready_to_play);
 
@@ -215,6 +260,168 @@ export function PlayView({
 
   return (
     <>
+      {(miniViUpdateRelease != null || launcherUpdate?.update_available) && (
+        <div className="update-banner-stack">
+          {miniViUpdateRelease && activeBuild && (
+            <section
+              className="update-banner"
+              aria-label="New MiniVI build available"
+            >
+              <div className="update-banner-row">
+                <div className="update-banner-main">
+                  <div className="update-banner-head">
+                    <ArrowUpCircle size={16} strokeWidth={1.75} className="update-banner-icon" />
+                    <strong className="update-banner-title">
+                      New MiniVI build available:{" "}
+                      <span className="mono">{miniViUpdateRelease.tag_name}</span>{" "}
+                      <span className="update-banner-current">
+                        (you&apos;re on <span className="mono">{activeBuild.version}</span>)
+                      </span>
+                    </strong>
+                  </div>
+                  <div className="update-banner-sub">
+                    <span>
+                      {miniViUpdateSummary ??
+                        "Latest stable MiniVI release verified via SHA-256."}
+                    </span>
+                    {miniViUpdateRelease.body?.trim() && (
+                      <button
+                        type="button"
+                        className="update-banner-link"
+                        onClick={() => setShowMiniViNotes((v) => !v)}
+                      >
+                        {showMiniViNotes ? (
+                          <ChevronDown size={13} strokeWidth={1.75} />
+                        ) : (
+                          <ChevronRight size={13} strokeWidth={1.75} />
+                        )}
+                        <span>{showMiniViNotes ? "Hide notes" : "Release notes"}</span>
+                      </button>
+                    )}
+                    {miniViUpdateRelease.html_url && (
+                      <button
+                        type="button"
+                        className="update-banner-link"
+                        onClick={() => onOpenExternalUrl(miniViUpdateRelease.html_url)}
+                      >
+                        <ExternalLink size={12} strokeWidth={1.75} />
+                        <span>GitHub</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="update-banner-actions">
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={isBusy || isInstallingMiniViUpdate}
+                    onClick={handleDownloadAndSwitchMiniVi}
+                    title={
+                      installedMiniViUpdateBuild
+                        ? `Switch active build to ${miniViUpdateRelease.tag_name}`
+                        : `Download ${miniViUpdateRelease.tag_name}, verify SHA-256, and select it`
+                    }
+                  >
+                    <Download size={14} strokeWidth={1.75} />
+                    <span>
+                      {isInstallingMiniViUpdate
+                        ? buildProgress?.message || "Downloading & verifying..."
+                        : installedMiniViUpdateBuild
+                        ? `Switch to ${miniViUpdateRelease.tag_name}`
+                        : "Download & Switch"}
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              {showMiniViNotes && miniViUpdateRelease.body?.trim() && (
+                <pre className="update-banner-notes mono">{miniViUpdateRelease.body.trim()}</pre>
+              )}
+            </section>
+          )}
+
+          {launcherUpdate?.update_available && (
+            <section
+              className="update-banner"
+              aria-label="New MiniVI Launcher update available"
+            >
+              <div className="update-banner-row">
+                <div className="update-banner-main">
+                  <div className="update-banner-head">
+                    <Download size={16} strokeWidth={1.75} className="update-banner-icon" />
+                    <strong className="update-banner-title">
+                      New MiniVI Launcher available:{" "}
+                      <span className="mono">v{launcherUpdate.latest_version}</span>{" "}
+                      <span className="update-banner-current">
+                        (you&apos;re on <span className="mono">v{launcherVersion}</span>)
+                      </span>
+                    </strong>
+                  </div>
+                  <div className="update-banner-sub">
+                    <span>
+                      {launcherUpdateSummary ??
+                        "Includes the latest launcher fixes, telemetry, and compatibility updates."}
+                    </span>
+                    {launcherUpdate.notes?.trim() && (
+                      <button
+                        type="button"
+                        className="update-banner-link"
+                        onClick={() => setShowLauncherNotes((v) => !v)}
+                      >
+                        {showLauncherNotes ? (
+                          <ChevronDown size={13} strokeWidth={1.75} />
+                        ) : (
+                          <ChevronRight size={13} strokeWidth={1.75} />
+                        )}
+                        <span>{showLauncherNotes ? "Hide notes" : "Release notes"}</span>
+                      </button>
+                    )}
+                    {launcherUpdate.release_url && (
+                      <button
+                        type="button"
+                        className="update-banner-link"
+                        onClick={() => onOpenExternalUrl(launcherUpdate.release_url)}
+                      >
+                        <ExternalLink size={12} strokeWidth={1.75} />
+                        <span>GitHub</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="update-banner-actions">
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={launcherUpdateProgress != null}
+                    onClick={onInstallSelfUpdate}
+                    title={
+                      launcherUpdate.can_auto_update
+                        ? `Download, verify SHA-256, and restart into v${launcherUpdate.latest_version}`
+                        : `Open release page for v${launcherUpdate.latest_version}`
+                    }
+                  >
+                    <Download size={14} strokeWidth={1.75} />
+                    <span>
+                      {launcherUpdateProgress
+                        ? launcherUpdateProgress.message
+                        : launcherUpdate.can_auto_update
+                        ? "Download & Restart"
+                        : `Open v${launcherUpdate.latest_version}`}
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              {showLauncherNotes && launcherUpdate.notes?.trim() && (
+                <pre className="update-banner-notes mono">{launcherUpdate.notes.trim()}</pre>
+              )}
+            </section>
+          )}
+        </div>
+      )}
+
       {/* Editorial Full-Bleed Launcher Cover */}
       <section className="play-cover">
         <svg
@@ -527,8 +734,15 @@ export function PlayView({
                   type="button"
                   className={paneMode === "releases" ? "active" : ""}
                   onClick={() => setPaneMode("releases")}
+                  style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
                 >
-                  Releases (v*)
+                  <span>Releases (v*)</span>
+                  {miniViUpdateRelease && (
+                    <span
+                      className="rail-dot-accent"
+                      title={`New release ${miniViUpdateRelease.tag_name}`}
+                    />
+                  )}
                 </button>
                 <button
                   type="button"
