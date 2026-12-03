@@ -182,7 +182,7 @@
   };
 
   const bootstrap = {
-    launcher_version: "0.1.21",
+    launcher_version: "0.1.22",
     hardware,
     recommendation: {
       settings: { ...baseSettings },
@@ -296,7 +296,7 @@
               name: "MiniVI v2026.12.02.09",
               published_at: "2026-12-02T14:00:00Z",
               html_url: "https://github.com/Androtim/MiniVI/releases/tag/v2026.12.02.09",
-              body: "Stable recommended build with D3D12 shader cache improvements.",
+              body: "### Highlights\n- Coalesced wave shader ops across clustered draw passes for steadier 1% lows.\n- Improved D3D12 shader pipeline library packing and cold-cache warmup speed.\n- Added native full-resolution `F12` backbuffer screenshot support into `%LOCALAPPDATA%\\victory\\screenshots`.\n\n### Recommended Usage\nUse **[MiniVI Launcher](https://github.com/Androtim/MiniVI-Launcher)** for GPU-aware defaults and one-click updates, or run from CLI:\n```powershell\nMiniVI.exe play <TITLE_EXE> --res 1440 --dlss quality\n```",
               prerelease: false,
               warning: null,
               exe_asset: {

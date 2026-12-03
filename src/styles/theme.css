@@ -1,8 +1,7 @@
-/* MiniVI Launcher — Grounded Native Windows Desktop Design System
- * Surfaces: matte charcoal ladder (#0E1013 canvas / #15181C surface / #1C2026 elevated)
- * Borders: subtle 1px hairlines (#262B33)
- * Accent: single restrained desktop blue (#2F6FEB) used sparingly on primary Play CTA & active state
- * Radii: tight 6px controls, 8px containers; zero gradients, zero glow, zero glassmorphism
+/* MiniVI Launcher — Full-Width Native Windows Desktop Design System
+ * Matte charcoal surfaces (#0B0D10 rail / #0E1013 canvas / #15181C surface / #1C2026 elevated)
+ * Subtle 1px hairline dividers (#262B33), single restrained desktop accent (#2F6FEB)
+ * Full-bleed desktop panes that fill maximized windows naturally — zero centered void, zero accordions.
  */
 
 :root,
@@ -10,12 +9,15 @@
   color-scheme: dark;
   --bg-rail: #0b0d10;
   --bg-canvas: #0e1013;
+  --bg-hero: #111419;
   --bg-surface: #15181c;
   --bg-elevated: #1c2026;
   --bg-control: #181c22;
   --bg-control-hover: #22272f;
   --bg-statusbar: #0b0d10;
   --bg-console: #0b0d10;
+  --bg-code: #0b0d10;
+  --text-code: #cfd6e0;
 
   --border: #262b33;
   --border-subtle: #1e232a;
@@ -41,12 +43,15 @@
   color-scheme: light;
   --bg-rail: #eceef2;
   --bg-canvas: #f5f6f8;
+  --bg-hero: #eef1f5;
   --bg-surface: #ffffff;
   --bg-elevated: #f0f2f5;
   --bg-control: #ffffff;
   --bg-control-hover: #eaedf2;
   --bg-statusbar: #e5e8ee;
   --bg-console: #111418;
+  --bg-code: #eceff4;
+  --text-code: #1f2937;
 
   --border: #d8dde6;
   --border-subtle: #e4e8ef;
@@ -128,7 +133,7 @@ select:focus-visible {
   background: var(--text-muted);
 }
 
-/* ── Desktop Shell: Left Navigation Rail (200px) + Main Viewport + Bottom Status Bar ── */
+/* ── Desktop Shell: Left Navigation Rail (212px) + Full-Width Viewport + Status Bar ── */
 .desktop-shell {
   display: grid;
   grid-template-rows: 1fr 28px;
@@ -139,12 +144,12 @@ select:focus-visible {
 
 .desktop-body {
   display: grid;
-  grid-template-columns: 200px 1fr;
+  grid-template-columns: 212px 1fr;
   min-height: 0;
   overflow: hidden;
 }
 
-/* ── Left Rail ── */
+/* ── Left Sidebar Rail ── */
 .rail {
   background: var(--bg-rail);
   border-right: 1px solid var(--border);
@@ -237,7 +242,7 @@ select:focus-visible {
   align-items: center;
   justify-content: space-between;
   width: 100%;
-  height: 32px;
+  height: 34px;
   padding: 0 10px;
   border-radius: 6px;
   border: none;
@@ -274,7 +279,7 @@ select:focus-visible {
 .rail-btn-left {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 10px;
   min-width: 0;
 }
 
@@ -295,6 +300,10 @@ select:focus-visible {
 
 .rail-count.err {
   color: var(--err);
+}
+
+.rail-count.accent {
+  color: var(--accent);
 }
 
 .rail-update-wrap {
@@ -347,7 +356,7 @@ select:focus-visible {
   color: var(--text-secondary);
 }
 
-/* ── Status Dots & Muted Tags (max 1-2 per view) ── */
+/* ── Status Dots & Muted Tags ── */
 .dot {
   width: 7px;
   height: 7px;
@@ -404,7 +413,7 @@ select:focus-visible {
   background: var(--err-subtle);
 }
 
-/* ── Main Viewport ── */
+/* ── Main Full-Width Viewport ── */
 .viewport {
   overflow-y: auto;
   min-height: 0;
@@ -413,63 +422,91 @@ select:focus-visible {
   background: var(--bg-canvas);
 }
 
-/* ── Shared Page Frame (Play, Settings, Setup) ── */
-.page-wrap {
-  width: 100%;
-  max-width: 1000px;
-  margin: 0 auto;
-  padding: 28px 32px 40px;
+/* ── Full-Width Top Page Header Bar (Versions, Settings, Files) ── */
+.view-shell {
   display: flex;
   flex-direction: column;
-  gap: 22px;
+  flex: 1;
+  min-height: 0;
 }
 
-.page-header {
+.view-topbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding-bottom: 16px;
+  padding: 16px 28px;
+  background: var(--bg-surface);
   border-bottom: 1px solid var(--border);
   flex-wrap: wrap;
+  flex-shrink: 0;
 }
 
-.page-title {
+.view-topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  min-width: 0;
+}
+
+.view-title {
   margin: 0;
-  font-size: 19px;
+  font-size: 18px;
   font-weight: 600;
   letter-spacing: -0.02em;
   color: var(--text-primary);
-  line-height: 1.25;
+  line-height: 1.2;
 }
 
-.page-header-actions {
+.view-topbar-actions {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
 }
 
-/* ── Play View: Clean Hero & Progressive Disclosure ── */
-.play-hero {
+/* ── Full-Width 2-Column Workspace Split (Play, Versions, Settings, Files) ── */
+.split-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  flex: 1;
+  min-height: 0;
+}
+
+.split-grid.wide-left {
+  grid-template-columns: minmax(0, 1.45fr) minmax(320px, 1fr);
+}
+
+.split-pane {
+  padding: 22px 28px 32px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding: 22px 26px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  gap: 20px;
+  min-width: 0;
 }
 
-.play-hero-top {
+.split-pane + .split-pane {
+  border-left: 1px solid var(--border);
+}
+
+.split-pane.muted-bg {
+  background: var(--bg-hero);
+}
+
+/* ── Play Screen: Full-Width Architectural Header + Docked Steam/Minecraft Play Bar ── */
+.play-header-band {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   justify-content: space-between;
-  gap: 16px;
+  gap: 20px;
+  padding: 26px 28px 20px;
+  background: var(--bg-hero);
+  border-bottom: 1px solid var(--border);
   flex-wrap: wrap;
+  flex-shrink: 0;
 }
 
-.play-identity {
+.play-header-left {
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -485,11 +522,11 @@ select:focus-visible {
 
 .play-title {
   margin: 0;
-  font-size: 26px;
+  font-size: 30px;
   font-weight: 600;
   letter-spacing: -0.03em;
   color: var(--text-primary);
-  line-height: 1.1;
+  line-height: 1.05;
 }
 
 .play-status-inline {
@@ -500,67 +537,63 @@ select:focus-visible {
   color: var(--text-secondary);
 }
 
-.play-summary-line {
+.play-hw-line {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.play-header-right {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12.5px;
-  color: var(--text-secondary);
-  flex-wrap: wrap;
 }
 
-.play-summary-link {
-  border: none;
-  background: transparent;
-  color: var(--text-secondary);
-  padding: 0;
-  font-size: 12.5px;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-  cursor: pointer;
-}
-
-.play-summary-link:hover {
-  color: var(--text-primary);
-}
-
-.play-version-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.play-action-row {
+/* Full-Width Docked Launch Bar */
+.launch-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding-top: 16px;
-  border-top: 1px solid var(--border);
+  padding: 14px 28px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.launch-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
   flex-wrap: wrap;
 }
 
-.play-cta-group {
+.launch-bar-right {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
+}
+
+.launch-divider {
+  width: 1px;
+  height: 24px;
+  background: var(--border);
 }
 
 .play-cta {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  height: 38px;
-  min-width: 140px;
-  padding: 0 22px;
+  gap: 9px;
+  height: 40px;
+  min-width: 152px;
+  padding: 0 24px;
   border-radius: 6px;
   border: 1px solid var(--accent);
   background: var(--accent);
   color: #ffffff;
-  font-size: 14px;
+  font-size: 14.5px;
   font-weight: 600;
   letter-spacing: 0.005em;
   cursor: pointer;
@@ -587,70 +620,16 @@ select:focus-visible {
   border-color: #cc443d;
 }
 
-.play-preset-group {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-/* ── Collapsible Disclosure Sections (for technical details on Play) ── */
-.disclosure-list {
+/* Full-Width Banner Zone below Play Bar / Top Bar */
+.banner-stack {
   display: flex;
   flex-direction: column;
-  border-top: 1px solid var(--border);
-}
-
-.disclosure-item {
-  border-bottom: 1px solid var(--border);
-}
-
-.disclosure-trigger {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 12px 2px;
-  border: none;
-  background: transparent;
-  color: var(--text-primary);
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  text-align: left;
-}
-
-.disclosure-trigger:hover {
-  color: var(--text-primary);
-}
-
-.disclosure-trigger-left {
-  display: inline-flex;
-  align-items: center;
   gap: 8px;
+  padding: 14px 28px 0;
+  flex-shrink: 0;
 }
 
-.disclosure-trigger-left svg {
-  color: var(--text-muted);
-}
-
-.disclosure-trigger-meta {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  color: var(--text-muted);
-}
-
-.disclosure-body {
-  padding: 4px 0 16px 24px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-/* ── Section Blocks & Aligned Horizontal Setting Rows ── */
+/* ── Section Headings & Aligned Horizontal Rows ── */
 .section-block {
   display: flex;
   flex-direction: column;
@@ -681,14 +660,30 @@ select:focus-visible {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 20px;
-  padding: 11px 2px;
+  gap: 16px;
+  padding: 10px 2px;
   border-bottom: 1px solid var(--border);
   min-width: 0;
 }
 
 .flat-row.top {
   align-items: flex-start;
+}
+
+.flat-row.interactive {
+  padding: 11px 10px;
+  margin: 0 -10px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 100ms ease;
+}
+
+.flat-row.interactive:hover {
+  background: var(--bg-surface);
+}
+
+.flat-row.interactive.selected {
+  background: var(--bg-elevated);
 }
 
 .flat-row-main {
@@ -718,45 +713,142 @@ select:focus-visible {
   flex-shrink: 0;
 }
 
-/* ── Sub-Tab Bar (Settings: General | Advanced) ── */
-.subtabs {
+/* Compact At-a-Glance Config Grid (Play Right Column) */
+.kv-list {
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+}
+
+.kv-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 2px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12.5px;
+}
+
+.kv-label {
+  color: var(--text-secondary);
+}
+
+.kv-value {
+  color: var(--text-primary);
+  font-weight: 500;
+  text-align: right;
+}
+
+/* ── Formatted Release Notes Typography (No raw ### or ** dumps) ── */
+.notes-article {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.55;
+  user-select: text;
+}
+
+.notes-h {
+  margin: 6px 0 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.notes-h:first-child {
+  margin-top: 0;
+}
+
+.notes-p {
+  margin: 0;
+}
+
+.notes-ul {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.notes-ul li {
+  color: var(--text-secondary);
+}
+
+.notes-code-inline {
+  font-family: "Cascadia Mono", "Cascadia Code", "Consolas", monospace;
+  font-size: 11.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  color: var(--text-primary);
+}
+
+.notes-code-block {
+  margin: 2px 0;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: var(--bg-code);
+  border: 1px solid var(--border);
+  color: var(--text-code);
+  font-family: "Cascadia Mono", "Cascadia Code", "Consolas", monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.notes-link {
+  color: var(--text-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
+}
+
+.notes-link:hover {
+  color: var(--accent);
+}
+
+/* ── Topbar Inline Sub-Tabs (Settings: General | Advanced) ── */
+.inline-tabs {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  border-bottom: 1px solid var(--border);
-  width: 100%;
 }
 
-.subtab-btn {
+.inline-tab-btn {
   position: relative;
   border: none;
   background: transparent;
   color: var(--text-secondary);
-  padding: 8px 14px 10px;
+  padding: 6px 12px;
+  border-radius: 6px;
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  transition: background 100ms ease, color 100ms ease;
 }
 
-.subtab-btn:hover {
+.inline-tab-btn:hover {
+  background: var(--bg-control-hover);
   color: var(--text-primary);
 }
 
-.subtab-btn.active {
+.inline-tab-btn.active {
+  background: var(--bg-elevated);
   color: var(--text-primary);
-}
-
-.subtab-btn.active::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -1px;
-  height: 2px;
-  background: var(--accent);
 }
 
 /* ── Native Controls (6px radius, flat matte surfaces) ── */
@@ -815,6 +907,25 @@ select:focus-visible {
   font-size: 12px;
 }
 
+.link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  padding: 0;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+.link-btn:hover {
+  color: var(--text-primary);
+}
+
 .icon-btn {
   display: inline-flex;
   align-items: center;
@@ -841,7 +952,8 @@ select:focus-visible {
 
 .select,
 .input {
-  height: 30px;
+  height: 32px;
+  line-height: 30px;
   padding: 0 10px;
   border-radius: 6px;
   border: 1px solid var(--border-strong);
@@ -849,6 +961,7 @@ select:focus-visible {
   color: var(--text-primary);
   font-size: 12.5px;
   outline: none;
+  vertical-align: middle;
 }
 
 .select:hover:not(:disabled),
@@ -867,7 +980,7 @@ select:focus-visible {
   cursor: not-allowed;
 }
 
-/* Segmented Controls — restrained neutral active fill (accent reserved for Play CTA & primary) */
+/* Segmented Controls — restrained neutral active fill */
 .seg {
   display: inline-flex;
   background: var(--bg-rail);
@@ -959,7 +1072,7 @@ select:focus-visible {
   cursor: not-allowed;
 }
 
-/* ── Notice / Warning Bars (clean left-border hairline, no glowing boxes) ── */
+/* ── Notice / Warning Bars ── */
 .notice-strip {
   display: flex;
   align-items: center;
@@ -990,7 +1103,7 @@ select:focus-visible {
   flex-direction: column;
   gap: 2px;
   flex: 1;
-  min-width: 220px;
+  min-width: 200px;
 }
 
 .notice-title {
@@ -1098,21 +1211,6 @@ select:focus-visible {
   flex-wrap: wrap;
 }
 
-/* ── Release Notes Box (inside collapsible Releases disclosure) ── */
-.release-notes-box {
-  font-size: 12px;
-  color: var(--text-secondary);
-  background: var(--bg-console);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 10px 12px;
-  max-height: 150px;
-  overflow-y: auto;
-  white-space: pre-wrap;
-  user-select: text;
-  line-height: 1.5;
-}
-
 /* ── Logs & Reports Full-Viewport Layout ── */
 .logs-shell {
   display: flex;
@@ -1126,7 +1224,7 @@ select:focus-visible {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 12px 20px;
+  padding: 14px 24px;
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border);
   flex-wrap: wrap;
@@ -1136,7 +1234,7 @@ select:focus-visible {
 .logs-metrics {
   display: flex;
   align-items: center;
-  gap: 18px;
+  gap: 20px;
   flex-wrap: wrap;
 }
 
@@ -1176,7 +1274,7 @@ select:focus-visible {
 }
 
 .logs-diag-list {
-  padding: 8px 20px;
+  padding: 8px 24px;
   background: var(--bg-canvas);
   border-bottom: 1px solid var(--border);
   display: flex;
@@ -1190,7 +1288,7 @@ select:focus-visible {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 8px 20px;
+  padding: 8px 24px;
   background: var(--bg-canvas);
   border-bottom: 1px solid var(--border);
   flex-wrap: wrap;
@@ -1210,7 +1308,7 @@ select:focus-visible {
   overflow-y: auto;
   background: var(--bg-console);
   color: #d6dde8;
-  padding: 10px 16px;
+  padding: 10px 18px;
   font-family: "Cascadia Mono", "Cascadia Code", "Consolas", monospace;
   font-variant-numeric: tabular-nums;
   font-size: 12px;
@@ -1258,7 +1356,7 @@ select:focus-visible {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 8px 20px;
+  padding: 8px 24px;
   background: var(--bg-surface);
   border-top: 1px solid var(--border);
   flex-wrap: wrap;
@@ -1270,7 +1368,7 @@ select:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 8px 20px;
+  padding: 8px 24px;
   border-bottom: 1px solid var(--border);
   background: var(--bg-rail);
   flex-shrink: 0;
@@ -1357,15 +1455,17 @@ select:focus-visible {
 
 /* ── CLI Code Preview ── */
 .cli-preview {
-  flex: 1;
-  font-size: 11.5px;
-  padding: 8px 10px;
-  background: var(--bg-console);
-  color: #cbd5e1;
+  display: block;
+  width: 100%;
+  font-size: 12px;
+  line-height: 1.55;
+  padding: 10px 12px;
+  background: var(--bg-code);
+  color: var(--text-code);
   border-radius: 6px;
   border: 1px solid var(--border);
-  overflow-x: auto;
-  white-space: nowrap;
+  white-space: pre-wrap;
+  word-break: break-word;
   user-select: text;
 }
 
@@ -1481,12 +1581,20 @@ select:focus-visible {
   color: var(--text-secondary);
 }
 
+@media (max-width: 1040px) {
+  .split-grid,
+  .split-grid.wide-left {
+    grid-template-columns: 1fr;
+  }
+  .split-pane + .split-pane {
+    border-left: none;
+    border-top: 1px solid var(--border);
+  }
+}
+
 @media (max-width: 780px) {
   .desktop-body {
-    grid-template-columns: 172px 1fr;
-  }
-  .page-wrap {
-    padding: 20px 18px 28px;
+    grid-template-columns: 180px 1fr;
   }
   .modal-choices {
     grid-template-columns: 1fr;

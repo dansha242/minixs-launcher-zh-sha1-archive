@@ -1,12 +1,13 @@
 import {
   Download,
   FileText,
+  FolderOpen,
+  Layers,
   Moon,
   Play,
   RefreshCw,
   SlidersHorizontal,
   Sun,
-  Wrench,
 } from "lucide-react";
 import type {
   LauncherUpdateInfo,
@@ -23,6 +24,7 @@ interface SidebarProps {
   onToggleTheme: () => void;
   preflight: PreflightReport;
   processStatus: ProcessStatusPayload;
+  hasMiniViUpdate: boolean;
   launcherVersion: string;
   launcherUpdate: LauncherUpdateInfo | null;
   launcherUpdateProgress: LauncherUpdateProgress | null;
@@ -38,6 +40,7 @@ export function Sidebar({
   onToggleTheme,
   preflight,
   processStatus,
+  hasMiniViUpdate,
   launcherVersion,
   launcherUpdate,
   launcherUpdateProgress,
@@ -55,23 +58,30 @@ export function Sidebar({
     label: string;
     icon: typeof Play;
     count?: string;
-    isErr?: boolean;
+    countClass?: string;
   }[] = [
     { id: "play", label: "Play", icon: Play },
     {
-      id: "setup",
-      label: "Setup",
-      icon: Wrench,
-      count: missingCount > 0 ? String(missingCount) : undefined,
-      isErr: !preflight.ready_to_play,
+      id: "versions",
+      label: "Versions",
+      icon: Layers,
+      count: hasMiniViUpdate ? "New" : undefined,
+      countClass: "accent",
     },
     { id: "settings", label: "Settings", icon: SlidersHorizontal },
+    {
+      id: "files",
+      label: "Files & Runtime",
+      icon: FolderOpen,
+      count: missingCount > 0 ? String(missingCount) : undefined,
+      countClass: !preflight.ready_to_play ? "err" : "",
+    },
     {
       id: "logs",
       label: "Logs & Reports",
       icon: FileText,
       count: hasRunError ? "!" : undefined,
-      isErr: true,
+      countClass: "err",
     },
   ];
 
@@ -119,7 +129,7 @@ export function Sidebar({
                 <span>{item.label}</span>
               </span>
               {item.count && (
-                <span className={`rail-count mono ${item.isErr ? "err" : ""}`}>
+                <span className={`rail-count mono ${item.countClass ?? ""}`}>
                   {item.count}
                 </span>
               )}

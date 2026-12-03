@@ -7,6 +7,7 @@ import { PlayView } from "./components/PlayView";
 import { SettingsView } from "./components/SettingsView";
 import { SetupView } from "./components/SetupView";
 import { Sidebar } from "./components/Sidebar";
+import { VersionsView } from "./components/VersionsView";
 import type {
   BootstrapState,
   LauncherAdvisories,
@@ -169,7 +170,12 @@ export default function App() {
           boot.process_status.phase !== "preloading" &&
           boot.process_status.phase !== "helper_running";
         if (boot.initial_tab) {
-          setActiveTab(boot.initial_tab);
+          const rawTab = String(boot.initial_tab).toLowerCase();
+          if (rawTab === "setup" || rawTab === "files") setActiveTab("files");
+          else if (rawTab === "versions") setActiveTab("versions");
+          else if (rawTab === "settings") setActiveTab("settings");
+          else if (rawTab === "logs") setActiveTab("logs");
+          else setActiveTab("play");
         }
         document.documentElement.setAttribute(
           "data-theme",
@@ -275,9 +281,10 @@ export default function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (!e.ctrlKey || e.altKey || e.metaKey) return;
       if (e.key === "1") setActiveTab("play");
-      else if (e.key === "2") setActiveTab("setup");
+      else if (e.key === "2") setActiveTab("versions");
       else if (e.key === "3") setActiveTab("settings");
-      else if (e.key === "4") setActiveTab("logs");
+      else if (e.key === "4") setActiveTab("files");
+      else if (e.key === "5") setActiveTab("logs");
     };
     window.addEventListener("keydown", onKeyDown);
 
@@ -694,6 +701,21 @@ export default function App() {
   );
   const isSourceBuild = activeBuild?.source === "source";
 
+  const pinnedTag = advisories?.recommended_minivi_tag?.trim() || null;
+  const recommendedRelease =
+    (pinnedTag ? releases.find((r) => r.tag_name === pinnedTag) : null) ??
+    releases.find((r) => !r.prerelease && !r.warning && !advisories?.recalled_builds?.[r.tag_name]) ??
+    releases.find((r) => !r.prerelease) ??
+    releases[0] ??
+    null;
+  const hasMiniViUpdate =
+    activeBuild?.source === "github" &&
+    recommendedRelease != null &&
+    !recommendedRelease.prerelease &&
+    !recommendedRelease.warning &&
+    !advisories?.recalled_builds?.[recommendedRelease.tag_name] &&
+    recommendedRelease.tag_name > activeBuild.version;
+
   return (
     <div className="desktop-shell">
       <div className="desktop-body">
@@ -704,6 +726,7 @@ export default function App() {
           onToggleTheme={handleToggleTheme}
           preflight={state.preflight}
           processStatus={state.process_status}
+          hasMiniViUpdate={hasMiniViUpdate}
           launcherVersion={state.launcher_version}
           launcherUpdate={launcherUpdate}
           launcherUpdateProgress={launcherUpdateProgress}
@@ -718,15 +741,10 @@ export default function App() {
               hardware={state.hardware}
               config={state.config}
               preflight={state.preflight}
-              toolchain={state.toolchain}
               processStatus={state.process_status}
               preloadProgress={state.preload_progress}
               releases={releases}
               releasesLoading={releasesLoading}
-              releasesError={releasesError}
-              commits={commits}
-              commitsLoading={commitsLoading}
-              commitsError={commitsError}
               buildProgress={buildProgress}
               advisories={advisories}
               launcherVersion={state.launcher_version}
@@ -740,6 +758,27 @@ export default function App() {
               capturingScreenshot={capturingScreenshot}
               onSelectBuild={handleSelectBuild}
               onSelectProfile={handleSelectProfile}
+              onPickTitleDir={handlePickTitleDir}
+              onInstallRelease={handleInstallRelease}
+              onOpenExternalUrl={(url) => api.openExternalUrl(url).catch(() => {})}
+              onNavigate={setActiveTab}
+            />
+          )}
+
+          {activeTab === "versions" && (
+            <VersionsView
+              config={state.config}
+              toolchain={state.toolchain}
+              processStatus={state.process_status}
+              releases={releases}
+              releasesLoading={releasesLoading}
+              releasesError={releasesError}
+              commits={commits}
+              commitsLoading={commitsLoading}
+              commitsError={commitsError}
+              buildProgress={buildProgress}
+              advisories={advisories}
+              onSelectBuild={handleSelectBuild}
               onAddLocalBuild={handleAddLocalBuild}
               onRemoveBuild={handleRemoveBuild}
               onFetchReleases={() => {
@@ -751,73 +790,22 @@ export default function App() {
               onBuildFromSource={handleBuildFromSource}
               onRefreshToolchain={handleRefreshToolchain}
               onOpenExternalUrl={(url) => api.openExternalUrl(url).catch(() => {})}
-              onNavigate={setActiveTab}
             />
           )}
 
-          {activeTab === "setup" && (
+          {activeTab === "files" && (
             <SetupView
               hardware={state.hardware}
               config={state.config}
               preflight={state.preflight}
+              saveFolders={state.save_folders}
+              defaultCacheDir={state.default_cache_dir}
+              defaultDataDir={state.default_data_dir}
               processStatus={state.process_status}
               preloadProgress={state.preload_progress}
               sessionLogs={state.session_logs}
               onPickTitleDir={handlePickTitleDir}
               onPickTitleExe={handlePickTitleExe}
-              onRefreshPreflight={async () => {
-                const preflight = await api.refreshPreflight();
-                setState((prev) => (prev ? { ...prev, preflight } : prev));
-                showToast("Preflight updated.");
-              }}
-              onRunHelper={handleRunHelper}
-              onSkipWarmup={handleSkipWarmup}
-              onStopProcess={handleStopProcess}
-            />
-          )}
-
-          {activeTab === "settings" && (
-            <SettingsView
-              hardware={state.hardware}
-              recommendation={state.recommendation}
-              settings={state.config.launch_settings}
-              profiles={state.config.profiles}
-              activeProfileId={state.config.active_profile_id}
-              saveFolders={state.save_folders}
-              defaultCacheDir={state.default_cache_dir}
-              defaultDataDir={state.default_data_dir}
-              autoUpdateLauncher={state.config.auto_update_launcher}
-              onToggleAutoUpdateLauncher={async (enabled) => {
-                const config = await api.setAutoUpdateLauncher(enabled);
-                setState((prev) => (prev ? { ...prev, config } : prev));
-                showToast(
-                  enabled
-                    ? "Launcher will auto-update on startup when new versions release."
-                    : "Launcher will notify you when updates are available."
-                );
-              }}
-              autoSendReports={state.config.auto_send_reports}
-              reportEndpointUrl={state.config.report_endpoint_url}
-              onUpdateReportPreferences={async (autoSend, endpointUrl) => {
-                const config = await api.setReportPreferences(autoSend, endpointUrl);
-                setState((prev) => (prev ? { ...prev, config } : prev));
-                refreshReportPreview();
-                showToast("Report submission settings saved.");
-              }}
-              releaseFeedUrl={state.config.release_feed_url}
-              onUpdateReleaseFeedUrl={async (url) => {
-                const config = await api.setReleaseFeedUrl(url);
-                setState((prev) => (prev ? { ...prev, config } : prev));
-                showToast(url ? "Fallback release feed saved." : "Fallback release feed cleared.");
-                refreshReleases();
-              }}
-              onUpdateSettings={async (next) => {
-                await handleUpdateSettings(next);
-                const save_folders = await api.listSaveFolders().catch(() => null);
-                if (save_folders) {
-                  setState((prev) => (prev ? { ...prev, save_folders } : prev));
-                }
-              }}
               onPickCacheDir={async () => {
                 const picked = await api.pickFolder(
                   "Select Cache Folder (VICTORY_CACHE_DIR)"
@@ -844,11 +832,67 @@ export default function App() {
                 }
                 showToast("Saves folder updated.");
               }}
-              onRefreshSaveFolders={async () => {
-                const save_folders = await api.listSaveFolders();
-                setState((prev) => (prev ? { ...prev, save_folders } : prev));
-                showToast(`Found ${save_folders.length} save folder(s).`);
+              onUpdateSettings={async (next) => {
+                await handleUpdateSettings(next);
+                const save_folders = await api.listSaveFolders().catch(() => null);
+                if (save_folders) {
+                  setState((prev) => (prev ? { ...prev, save_folders } : prev));
+                }
               }}
+              onRefreshAll={async () => {
+                const [preflight, save_folders] = await Promise.all([
+                  api.refreshPreflight(),
+                  api.listSaveFolders().catch(() => null),
+                ]);
+                setState((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        preflight,
+                        save_folders: save_folders ?? prev.save_folders,
+                      }
+                    : prev
+                );
+                showToast("Files and runtime checks updated.");
+              }}
+              onRunHelper={handleRunHelper}
+              onSkipWarmup={handleSkipWarmup}
+              onStopProcess={handleStopProcess}
+            />
+          )}
+
+          {activeTab === "settings" && (
+            <SettingsView
+              hardware={state.hardware}
+              settings={state.config.launch_settings}
+              profiles={state.config.profiles}
+              activeProfileId={state.config.active_profile_id}
+              autoUpdateLauncher={state.config.auto_update_launcher}
+              onToggleAutoUpdateLauncher={async (enabled) => {
+                const config = await api.setAutoUpdateLauncher(enabled);
+                setState((prev) => (prev ? { ...prev, config } : prev));
+                showToast(
+                  enabled
+                    ? "Launcher will auto-update on startup when new versions release."
+                    : "Launcher will notify you when updates are available."
+                );
+              }}
+              autoSendReports={state.config.auto_send_reports}
+              reportEndpointUrl={state.config.report_endpoint_url}
+              onUpdateReportPreferences={async (autoSend, endpointUrl) => {
+                const config = await api.setReportPreferences(autoSend, endpointUrl);
+                setState((prev) => (prev ? { ...prev, config } : prev));
+                refreshReportPreview();
+                showToast("Report submission settings saved.");
+              }}
+              releaseFeedUrl={state.config.release_feed_url}
+              onUpdateReleaseFeedUrl={async (url) => {
+                const config = await api.setReleaseFeedUrl(url);
+                setState((prev) => (prev ? { ...prev, config } : prev));
+                showToast(url ? "Fallback release feed saved." : "Fallback release feed cleared.");
+                refreshReleases();
+              }}
+              onUpdateSettings={handleUpdateSettings}
               onSelectProfile={handleSelectProfile}
               onCreateProfile={handleCreateProfile}
               onDeleteProfile={handleDeleteProfile}
