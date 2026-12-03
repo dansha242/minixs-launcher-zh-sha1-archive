@@ -46,7 +46,8 @@ export function PreloadProgressBar({ progress, onStop, onSkip }: PreloadProgress
             color: "var(--accent)",
           }}
         >
-          First-time shader warmup (prevents gameplay freezes)
+          Warming shaders for this MiniVI update — one-time per build so models &amp; terrain load
+          cleanly
         </div>
       )}
       <div className="preload-banner-top">
@@ -65,12 +66,12 @@ export function PreloadProgressBar({ progress, onStop, onSkip }: PreloadProgress
           {progress.is_first_run_warmup && onSkip && (
             <button
               type="button"
-              className="btn btn-primary"
+              className="btn"
               style={{ height: 24, padding: "0 10px", fontSize: 11.5 }}
               onClick={onSkip}
-              title="Skip remaining shader warmup and launch the game now (already translated shaders stay cached)"
+              title="Skip remaining shader warmup and launch immediately (not recommended — models or cutscenes may stutter/glitch until shaders compile)"
             >
-              Skip
+              Skip (not recommended)
             </button>
           )}
           {onStop && (
@@ -97,7 +98,7 @@ export function PreloadProgressBar({ progress, onStop, onSkip }: PreloadProgress
         <span className="mono">{progress.detail}</span>
         <span>
           {progress.is_first_run_warmup
-            ? "Game will launch automatically when finished — or click Skip to launch now."
+            ? "Game launches automatically when finished — repeat launches on this build start instantly."
             : "Safe to stop anytime — completed shaders stay cached."}
         </span>
       </div>

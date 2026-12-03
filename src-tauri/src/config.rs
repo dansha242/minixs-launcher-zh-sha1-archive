@@ -464,8 +464,11 @@ fn count_files_up_to(root: &Path, depth: u8, limit: usize) -> usize {
     count
 }
 
-/// Returns `true` when the shader/pipeline cache for the active build is missing, empty, or
-/// only sparsely populated (and this build SHA has not completed warmup yet).
+/// Returns `true` when the shader/pipeline cache for the active build needs one-time warmup.
+///
+/// Tracks warming strictly per active `MiniVI.exe` SHA-256 fingerprint in `warmed_build_shas`
+/// because D3D12 driver caches key on each new executable fingerprint — stray shader files from
+/// another fork or an older `MiniVI.exe` build must NOT skip warmup for a newly installed build.
 pub fn is_shader_cache_cold_for_build(
     runtime_home: &Path,
     settings: &LaunchSettings,
@@ -493,25 +496,16 @@ pub fn is_shader_cache_cold_for_build(
         return true;
     }
 
-    // If this exact build SHA already completed warmup cleanly, don't force it again.
+    // Strictly key warmup state on the active MiniVI.exe SHA-256 / build fingerprint so new
+    // MiniVI updates always warm once even when older builds or another fork left shader files.
     if let Some(sha) = build_sha.map(str::trim).filter(|s| !s.is_empty()) {
-        if warmed_build_shas
+        return !warmed_build_shas
             .iter()
-            .any(|recorded| recorded.eq_ignore_ascii_case(sha))
-        {
-            return false;
-        }
+            .any(|recorded| recorded.eq_ignore_ascii_case(sha));
     }
 
-    // If a real prior preload already populated >= 1,000 shader files AND at least one compiled
-    // pipeline file (e.g. run from CLI), treat the cache as warm. Requiring pipelines too prevents
-    // users coming from another fork with only partial shaders from skipping warmup and hitting
-    // black-screen cutscenes.
-    if shader_files >= MIN_WARM_SHADER_FILES && pipeline_files > 0 {
-        return false;
-    }
-
-    true
+    // Fallback when no build SHA is supplied: require both >= 1,000 shaders and compiled pipelines.
+    !(shader_files >= MIN_WARM_SHADER_FILES && pipeline_files > 0)
 }
 
 /// Returns `true` when the shader cache directory (`<cache_dir>\shaders`) is missing, empty,
@@ -1217,17 +1211,23 @@ mod tests {
         }
         assert!(is_shader_cache_cold_for_build(&home, &s, Some("sha-bbb"), &[]));
 
-        // Even >= 1,000 shader files with 0 pipeline files must STILL be cold unless build SHA is recorded
+        // Even >= 1,000 shader files + compiled pipelines from another fork or older MiniVI build
+        // MUST STILL require one-time warmup for a new unrecorded build SHA (`sha-bbb`) because
+        // D3D12 driver caches key on each new executable fingerprint.
         for i in 105..1005 {
             std::fs::write(shaders.join(format!("s{i}.dxil")), b"DXBC").unwrap();
         }
-        assert!(is_shader_cache_cold_for_build(&home, &s, Some("sha-bbb"), &[]));
-
-        // Once >= 1,000 shader files AND at least one compiled pipeline file exist, cache is warm
         let pipelines = cache_dir.join("pipelines");
         std::fs::create_dir_all(&pipelines).unwrap();
         std::fs::write(pipelines.join("pso_0001.bin"), b"PSO").unwrap();
-        assert!(!is_shader_cache_cold_for_build(&home, &s, Some("sha-bbb"), &[]));
+        assert!(is_shader_cache_cold_for_build(&home, &s, Some("sha-bbb"), &cfg.warmed_build_shas));
+
+        // Recording `sha-bbb` after its warmup completes marks it warm for instant repeat launches
+        assert!(record_warmed_build_sha(&mut cfg, "sha-bbb"));
+        assert!(!is_shader_cache_cold_for_build(&home, &s, Some("sha-bbb"), &cfg.warmed_build_shas));
+
+        // Legacy callers without a build SHA still see >= 1,000 shaders + pipelines as warm
+        assert!(!is_shader_cache_cold(&home, &s));
     }
 
     #[test]

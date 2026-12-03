@@ -778,9 +778,9 @@ export function SettingsView({
 
           <div className="flat-row">
             <div className="flat-row-main">
-              <span className="flat-row-title">Auto-Warm Shaders on First Play</span>
+              <span className="flat-row-title">Auto-Warm Shaders on New Builds (Recommended)</span>
               <span className="flat-row-sub">
-                On by default. Runs a one-time shader warmup before your first launch if the shader cache is empty (prevents gameplay freezes; can be skipped anytime).
+                On by default. Runs a one-time shader &amp; used-pipeline warmup whenever you install or update MiniVI so models, terrain, and cutscenes load cleanly (repeat launches on the same build start instantly).
               </span>
             </div>
             <label className="switch">

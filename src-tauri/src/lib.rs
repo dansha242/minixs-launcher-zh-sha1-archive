@@ -750,6 +750,8 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
             lab_run_id,
             play_session: Some(play_session),
             presentmon_capture,
+            warm_used_after_preload: true,
+            warm_used_in_progress: false,
         };
         return spawn_managed_process_with_followup(
             app,
@@ -758,7 +760,7 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
             preload_args,
             extra_env,
             ProcessPhase::Preloading,
-            "First-time shader warmup".to_owned(),
+            "Warming shaders for this MiniVI build".to_owned(),
             true,
             Some(followup),
         )

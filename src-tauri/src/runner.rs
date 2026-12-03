@@ -72,6 +72,23 @@ impl PreloadProgressPayload {
             eta_secs: None,
         }
     }
+
+    pub fn initial_warm_used() -> Self {
+        Self {
+            active: true,
+            is_first_run_warmup: true,
+            stage_index: 2,
+            stage_total: 3,
+            stage_label: "Warming used GPU pipelines".to_owned(),
+            stage_percent: Some(0.0),
+            overall_percent: Some(55.0),
+            completed: None,
+            total: None,
+            detail: "Compiling used pipelines for this MiniVI build (warm --used)...".to_owned(),
+            elapsed_secs: 0,
+            eta_secs: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -98,6 +115,25 @@ pub struct PendingPlayLaunch {
     pub lab_run_id: Option<String>,
     pub play_session: Option<ActivePlaySession>,
     pub presentmon_capture: Option<PendingPresentMonCapture>,
+    /// When `true`, runs `MiniVI.exe warm --used` right after `preload` finishes cleanly (if a
+    /// used-pipeline list exists), skipping gracefully if unavailable.
+    pub warm_used_after_preload: bool,
+    /// `true` while the chained `MiniVI.exe warm --used` step itself is executing.
+    pub warm_used_in_progress: bool,
+}
+
+/// Checks whether `<cache_dir>\pipelines\early-pipelines.txt` exists and contains at least one
+/// previously used pipeline key so `MiniVI.exe warm --used` has work to do.
+pub fn has_used_pipeline_list(victory_home: &Path, extra_env: &[(String, String)]) -> bool {
+    let cache_dir = extra_env
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("VICTORY_CACHE_DIR"))
+        .map(|(_, v)| std::path::PathBuf::from(v))
+        .unwrap_or_else(|| victory_home.join("cache"));
+    let early = cache_dir.join("pipelines").join("early-pipelines.txt");
+    std::fs::read_to_string(&early)
+        .ok()
+        .is_some_and(|s| s.lines().any(|l| !l.trim().is_empty()))
 }
 
 pub struct RunnerState {
@@ -692,6 +728,9 @@ fn spawn_managed_process_inner(
                 guard.last_launch_epoch_secs = Some(now);
             }
         }
+        let is_warm_used_step = followup_play
+            .as_ref()
+            .is_some_and(|p| p.warm_used_in_progress);
         guard.pending_play = followup_play;
         guard.skipping_warmup = false;
 
@@ -708,7 +747,7 @@ fn spawn_managed_process_inner(
             task_label: task_label.clone(),
             exit_code: None,
             message: if is_first_run_warmup {
-                "First-time shader warmup (prevents gameplay freezes)...".to_owned()
+                "Warming shaders for this MiniVI update — one-time per build so models & terrain load cleanly.".to_owned()
             } else {
                 format!("{task_label} in progress...")
             },
@@ -716,7 +755,11 @@ fn spawn_managed_process_inner(
         let _ = app.emit("process-status", &guard.status);
 
         if phase == ProcessPhase::Preloading {
-            let init = PreloadProgressPayload::initial(is_first_run_warmup);
+            let init = if is_warm_used_step {
+                PreloadProgressPayload::initial_warm_used()
+            } else {
+                PreloadProgressPayload::initial(is_first_run_warmup)
+            };
             guard.preload_progress = Some(init.clone());
             let _ = app.emit("preload-progress", Some(&init));
         } else {
@@ -873,22 +916,40 @@ fn spawn_managed_process_inner(
             }
 
             let succeeded = matches!(&wait_result, Ok(st) if st.success());
+            let was_warm_used = guard
+                .pending_play
+                .as_ref()
+                .is_some_and(|p| p.warm_used_in_progress);
             if succeeded {
                 auto_launch_next = guard.pending_play.take();
+            } else if was_warm_used {
+                // Gracefully skip `warm --used` if the active exe doesn't support `--used`
+                // or has no used-pipeline list yet — `preload` already completed cleanly.
+                auto_launch_next = guard.pending_play.take();
+                let skip_warm_line = ProcessLogLine {
+                    timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
+                    stream: "launcher".to_owned(),
+                    text: "[launcher] warm --used unavailable on this build — continuing to game launch."
+                        .to_owned(),
+                };
+                guard.session_logs.push(skip_warm_line.clone());
+                let _ = app.emit("process-log", &skip_warm_line);
             } else {
                 guard.pending_play = None;
                 auto_launch_next = None;
             }
 
-            if auto_launch_next.is_some() {
-                let done_line = ProcessLogLine {
-                    timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
-                    stream: "launcher".to_owned(),
-                    text: "[launcher] First-time shader warmup finished — launching game now."
-                        .to_owned(),
-                };
-                guard.session_logs.push(done_line.clone());
-                let _ = app.emit("process-log", &done_line);
+            if let Some(ref next_play) = auto_launch_next {
+                if !next_play.warm_used_after_preload {
+                    let done_line = ProcessLogLine {
+                        timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
+                        stream: "launcher".to_owned(),
+                        text: "[launcher] Per-build shader warmup finished — launching game now."
+                            .to_owned(),
+                    };
+                    guard.session_logs.push(done_line.clone());
+                    let _ = app.emit("process-log", &done_line);
+                }
             } else {
                 let (final_phase, exit_code, message) = match wait_result {
                     Ok(st) if st.success() => (
@@ -1077,7 +1138,54 @@ fn spawn_managed_process_inner(
             }
         }
 
-        if let Some(play) = auto_launch_next {
+        if let Some(mut play) = auto_launch_next {
+            if play.warm_used_after_preload {
+                play.warm_used_after_preload = false;
+                if has_used_pipeline_list(&victory_home, &play.extra_env) {
+                    play.warm_used_in_progress = true;
+                    let warm_line = ProcessLogLine {
+                        timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
+                        stream: "launcher".to_owned(),
+                        text: "[launcher] Shader preload finished — running warm --used for previously used pipelines."
+                            .to_owned(),
+                    };
+                    {
+                        let mut guard = runner.lock().await;
+                        guard.session_logs.push(warm_line.clone());
+                    }
+                    let _ = app.emit("process-log", &warm_line);
+                    let warm_exe = play.exe_path.clone();
+                    let warm_env = play.extra_env.clone();
+                    let _ = spawn_managed_process_inner(
+                        app,
+                        runner,
+                        warm_exe,
+                        vec!["warm".to_owned(), "--used".to_owned()],
+                        warm_env,
+                        ProcessPhase::Preloading,
+                        "Warming used GPU pipelines".to_owned(),
+                        false,
+                        Some(play),
+                    )
+                    .await;
+                    return;
+                } else {
+                    let skip_line = ProcessLogLine {
+                        timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
+                        stream: "launcher".to_owned(),
+                        text: "[launcher] No used-pipeline list recorded yet — skipping warm --used and launching game."
+                            .to_owned(),
+                    };
+                    {
+                        let mut guard = runner.lock().await;
+                        guard.session_logs.push(skip_line.clone());
+                    }
+                    let _ = app.emit("process-log", &skip_line);
+                }
+            }
+
+            // Only record the build SHA after warmup completes cleanly so repeat launches
+            // on the same MiniVI build start instantly.
             if let Some(ref sha) = play.build_sha {
                 let cfg_path = crate::config::config_file_path();
                 let mut disk_cfg = crate::config::load_config_from(&cfg_path);
@@ -1320,5 +1428,38 @@ mod tests {
             parse_preload_progress("2400 of 2400 in the pipeline library in 29 s", Some(&s3))
                 .unwrap();
         assert_eq!(s3_done.overall_percent, Some(100.0));
+    }
+
+    #[test]
+    fn detects_used_pipeline_list_in_default_and_custom_cache_dirs() {
+        let dir = std::env::temp_dir().join(format!(
+            "minivi_used_pipe_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let home = dir.join("victory");
+        assert!(!has_used_pipeline_list(&home, &[]));
+
+        let default_early = home.join("cache").join("pipelines").join("early-pipelines.txt");
+        std::fs::create_dir_all(default_early.parent().unwrap()).unwrap();
+        std::fs::write(&default_early, "   \n").unwrap();
+        assert!(!has_used_pipeline_list(&home, &[]));
+
+        std::fs::write(&default_early, "aabbccdd00112233\n").unwrap();
+        assert!(has_used_pipeline_list(&home, &[]));
+
+        let custom_cache = dir.join("custom_cache");
+        let env = vec![(
+            "VICTORY_CACHE_DIR".to_owned(),
+            custom_cache.to_string_lossy().into_owned(),
+        )];
+        assert!(!has_used_pipeline_list(&home, &env));
+
+        let custom_early = custom_cache.join("pipelines").join("early-pipelines.txt");
+        std::fs::create_dir_all(custom_early.parent().unwrap()).unwrap();
+        std::fs::write(&custom_early, "ffeeddcc99887766\n").unwrap();
+        assert!(has_used_pipeline_list(&home, &env));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -304,7 +304,7 @@ export default function App() {
             const isHelper =
               status.task_label.includes("get-") ||
               status.task_label.includes("preload") ||
-              status.task_label.toLowerCase().includes("warmup");
+              status.task_label.toLowerCase().includes("warm");
             if (autoSendReportsRef.current && !isHelper) {
               const trigger =
                 status.phase === "exited_with_error" ? "auto_crash" : "auto_exit";
