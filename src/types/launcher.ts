@@ -340,4 +340,4 @@ export interface ReportBundleResult {
   github_issue_url: string;
 }
 
-export type NavTab = "play" | "versions" | "settings" | "files" | "logs";
+export type NavTab = "play" | "setup" | "settings" | "logs";

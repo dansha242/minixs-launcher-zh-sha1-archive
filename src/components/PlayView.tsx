@@ -1,17 +1,9 @@
-import {
-  ArrowRight,
-  Camera,
-  Download,
-  ExternalLink,
-  FolderOpen,
-  Play,
-  SlidersHorizontal,
-  Square,
-} from "lucide-react";
+import { useState } from "react";
+import { Camera, FolderOpen, Play, Square, Trash2 } from "lucide-react";
 
 import { PreloadProgressBar } from "./PreloadProgressBar";
-import { ReleaseNotes } from "./ReleaseNotes";
 import type {
+  BuildToolchainStatus,
   HardwareInfo,
   LauncherAdvisories,
   LauncherConfig,
@@ -23,16 +15,22 @@ import type {
   PreloadProgressPayload,
   ProcessStatusPayload,
   SourceBuildProgress,
+  SourceCommitInfo,
 } from "../types/launcher";
 
 interface PlayViewProps {
   hardware: HardwareInfo;
   config: LauncherConfig;
   preflight: PreflightReport;
+  toolchain: BuildToolchainStatus;
   processStatus: ProcessStatusPayload;
   preloadProgress: PreloadProgressPayload | null;
   releases: MiniViReleaseInfo[];
   releasesLoading: boolean;
+  releasesError: string | null;
+  commits: SourceCommitInfo[];
+  commitsLoading: boolean;
+  commitsError: string | null;
   buildProgress: SourceBuildProgress | null;
   advisories: LauncherAdvisories | null;
   launcherVersion: string;
@@ -46,8 +44,13 @@ interface PlayViewProps {
   capturingScreenshot: boolean;
   onSelectBuild: (buildId: string) => void;
   onSelectProfile: (profileId: string) => void;
-  onPickTitleDir: () => void;
+  onAddLocalBuild: () => void;
+  onRemoveBuild: (buildId: string) => void;
+  onFetchReleases: () => void;
   onInstallRelease: (release: MiniViReleaseInfo) => void;
+  onFetchCommits: () => void;
+  onBuildFromSource: (profile: "release" | "diag") => void;
+  onRefreshToolchain: () => void;
   onOpenExternalUrl: (url: string) => void;
   onNavigate: (tab: NavTab) => void;
 }
@@ -66,7 +69,9 @@ function statusMeta(
     case "exited_with_error":
       return { label: `Exited with error (${status.exit_code ?? "?"})`, dot: "err" };
     default:
-      return ready ? { label: "Ready", dot: "ok" } : { label: "Setup required", dot: "warn" };
+      return ready
+        ? { label: "Ready to play", dot: "ok" }
+        : { label: "Setup incomplete", dot: "warn" };
   }
 }
 
@@ -74,10 +79,15 @@ export function PlayView({
   hardware,
   config,
   preflight,
+  toolchain,
   processStatus,
   preloadProgress,
   releases,
   releasesLoading,
+  releasesError,
+  commits,
+  commitsLoading,
+  commitsError,
   buildProgress,
   advisories,
   launcherVersion,
@@ -91,11 +101,20 @@ export function PlayView({
   capturingScreenshot,
   onSelectBuild,
   onSelectProfile,
-  onPickTitleDir,
+  onAddLocalBuild,
+  onRemoveBuild,
+  onFetchReleases,
   onInstallRelease,
+  onFetchCommits,
+  onBuildFromSource,
+  onRefreshToolchain,
   onOpenExternalUrl,
   onNavigate,
 }: PlayViewProps) {
+  const [paneMode, setPaneMode] = useState<"releases" | "source">("releases");
+  const [selectedTag, setSelectedTag] = useState<string>("");
+  const [buildProfile, setBuildProfile] = useState<"release" | "diag">("release");
+
   const isBusy =
     processStatus.phase === "running" ||
     processStatus.phase === "preloading" ||
@@ -103,6 +122,8 @@ export function PlayView({
 
   const activeBuild = config.builds.find((b) => b.id === config.active_build_id) ?? null;
 
+  // Merge live remote advisories (`advisories.json`) with release metadata so broken/recalled
+  // builds or SHA-256 hashes can be flagged instantly without shipping a launcher update.
   const effectiveReleases = releases.map((r) => {
     const remoteWarning = advisories?.recalled_builds?.[r.tag_name] ?? null;
     if (remoteWarning && !r.warning) {
@@ -118,13 +139,12 @@ export function PlayView({
     effectiveReleases.find((r) => !r.prerelease) ??
     effectiveReleases[0] ??
     null;
-
+  const activeRelease =
+    effectiveReleases.find((r) => r.tag_name === selectedTag) ?? recommendedRelease;
   const installedActiveRelease =
     activeBuild != null
       ? effectiveReleases.find((r) => r.tag_name === activeBuild.version) ?? null
       : null;
-
-  const featuredRelease = installedActiveRelease ?? recommendedRelease;
 
   const activeShaWarning = (() => {
     if (!activeBuild || !advisories) return null;
@@ -140,23 +160,9 @@ export function PlayView({
   })();
 
   const activeBuildWarningText = activeShaWarning ?? installedActiveRelease?.warning ?? null;
-  const isActiveBuildPrerelease = Boolean(installedActiveRelease?.prerelease);
   const isActiveBuildWarnedOrPrerelease =
-    activeBuild != null && (Boolean(activeBuildWarningText) || isActiveBuildPrerelease);
-
-  const isOnLatestRecommended =
     activeBuild != null &&
-    recommendedRelease != null &&
-    !isActiveBuildWarnedOrPrerelease &&
-    activeBuild.version === recommendedRelease.tag_name;
-
-  const hasStableUpdate =
-    !isActiveBuildWarnedOrPrerelease &&
-    activeBuild?.source === "github" &&
-    recommendedRelease != null &&
-    !recommendedRelease.prerelease &&
-    !recommendedRelease.warning &&
-    recommendedRelease.tag_name > activeBuild.version;
+    (Boolean(activeBuildWarningText) || Boolean(installedActiveRelease?.prerelease));
 
   const launcherSelfWarning =
     advisories?.launcher_warnings?.[launcherVersion] ??
@@ -167,9 +173,12 @@ export function PlayView({
     recommendedRelease != null
       ? config.builds.find((b) => b.version === recommendedRelease.tag_name) ?? null
       : null;
+  const latestCommit = commits[0] ?? null;
+  const st = statusMeta(processStatus, preflight.ready_to_play);
 
   const handleSwitchToRecommended = () => {
     if (!recommendedRelease) return;
+    setSelectedTag(recommendedRelease.tag_name);
     if (installedRecommendedBuild) {
       onSelectBuild(installedRecommendedBuild.id);
     } else {
@@ -177,100 +186,124 @@ export function PlayView({
     }
   };
 
-  const customProfiles = config.profiles.filter(
-    (p) => p.id !== "default" && p.id !== "portwatch-lab"
-  );
-  const activePresetMode: "default" | "portwatch-lab" | "custom" =
-    config.active_profile_id === "default"
-      ? "default"
-      : config.active_profile_id === "portwatch-lab"
-      ? "portwatch-lab"
-      : "custom";
+  const isReleaseInstalled =
+    activeRelease != null &&
+    config.builds.some((b) => b.version === activeRelease.tag_name && b.source === "github");
 
-  const handlePresetClick = (mode: "default" | "portwatch-lab" | "custom") => {
-    if (mode === "default" || mode === "portwatch-lab") {
-      onSelectProfile(mode);
-      return;
-    }
-    if (customProfiles.length > 0) {
-      if (activePresetMode !== "custom") {
-        onSelectProfile(customProfiles[0].id);
-      }
-    } else {
-      onNavigate("settings");
-    }
-  };
-
-  const st = statusMeta(processStatus, preflight.ready_to_play);
   const s = config.launch_settings;
-
-  const profileSummary =
+  const summaryParts = [
     s.console_profile === "series-s"
       ? `Series S (${s.series_s_res}p)`
-      : `Series X (${
-          s.resolution === "1080to1440"
-            ? "1080p -> 1440p"
-            : s.resolution === "4k"
-            ? "4K (2160p)"
-            : "1440p Native"
-        })`;
-  const upscalerSummary =
+      : `Series X (${s.resolution === "1080to1440" ? "1080p->1440p" : s.resolution === "4k" ? "4K" : "1440p"})`,
     s.upscaler === "dlss"
-      ? `DLSS ${s.dlss_mode[0]?.toUpperCase() ?? ""}${s.dlss_mode.slice(1)}`
+      ? `DLSS ${s.dlss_mode}`
       : s.upscaler === "fsr"
       ? "FSR"
-      : "Off";
-  const fgSummary =
-    s.frame_gen === "off"
-      ? "Off"
-      : `${s.frame_gen.toUpperCase()} (${s.frame_gen_type.toUpperCase()})`;
+      : "No upscaler",
+    s.frame_gen === "off" ? "FG Off" : `FG ${s.frame_gen}`,
+    s.ray_tracing ? "RT On" : "RT Off",
+    s.fps_limit >= 1000 ? "Uncapped" : `${s.fps_limit} FPS`,
+    s.mouse_keyboard ? "Keyboard + Mouse" : "Controller",
+  ];
 
-  const hasBanners =
-    !preflight.ready_to_play ||
-    Boolean(advisories?.global_banner?.message) ||
-    Boolean(launcherSelfWarning) ||
-    isActiveBuildWarnedOrPrerelease ||
-    config.active_profile_id === "portwatch-lab" ||
-    Boolean(preloadProgress?.active) ||
-    Boolean(buildProgress);
+  const tierLabel =
+    hardware.gpu.vram_tier === "high16_gb_plus"
+      ? "16 GB+ tier"
+      : hardware.gpu.vram_tier === "mid10_to12_gb"
+      ? "10-12 GB tier"
+      : "8 GB tier";
 
   return (
-    <div className="view-shell">
-      {/* Full-Width Architectural Header Band */}
-      <header className="play-header-band">
-        <div className="play-header-left">
-          <div className="play-title-row">
-            <h1 className="play-title">MiniVI</h1>
-            <span className="play-status-inline">
-              <span className={`dot ${st.dot}`} />
-              <span>{st.label}</span>
-            </span>
-          </div>
-          <span className="play-hw-line mono">
-            {hardware.gpu.name} · {hardware.gpu.vram_gb_label} VRAM
+    <>
+      {/* Editorial Full-Bleed Launcher Cover */}
+      <section className="play-cover">
+        <svg
+          className="cover-art"
+          viewBox="0 0 1200 320"
+          preserveAspectRatio="xMidYMid slice"
+          aria-hidden="true"
+        >
+          <rect width="1200" height="320" fill="var(--cover-base)" />
+          <polygon points="0,320 0,210 380,150 760,225 1200,130 1200,320" fill="var(--cover-layer-1)" />
+          <polygon points="0,320 0,260 440,215 880,268 1200,195 1200,320" fill="var(--cover-layer-2)" />
+          <line x1="0" y1="210" x2="380" y2="150" stroke="var(--cover-stroke)" strokeWidth="1" />
+          <line x1="380" y1="150" x2="760" y2="225" stroke="var(--cover-stroke)" strokeWidth="1" />
+          <line x1="760" y1="225" x2="1200" y2="130" stroke="var(--cover-stroke)" strokeWidth="1" />
+          <path
+            d="M930 48 L1012 228 L1042 228 L1124 48 L1085 48 L1027 178 L969 48 Z"
+            fill="rgba(255,255,255,0.035)"
+          />
+        </svg>
+
+        <div className="cover-top">
+          <span className="cover-tag">
+            <span className={`dot ${st.dot}`} />
+            <span>{st.label}</span>
           </span>
-        </div>
 
-        <div className="play-header-right">
-          {activeBuild && (
-            <span className="mono" style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
-              {activeBuild.version}
+          {launcherUpdate?.update_available ? (
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={launcherUpdateProgress != null}
+              onClick={onInstallSelfUpdate}
+              title={
+                launcherUpdate.can_auto_update
+                  ? `Download, verify SHA-256, and restart into v${launcherUpdate.latest_version}`
+                  : `Open release page for v${launcherUpdate.latest_version}`
+              }
+            >
+              {launcherUpdateProgress
+                ? launcherUpdateProgress.message
+                : `Update Launcher to v${launcherUpdate.latest_version}`}
+            </button>
+          ) : (
+            <span className="cover-tag mono">
+              {hardware.gpu.name} · {hardware.gpu.vram_gb_label} ({tierLabel})
             </span>
           )}
-          {isOnLatestRecommended && <span className="tag">Latest</span>}
-          {!isOnLatestRecommended && isActiveBuildPrerelease && (
-            <span className="tag warn">Pre-release</span>
+        </div>
+
+        <div className="cover-hero">
+          <div>
+            <h1 className="cover-title">MiniVI</h1>
+            <div className="cover-meta">
+              <span>{summaryParts.join("  ·  ")}</span>
+              <span className="cover-meta-sep">|</span>
+              <button
+                type="button"
+                className="btn-ghost"
+                style={{
+                  border: "none",
+                  background: "none",
+                  color: "#93c5fd",
+                  cursor: "pointer",
+                  padding: 0,
+                  fontSize: 12.5,
+                }}
+                onClick={() => onNavigate("settings")}
+              >
+                Configure
+              </button>
+            </div>
+          </div>
+
+          {activeBuild && (
+            <div className="mono" style={{ fontSize: 11.5, color: "#8c98ab", textAlign: "right" }}>
+              <div>{activeBuild.version}</div>
+              <div>SHA {activeBuild.sha256.slice(0, 12)}</div>
+            </div>
           )}
         </div>
-      </header>
+      </section>
 
-      {/* Full-Width Docked Launch Bar (Steam / Minecraft Launcher Ergonomics) */}
-      <section className="launch-bar">
-        <div className="launch-bar-left">
+      {/* Docked Launch Bar */}
+      <section className="launch-dock">
+        <div className="launch-dock-controls">
           {isBusy ? (
             <>
               <button type="button" className="play-cta stop" onClick={onStopProcess}>
-                <Square size={15} strokeWidth={1.5} fill="currentColor" />
+                <Square size={14} fill="currentColor" />
                 <span>Stop</span>
               </button>
               {processStatus.phase === "running" && (
@@ -279,9 +312,9 @@ export function PlayView({
                   className="btn"
                   disabled={capturingScreenshot}
                   onClick={onCaptureScreenshot}
-                  title="Capture full-resolution PNG screenshot (or press F12 in-game)"
+                  title="Capture full-resolution PNG screenshot of MiniVI.exe (or press F12 in-game)"
                 >
-                  <Camera size={15} strokeWidth={1.5} />
+                  <Camera size={13} />
                   <span>{capturingScreenshot ? "Saving..." : "F12 Shot"}</span>
                 </button>
               )}
@@ -293,21 +326,21 @@ export function PlayView({
               disabled={!preflight.ready_to_play}
               onClick={onLaunchPlay}
             >
-              <Play size={16} strokeWidth={1.5} fill="currentColor" />
+              <Play size={15} fill="currentColor" />
               <span>Play</span>
             </button>
           )}
 
           <select
-            aria-label="Installed MiniVI version"
+            aria-label="Active build"
             className="select mono"
-            style={{ minWidth: 205 }}
+            style={{ minWidth: 220 }}
             value={config.active_build_id ?? ""}
             onChange={(e) => onSelectBuild(e.target.value)}
             disabled={config.builds.length === 0 || isBusy}
           >
             {config.builds.length === 0 ? (
-              <option value="">No build installed</option>
+              <option value="">No MiniVI.exe selected</option>
             ) : (
               config.builds.map((b) => (
                 <option key={b.id} value={b.id}>
@@ -317,68 +350,53 @@ export function PlayView({
             )}
           </select>
 
-          <span className="launch-divider" aria-hidden="true" />
+          <button
+            type="button"
+            className="btn"
+            onClick={onAddLocalBuild}
+            disabled={isBusy}
+            title="Select a local MiniVI.exe (or legacy victory.exe)"
+          >
+            <FolderOpen size={13} />
+            <span>Local Exe</span>
+          </button>
 
-          <div className="seg" role="group" aria-label="Launch preset">
-            <button
-              type="button"
-              className={activePresetMode === "default" ? "active" : ""}
-              onClick={() => handlePresetClick("default")}
-              disabled={isBusy}
-            >
-              Recommended
-            </button>
-            <button
-              type="button"
-              className={activePresetMode === "portwatch-lab" ? "active" : ""}
-              onClick={() => handlePresetClick("portwatch-lab")}
-              disabled={isBusy}
-            >
-              PortWatch Lab
-            </button>
-            <button
-              type="button"
-              className={activePresetMode === "custom" ? "active" : ""}
-              onClick={() => handlePresetClick("custom")}
-              disabled={isBusy}
-              title={
-                customProfiles.length > 0
-                  ? "Switch to your custom profile"
-                  : "Create a custom profile in Settings"
-              }
-            >
-              Custom
-            </button>
-          </div>
-
-          {activePresetMode === "custom" && customProfiles.length > 0 && (
-            <select
-              aria-label="Custom profile"
-              className="select"
-              value={config.active_profile_id}
-              onChange={(e) => onSelectProfile(e.target.value)}
-              disabled={isBusy}
-            >
-              {customProfiles.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          )}
+          <select
+            aria-label="Launch profile"
+            className="select"
+            style={{ minWidth: 165 }}
+            value={config.active_profile_id}
+            onChange={(e) => onSelectProfile(e.target.value)}
+            disabled={isBusy}
+          >
+            {config.profiles.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
         </div>
 
-        <div className="launch-bar-right">
-          {hasStableUpdate && recommendedRelease && (
-            <button
-              type="button"
-              className="btn"
-              disabled={isBusy || buildProgress != null}
-              onClick={handleSwitchToRecommended}
-              title={`Download and switch to ${recommendedRelease.tag_name}`}
-            >
-              <Download size={14} strokeWidth={1.5} />
-              <span>Update to {recommendedRelease.tag_name}</span>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          {!isActiveBuildWarnedOrPrerelease &&
+            activeBuild?.source === "github" &&
+            recommendedRelease &&
+            !recommendedRelease.prerelease &&
+            !recommendedRelease.warning &&
+            recommendedRelease.tag_name > activeBuild.version && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={isBusy || buildProgress != null}
+                onClick={handleSwitchToRecommended}
+                title={`Update MiniVI.exe to recommended stable release ${recommendedRelease.tag_name}`}
+              >
+                Update to {recommendedRelease.tag_name}
+              </button>
+            )}
+          {!preflight.ready_to_play && (
+            <button type="button" className="btn" onClick={() => onNavigate("setup")}>
+              Finish Setup
             </button>
           )}
           {processStatus.phase === "exited_with_error" && (
@@ -386,150 +404,186 @@ export function PlayView({
               Inspect Crash Log
             </button>
           )}
-          <button
-            type="button"
-            className="btn btn-ghost"
-            onClick={() => onNavigate("settings")}
-            title="Configure graphics and controls"
-          >
-            <SlidersHorizontal size={15} strokeWidth={1.5} />
-            <span>Settings</span>
-          </button>
         </div>
       </section>
 
-      {/* Contextual Action Strips (rendered ONLY when needed) */}
-      {hasBanners && (
-        <div className="banner-stack">
-          {!preflight.ready_to_play && (
-            <div className="notice-strip warn">
-              <div className="notice-body">
-                <span className="notice-title">Finish quick setup to start playing</span>
-                <span className="notice-text">
-                  {!preflight.title_dir_valid && !preflight.build_valid
-                    ? "Select your title folder and download the recommended MiniVI build."
-                    : !preflight.title_dir_valid
-                    ? "Select your title folder (read-only, never modified)."
-                    : "Download the recommended MiniVI.exe build or select a local executable."}
-                </span>
-              </div>
-              <div style={{ display: "flex", gap: 8, flexShrink: 0 }}>
-                {!preflight.title_dir_valid && (
-                  <button type="button" className="btn btn-primary" onClick={onPickTitleDir}>
-                    <FolderOpen size={14} strokeWidth={1.5} />
-                    <span>Select Title Folder</span>
-                  </button>
-                )}
-                {!preflight.build_valid && recommendedRelease && (
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    disabled={isBusy || buildProgress != null}
-                    onClick={() => onInstallRelease(recommendedRelease)}
-                  >
-                    <Download size={14} strokeWidth={1.5} />
-                    <span>Download {recommendedRelease.tag_name}</span>
-                  </button>
-                )}
-                <button type="button" className="btn" onClick={() => onNavigate("files")}>
-                  Files &amp; Runtime
+      {advisories?.global_banner?.message && (
+        <div style={{ padding: "10px 24px 0" }}>
+          <div
+            className={`notice-strip ${
+              advisories.global_banner.severity === "error"
+                ? "err"
+                : advisories.global_banner.severity === "warn"
+                ? "warn"
+                : ""
+            }`}
+            style={{ flexDirection: "column", alignItems: "flex-start", gap: 2 }}
+          >
+            {advisories.global_banner.title && <strong>{advisories.global_banner.title}</strong>}
+            <span style={{ color: "var(--text-secondary)", fontSize: 12 }}>
+              {advisories.global_banner.message}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {launcherSelfWarning && (
+        <div style={{ padding: "10px 24px 0" }}>
+          <div
+            className="notice-strip err"
+            style={{ justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}
+          >
+            <div style={{ display: "flex", flexDirection: "column", gap: 2, flex: 1 }}>
+              <strong>Launcher Advisory (v{launcherVersion})</strong>
+              <span style={{ color: "var(--text-secondary)", fontSize: 12 }}>
+                {launcherSelfWarning}
+              </span>
+            </div>
+            {launcherUpdate?.update_available && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={launcherUpdateProgress != null}
+                onClick={onInstallSelfUpdate}
+              >
+                Update to v{launcherUpdate.latest_version}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {isActiveBuildWarnedOrPrerelease && activeBuild && (
+        <div style={{ padding: "10px 24px 0" }}>
+          <div
+            className={`notice-strip ${activeBuildWarningText ? "err" : "warn"}`}
+            style={{ justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}
+          >
+            <div style={{ display: "flex", flexDirection: "column", gap: 2, flex: 1, minWidth: 260 }}>
+              <strong>
+                {activeBuildWarningText
+                  ? `Warning: Installed build ${activeBuild.version} has a recall / hold-off notice`
+                  : `Caution: Installed build ${activeBuild.version} is marked as a pre-release`}
+              </strong>
+              <span style={{ color: "var(--text-secondary)", fontSize: 12 }}>
+                {activeBuildWarningText ??
+                  "Pre-release builds are not recommended for regular play and may contain regressions."}
+              </span>
+            </div>
+            {recommendedRelease && recommendedRelease.tag_name !== activeBuild.version && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={isBusy || buildProgress != null}
+                onClick={handleSwitchToRecommended}
+              >
+                Switch to Recommended ({recommendedRelease.tag_name})
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {config.active_profile_id === "portwatch-lab" && (
+        <div style={{ padding: "10px 24px 0" }}>
+          <div className="notice-strip" style={{ justifyContent: "space-between", gap: 12 }}>
+            <span>
+              <strong>PortWatch Lab Report</strong> (1440p &rarr; 4K · Quality · Frame Gen Off · F3 FPS Overlay On) — press{" "}
+              <strong className="mono">F12</strong> in-world for a 3840&times;2160 screenshot for{" "}
+              <span className="mono">#evidence</span> (use NVIDIA DSR / AMD VSR + 3840&times;2160 Windows resolution on 1080p/1440p screens).
+            </span>
+          </div>
+        </div>
+      )}
+
+      {preloadProgress?.active && (
+        <div style={{ padding: "12px 24px 0" }}>
+          <PreloadProgressBar
+            progress={preloadProgress}
+            onStop={onStopProcess}
+            onSkip={onSkipWarmup}
+          />
+        </div>
+      )}
+
+      {/* Split Lower Workspace: Releases/Source (Left) + Preflight & Local Builds (Right) */}
+      <div className="play-split">
+        {/* Left Pane: Androtim/MiniVI GitHub Releases (v*) & Source Builder */}
+        <section className="play-pane">
+          <div className="pane-head">
+            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <h2 className="pane-title">Androtim/MiniVI</h2>
+              <div className="seg">
+                <button
+                  type="button"
+                  className={paneMode === "releases" ? "active" : ""}
+                  onClick={() => setPaneMode("releases")}
+                >
+                  Releases (v*)
+                </button>
+                <button
+                  type="button"
+                  className={paneMode === "source" ? "active" : ""}
+                  onClick={() => setPaneMode("source")}
+                >
+                  Source
                 </button>
               </div>
             </div>
-          )}
 
-          {advisories?.global_banner?.message && (
-            <div
-              className={`notice-strip ${
-                advisories.global_banner.severity === "error"
-                  ? "err"
-                  : advisories.global_banner.severity === "warn"
-                  ? "warn"
-                  : ""
-              }`}
-            >
-              <div className="notice-body">
-                {advisories.global_banner.title && (
-                  <span className="notice-title">{advisories.global_banner.title}</span>
-                )}
-                <span className="notice-text">{advisories.global_banner.message}</span>
-              </div>
-            </div>
-          )}
-
-          {launcherSelfWarning && (
-            <div className="notice-strip err">
-              <div className="notice-body">
-                <span className="notice-title">Launcher Advisory (v{launcherVersion})</span>
-                <span className="notice-text">{launcherSelfWarning}</span>
-              </div>
-              {launcherUpdate?.update_available && (
+            {paneMode === "releases" ? (
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={onFetchReleases}
+                disabled={releasesLoading}
+              >
+                {releasesLoading ? "Checking..." : "Refresh"}
+              </button>
+            ) : (
+              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <select
+                  aria-label="Build profile"
+                  className="select"
+                  value={buildProfile}
+                  onChange={(e) => setBuildProfile(e.target.value as "release" | "diag")}
+                  disabled={isBusy}
+                >
+                  <option value="release">Release</option>
+                  <option value="diag">Diagnostics</option>
+                </select>
                 <button
                   type="button"
                   className="btn btn-primary"
-                  disabled={launcherUpdateProgress != null}
-                  onClick={onInstallSelfUpdate}
+                  disabled={!toolchain.ready_to_build || isBusy || buildProgress != null}
+                  onClick={() => onBuildFromSource(buildProfile)}
                 >
-                  Update to v{launcherUpdate.latest_version}
+                  {toolchain.source_cloned ? "Pull & Build" : "Clone & Build"}
                 </button>
-              )}
-            </div>
-          )}
-
-          {isActiveBuildWarnedOrPrerelease && activeBuild && (
-            <div className={`notice-strip ${activeBuildWarningText ? "err" : "warn"}`}>
-              <div className="notice-body">
-                <span className="notice-title">
-                  {activeBuildWarningText
-                    ? `Hold-off notice on ${activeBuild.version}`
-                    : `Pre-release build active (${activeBuild.version})`}
-                </span>
-                <span className="notice-text">
-                  {activeBuildWarningText ??
-                    "Pre-release builds are not recommended for regular play and may contain regressions."}
-                </span>
-              </div>
-              {recommendedRelease && recommendedRelease.tag_name !== activeBuild.version && (
                 <button
                   type="button"
-                  className="btn"
-                  disabled={isBusy || buildProgress != null}
-                  onClick={handleSwitchToRecommended}
+                  className="btn btn-ghost"
+                  onClick={onFetchCommits}
+                  disabled={commitsLoading}
                 >
-                  Switch to {recommendedRelease.tag_name}
+                  {commitsLoading ? "..." : "Refresh"}
                 </button>
-              )}
-            </div>
-          )}
-
-          {config.active_profile_id === "portwatch-lab" && (
-            <div className="notice-strip">
-              <div className="notice-body">
-                <span className="notice-title">PortWatch Lab preset active</span>
-                <span className="notice-text">
-                  1440p to 4K, Quality upscaler, Frame Gen Off, Fullscreen, F3 overlay On. Press{" "}
-                  <span className="mono">F12</span> in-world for a 3840x2160 capture (enable DSR/VSR
-                  on 1080p/1440p screens).
-                </span>
               </div>
-            </div>
-          )}
-
-          {preloadProgress?.active && (
-            <PreloadProgressBar
-              progress={preloadProgress}
-              onStop={onStopProcess}
-              onSkip={onSkipWarmup}
-            />
-          )}
+            )}
+          </div>
 
           {buildProgress && (
-            <div className="preload-banner">
-              <div className="preload-banner-top">
-                <span className="preload-banner-title">{buildProgress.message}</span>
-                <span className="preload-banner-stats mono">
-                  <strong>{Math.round(buildProgress.percent)}%</strong>
-                </span>
+            <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  fontSize: 12,
+                  color: "var(--text-secondary)",
+                }}
+              >
+                <span>{buildProgress.message}</span>
+                <span className="mono">{Math.round(buildProgress.percent)}%</span>
               </div>
               <div className="progress-bar">
                 <div
@@ -539,197 +593,376 @@ export function PlayView({
               </div>
             </div>
           )}
-        </div>
-      )}
 
-      {/* Full-Width 2-Column Content Area: Patch Notes (Left) + At-a-Glance Setup (Right) */}
-      <div className="split-grid wide-left">
-        {/* Left Main Column: Formatted Release Notes */}
-        <section className="split-pane">
-          <div className="section-block">
-            <div className="section-heading">
-              <span>
-                {featuredRelease
-                  ? `What's New · ${featuredRelease.tag_name}`
-                  : "Release Notes"}
-              </span>
-              <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-                {featuredRelease && (
-                  <button
-                    type="button"
-                    className="link-btn"
-                    onClick={() => onOpenExternalUrl(featuredRelease.html_url)}
-                  >
-                    <span>GitHub</span>
-                    <ExternalLink size={12} strokeWidth={1.5} />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="link-btn"
-                  onClick={() => onNavigate("versions")}
-                >
-                  <span>All Versions</span>
-                  <ArrowRight size={13} strokeWidth={1.5} />
-                </button>
-              </div>
-            </div>
-
-            {featuredRelease ? (
-              <>
-                <div
-                  className="mono"
-                  style={{
-                    fontSize: 11.5,
-                    color: "var(--text-muted)",
-                    display: "flex",
-                    gap: 14,
-                    flexWrap: "wrap",
-                    paddingBottom: 6,
-                    borderBottom: "1px solid var(--border)",
-                  }}
-                >
-                  {featuredRelease.published_at && (
-                    <span>Published {featuredRelease.published_at.slice(0, 10)}</span>
-                  )}
-                  {featuredRelease.exe_asset && (
-                    <span>
-                      {featuredRelease.exe_asset.name} (
-                      {(featuredRelease.exe_asset.size_bytes / (1024 * 1024)).toFixed(1)} MB)
-                    </span>
-                  )}
-                  <span>
-                    {featuredRelease.sha256_asset || featuredRelease.exe_asset?.sha256_hint
-                      ? "SHA-256 verified"
-                      : "Unverified"}
-                  </span>
+          {paneMode === "releases" ? (
+            <>
+              {releasesError && (
+                <div style={{ fontSize: 12, color: "var(--warn)" }}>
+                  Could not check GitHub Releases ({releasesError}).
                 </div>
-                <ReleaseNotes
-                  body={featuredRelease.body}
-                  onOpenExternalUrl={onOpenExternalUrl}
-                />
-              </>
-            ) : (
-              <p className="notes-p" style={{ color: "var(--text-muted)" }}>
-                {releasesLoading
-                  ? "Checking Androtim/MiniVI for published releases..."
-                  : "No release notes loaded yet. Open Versions to download a release or build from source."}
-              </p>
-            )}
-          </div>
-        </section>
+              )}
 
-        {/* Right Side Column: Launch Setup & Readiness At a Glance */}
-        <section className="split-pane muted-bg">
-          <div className="section-block">
-            <div className="section-heading">
-              <span>Launch Setup</span>
-              <button
-                type="button"
-                className="link-btn"
-                onClick={() => onNavigate("settings")}
-              >
-                <span>Configure</span>
-                <ArrowRight size={13} strokeWidth={1.5} />
-              </button>
-            </div>
-            <div className="kv-list">
-              <div className="kv-row">
-                <span className="kv-label">Profile</span>
-                <span className="kv-value mono">{profileSummary}</span>
-              </div>
-              <div className="kv-row">
-                <span className="kv-label">Upscaler</span>
-                <span className="kv-value">{upscalerSummary}</span>
-              </div>
-              <div className="kv-row">
-                <span className="kv-label">Frame Generation</span>
-                <span className="kv-value">{fgSummary}</span>
-              </div>
-              <div className="kv-row">
-                <span className="kv-label">Ray Tracing</span>
-                <span className="kv-value">{s.ray_tracing ? "On" : "Off"}</span>
-              </div>
-              <div className="kv-row">
-                <span className="kv-label">Controls</span>
-                <span className="kv-value">
-                  {s.mouse_keyboard ? "Keyboard + Mouse" : "Controller"}
-                </span>
-              </div>
-              <div className="kv-row">
-                <span className="kv-label">FPS Cap</span>
-                <span className="kv-value mono">
-                  {s.fps_limit >= 1000 ? "Uncapped" : `${s.fps_limit} FPS`}
-                </span>
-              </div>
-              <div className="kv-row">
-                <span className="kv-label">Display</span>
-                <span className="kv-value">{s.fullscreen ? "Fullscreen" : "Windowed"}</span>
-              </div>
-            </div>
-          </div>
-
-          <div className="section-block">
-            <div className="section-heading">
-              <span>System Readiness</span>
-              <button
-                type="button"
-                className="link-btn"
-                onClick={() => onNavigate("files")}
-              >
-                <span>Files &amp; Runtime</span>
-                <ArrowRight size={13} strokeWidth={1.5} />
-              </button>
-            </div>
-            <div className="kv-list">
-              {preflight.items.map((item) => {
-                const dot =
-                  item.status === "ok"
-                    ? "ok"
-                    : item.status === "missing" || item.status === "corrupt"
-                    ? "err"
-                    : item.status === "warning"
-                    ? "warn"
-                    : "";
-                const label =
-                  item.status === "ok"
-                    ? "Ready"
-                    : item.status === "optional"
-                    ? "Optional"
-                    : item.status === "warning"
-                    ? "Recommended"
-                    : item.status === "corrupt"
-                    ? "Corrupt"
-                    : "Missing";
-                return (
-                  <div key={item.id} className="kv-row">
-                    <span
-                      className="kv-label"
-                      style={{ display: "inline-flex", alignItems: "center", gap: 8 }}
+              {activeRelease ? (
+                <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <select
+                      aria-label="Release version"
+                      className="select mono"
+                      style={{ minWidth: 225 }}
+                      value={activeRelease.tag_name}
+                      onChange={(e) => setSelectedTag(e.target.value)}
                     >
-                      <span className={`dot ${dot}`} />
-                      <span>{item.label}</span>
-                    </span>
-                    <span
-                      className="kv-value"
+                      {effectiveReleases.map((r) => {
+                        const isRec = recommendedRelease?.tag_name === r.tag_name;
+                        const suffix = isRec
+                          ? " (recommended)"
+                          : r.warning
+                          ? " (warning)"
+                          : r.prerelease
+                          ? " (pre-release)"
+                          : "";
+                        return (
+                          <option key={r.tag_name} value={r.tag_name}>
+                            {r.tag_name}
+                            {suffix}
+                          </option>
+                        );
+                      })}
+                    </select>
+
+                    <button
+                      type="button"
+                      className={
+                        activeRelease.prerelease || activeRelease.warning ? "btn" : "btn btn-primary"
+                      }
+                      disabled={!activeRelease.exe_asset || isBusy || buildProgress != null}
+                      onClick={() => onInstallRelease(activeRelease)}
+                    >
+                      {isReleaseInstalled
+                        ? `Reinstall ${activeRelease.tag_name}`
+                        : `Download ${activeRelease.exe_asset?.name ?? "MiniVI.exe"}`}
+                    </button>
+
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      onClick={() => onOpenExternalUrl(activeRelease.html_url)}
+                    >
+                      Release Notes
+                    </button>
+                  </div>
+
+                  {(activeRelease.warning || activeRelease.prerelease) && (
+                    <div
+                      className={`notice-strip ${activeRelease.warning ? "err" : "warn"}`}
                       style={{
-                        color:
-                          item.status === "missing" || item.status === "corrupt"
-                            ? "var(--err)"
-                            : item.status === "ok"
-                            ? "var(--text-primary)"
-                            : "var(--text-secondary)",
+                        flexDirection: "column",
+                        alignItems: "flex-start",
+                        gap: 6,
                       }}
                     >
-                      {label}
+                      <strong>
+                        {activeRelease.warning
+                          ? `Hold Off / Warning on ${activeRelease.tag_name}`
+                          : `Pre-release build (${activeRelease.tag_name})`}
+                      </strong>
+                      <span style={{ color: "var(--text-secondary)", fontSize: 12 }}>
+                        {activeRelease.warning ??
+                          "This release is marked as a pre-release and is not auto-recommended."}
+                      </span>
+                      {recommendedRelease &&
+                        recommendedRelease.tag_name !== activeRelease.tag_name && (
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            style={{ height: 26, padding: "0 10px", fontSize: 11.5 }}
+                            disabled={isBusy || buildProgress != null}
+                            onClick={handleSwitchToRecommended}
+                          >
+                            Switch to Recommended ({recommendedRelease.tag_name})
+                          </button>
+                        )}
+                    </div>
+                  )}
+
+                  <div
+                    className="mono"
+                    style={{
+                      fontSize: 11.5,
+                      color: "var(--text-secondary)",
+                      display: "flex",
+                      gap: 12,
+                      flexWrap: "wrap",
+                    }}
+                  >
+                    <span>
+                      Asset:{" "}
+                      {activeRelease.exe_asset
+                        ? `${activeRelease.exe_asset.name} (${(
+                            activeRelease.exe_asset.size_bytes /
+                            (1024 * 1024)
+                          ).toFixed(1)} MB)`
+                        : "Missing MiniVI.exe"}
                     </span>
+                    <span>
+                      Checksum:{" "}
+                      {activeRelease.sha256_asset
+                        ? activeRelease.sha256_asset.name
+                        : activeRelease.exe_asset?.sha256_hint
+                        ? "GitHub SHA-256 digest"
+                        : "Unverified"}
+                    </span>
+                    {activeRelease.published_at && (
+                      <span>{activeRelease.published_at.slice(0, 10)}</span>
+                    )}
                   </div>
-                );
-              })}
-            </div>
+
+                  {activeRelease.body && (
+                    <div
+                      style={{
+                        fontSize: 12.5,
+                        color: "var(--text-secondary)",
+                        borderTop: "1px solid var(--border)",
+                        paddingTop: 9,
+                        maxHeight: 155,
+                        overflowY: "auto",
+                        whiteSpace: "pre-wrap",
+                        userSelect: "text",
+                      }}
+                    >
+                      {activeRelease.body.trim()}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                !releasesLoading &&
+                !releasesError && (
+                  <div className="flat-list">
+                    <div className="flat-row">
+                      <div className="flat-row-main">
+                        <span className="flat-row-title">
+                          No published v* releases yet on Androtim/MiniVI
+                        </span>
+                        <span className="flat-row-sub">
+                          Switch to Source to compile MiniVI.exe locally, or pick a local executable above.
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => setPaneMode("source")}
+                      >
+                        Build Source
+                      </button>
+                    </div>
+                  </div>
+                )
+              )}
+            </>
+          ) : (
+            <>
+              {!toolchain.ready_to_build && (
+                <div className="notice-strip warn">
+                  <span>
+                    Build tools missing ({toolchain.linker_kind === "missing" ? "C++ linker" : "Git/Rust"}).{" "}
+                    <button
+                      type="button"
+                      className="btn-ghost"
+                      style={{
+                        border: "none",
+                        background: "none",
+                        color: "var(--accent)",
+                        cursor: "pointer",
+                        padding: 0,
+                        textDecoration: "underline",
+                      }}
+                      onClick={() =>
+                        onOpenExternalUrl(
+                          !toolchain.git_available
+                            ? "https://git-scm.com/download/win"
+                            : !toolchain.cargo_available
+                            ? "https://rustup.rs/"
+                            : "https://visualstudio.microsoft.com/visual-cpp-build-tools/"
+                        )
+                      }
+                    >
+                      Install prerequisite
+                    </button>
+                  </span>
+                  <button type="button" className="btn" onClick={onRefreshToolchain}>
+                    Recheck
+                  </button>
+                </div>
+              )}
+
+              {commitsError && (
+                <div style={{ fontSize: 12, color: "var(--warn)" }}>
+                  Could not reach GitHub commits API ({commitsError}).
+                </div>
+              )}
+
+              <div className="flat-list">
+                {commits.length === 0 && !commitsLoading ? (
+                  <div className="flat-row">
+                    <span className="flat-row-sub">No recent commits loaded.</span>
+                  </div>
+                ) : (
+                  commits.slice(0, 6).map((c) => (
+                    <div key={c.sha} className="flat-row">
+                      <div
+                        className="flat-row-main"
+                        style={{ flexDirection: "row", alignItems: "center", gap: 9 }}
+                      >
+                        <button
+                          type="button"
+                          className="mono"
+                          style={{
+                            border: "none",
+                            background: "none",
+                            color: "var(--accent)",
+                            cursor: "pointer",
+                            padding: 0,
+                            fontSize: 12,
+                            flexShrink: 0,
+                          }}
+                          onClick={() => onOpenExternalUrl(c.html_url)}
+                          title="Open commit on GitHub"
+                        >
+                          {c.short_sha}
+                        </button>
+                        <span className="flat-row-title">{c.message}</span>
+                      </div>
+                      <span
+                        className="mono"
+                        style={{ fontSize: 11.5, color: "var(--text-muted)", flexShrink: 0 }}
+                      >
+                        {c.date.slice(0, 10)}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div
+                className="mono"
+                style={{
+                  fontSize: 11.5,
+                  color: "var(--text-muted)",
+                  display: "flex",
+                  justifyContent: "space-between",
+                }}
+              >
+                <span>
+                  Local toolchain: {toolchain.git_available ? "git" : "no git"} ·{" "}
+                  {toolchain.cargo_available ? "cargo" : "no cargo"} · {toolchain.linker_kind}
+                </span>
+                {latestCommit && <span>HEAD {latestCommit.short_sha}</span>}
+              </div>
+            </>
+          )}
+        </section>
+
+        {/* Right Pane: Preflight Summary & Registered Builds */}
+        <section className="play-pane">
+          <div className="pane-head">
+            <h2 className="pane-title">Preflight</h2>
+            <button type="button" className="btn btn-ghost" onClick={() => onNavigate("setup")}>
+              Manage
+            </button>
           </div>
+
+          <div className="flat-list">
+            {preflight.items.map((item) => {
+              const dot =
+                item.status === "ok"
+                  ? "ok"
+                  : item.status === "missing" || item.status === "corrupt"
+                  ? "err"
+                  : item.status === "warning"
+                  ? "warn"
+                  : "";
+              return (
+                <div key={item.id} className="flat-row">
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                    <span className={`dot ${dot}`} />
+                    <span className="flat-row-title">{item.label}</span>
+                  </div>
+                  <span
+                    style={{
+                      fontSize: 12,
+                      color:
+                        item.status === "missing" || item.status === "corrupt"
+                          ? "var(--err)"
+                          : "var(--text-secondary)",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {item.status === "ok"
+                      ? "Ready"
+                      : item.status === "optional"
+                      ? "Optional"
+                      : item.status === "warning"
+                      ? "Recommended"
+                      : item.status === "corrupt"
+                      ? "Corrupt"
+                      : "Missing"}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+
+          {config.builds.length > 0 && (
+            <>
+              <div className="pane-head" style={{ marginTop: 6 }}>
+                <h2 className="pane-title">Installed Builds</h2>
+                <span className="mono" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                  {config.builds.length}
+                </span>
+              </div>
+              <div className="flat-list">
+                {config.builds.map((b) => {
+                  const isActive = b.id === config.active_build_id;
+                  return (
+                    <div key={b.id} className="flat-row">
+                      <div className="flat-row-main">
+                        <span className="flat-row-title">
+                          {isActive ? "● " : ""}
+                          {b.name}
+                        </span>
+                        <span className="flat-row-sub mono">
+                          {b.version} · {b.sha256.slice(0, 10)}
+                        </span>
+                      </div>
+                      <div style={{ display: "flex", gap: 4 }}>
+                        {!isActive && (
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={() => onSelectBuild(b.id)}
+                            disabled={isBusy}
+                          >
+                            Use
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          onClick={() => onRemoveBuild(b.id)}
+                          disabled={isBusy}
+                          title="Remove from list"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
         </section>
       </div>
-    </div>
+    </>
   );
 }

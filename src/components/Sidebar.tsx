@@ -1,13 +1,12 @@
 import {
   Download,
   FileText,
-  FolderOpen,
-  Layers,
   Moon,
   Play,
   RefreshCw,
   SlidersHorizontal,
   Sun,
+  Wrench,
 } from "lucide-react";
 import type {
   LauncherUpdateInfo,
@@ -24,7 +23,6 @@ interface SidebarProps {
   onToggleTheme: () => void;
   preflight: PreflightReport;
   processStatus: ProcessStatusPayload;
-  hasMiniViUpdate: boolean;
   launcherVersion: string;
   launcherUpdate: LauncherUpdateInfo | null;
   launcherUpdateProgress: LauncherUpdateProgress | null;
@@ -40,7 +38,6 @@ export function Sidebar({
   onToggleTheme,
   preflight,
   processStatus,
-  hasMiniViUpdate,
   launcherVersion,
   launcherUpdate,
   launcherUpdateProgress,
@@ -58,30 +55,23 @@ export function Sidebar({
     label: string;
     icon: typeof Play;
     count?: string;
-    countClass?: string;
+    isErr?: boolean;
   }[] = [
     { id: "play", label: "Play", icon: Play },
     {
-      id: "versions",
-      label: "Versions",
-      icon: Layers,
-      count: hasMiniViUpdate ? "New" : undefined,
-      countClass: "accent",
+      id: "setup",
+      label: "Setup",
+      icon: Wrench,
+      count: missingCount > 0 ? String(missingCount) : undefined,
+      isErr: !preflight.ready_to_play,
     },
     { id: "settings", label: "Settings", icon: SlidersHorizontal },
     {
-      id: "files",
-      label: "Files & Runtime",
-      icon: FolderOpen,
-      count: missingCount > 0 ? String(missingCount) : undefined,
-      countClass: !preflight.ready_to_play ? "err" : "",
-    },
-    {
       id: "logs",
-      label: "Logs & Reports",
+      label: "Console & Logs",
       icon: FileText,
       count: hasRunError ? "!" : undefined,
-      countClass: "err",
+      isErr: true,
     },
   ];
 
@@ -91,24 +81,32 @@ export function Sidebar({
         <div className="rail-logo" aria-hidden="true">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
             <path
-              d="M5 5.5L10.8 18.5H13.2L19 5.5H16.2L12 15L7.8 5.5H5Z"
-              fill="var(--text-primary)"
+              d="M4.5 5.5L10.8 19H13.2L19.5 5.5H16.4L12 15.3L7.6 5.5H4.5Z"
+              fill="var(--accent)"
             />
+            <rect x="4.5" y="5.5" width="3.1" height="2.2" fill="var(--text-primary)" />
           </svg>
         </div>
-        <div className="rail-brand-text">
+        <div>
           <div className="rail-name">MiniVI</div>
-          <div className="rail-ver-row">
+          <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
             <span className="rail-ver mono">v{launcherVersion}</span>
             <button
               type="button"
-              className="rail-ver-btn"
               onClick={onCheckSelfUpdate}
               disabled={checkingUpdate || launcherUpdateProgress != null}
               title="Check for MiniVI Launcher updates"
-              aria-label="Check for updates"
+              style={{
+                border: "none",
+                background: "transparent",
+                color: "var(--text-muted)",
+                cursor: "pointer",
+                padding: 2,
+                display: "inline-flex",
+                alignItems: "center",
+              }}
             >
-              <RefreshCw size={12} strokeWidth={1.5} />
+              <RefreshCw size={11} />
             </button>
           </div>
         </div>
@@ -125,11 +123,11 @@ export function Sidebar({
               onClick={() => onSelectTab(item.id)}
             >
               <span className="rail-btn-left">
-                <Icon size={16} strokeWidth={1.5} />
+                <Icon size={15} strokeWidth={1.85} />
                 <span>{item.label}</span>
               </span>
               {item.count && (
-                <span className={`rail-count mono ${item.countClass ?? ""}`}>
+                <span className={`rail-count mono ${item.isErr ? "err" : ""}`}>
                   {item.count}
                 </span>
               )}
@@ -139,17 +137,23 @@ export function Sidebar({
       </nav>
 
       {launcherUpdate?.update_available && (
-        <div className="rail-update-wrap">
+        <div style={{ padding: "0 10px 8px" }}>
           <button
             type="button"
             className="btn btn-primary"
-            style={{ width: "100%" }}
+            style={{
+              width: "100%",
+              justifyContent: "center",
+              gap: 6,
+              fontSize: 12,
+              padding: "6px 8px",
+            }}
             disabled={launcherUpdateProgress != null}
             onClick={onInstallSelfUpdate}
             title={`Download, verify SHA-256, and restart into v${launcherUpdate.latest_version}`}
           >
-            <Download size={14} strokeWidth={1.5} />
-            <span className="num">
+            <Download size={13} />
+            <span>
               {launcherUpdateProgress
                 ? `${Math.round(launcherUpdateProgress.percent)}% · ${
                     launcherUpdateProgress.stage === "verifying"
@@ -170,14 +174,9 @@ export function Sidebar({
           type="button"
           className="icon-btn"
           onClick={onToggleTheme}
-          title={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
-          aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+          title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
         >
-          {theme === "dark" ? (
-            <Sun size={16} strokeWidth={1.5} />
-          ) : (
-            <Moon size={16} strokeWidth={1.5} />
-          )}
+          {theme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
         </button>
       </div>
     </aside>
