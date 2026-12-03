@@ -100,7 +100,7 @@ export function SetupView({
       {/* Title Folder / Executable */}
       <section className="section-block">
         <div className="section-heading">
-          <span>Title Directory / Executable (auto-detects MicrosoftGame.config or pick any non-MiniVI .exe — never modified)</span>
+          <span>Title Folder</span>
           <span style={{ color: preflight.title_dir_valid ? "var(--ok)" : "var(--warn)" }}>
             {preflight.title_dir_valid ? "Verified" : "Not selected"}
           </span>
@@ -125,6 +125,9 @@ export function SetupView({
             Pick .exe...
           </button>
         </div>
+        <span className="flat-row-sub">
+          Read-only — auto-detects MicrosoftGame.config or pick a title .exe directly.
+        </span>
       </section>
 
       {/* Runtime Dependencies Table */}

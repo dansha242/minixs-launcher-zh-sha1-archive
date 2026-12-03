@@ -773,7 +773,7 @@ fn spawn_managed_process_inner(
 
         let auto_launch_next: Option<PendingPlayLaunch>;
         let mut finished_lab_run: Option<(String, Option<i32>)> = None;
-        let mut finished_play_session: Option<(ActivePlaySession, Option<i32>)> = None;
+        let mut finished_play_session: Option<(ActivePlaySession, Option<i32>, String)> = None;
         {
             let mut guard = runner.lock().await;
             guard.active_pid = None;
@@ -831,7 +831,19 @@ fn spawn_managed_process_inner(
                     finished_lab_run = Some((run_id, exit_code));
                 }
                 if let Some(session) = guard.active_play_session.take() {
-                    finished_play_session = Some((session, exit_code));
+                    let stderr_tail = guard
+                        .session_logs
+                        .iter()
+                        .rev()
+                        .filter(|l| l.stream == "stderr")
+                        .take(40)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .map(|l| l.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    finished_play_session = Some((session, exit_code, stderr_tail));
                 }
 
                 let end_line = ProcessLogLine {
@@ -871,19 +883,32 @@ fn spawn_managed_process_inner(
             let _ = app.emit("lab-runs-updated", ());
         }
 
-        if let Some((session, exit_code)) = finished_play_session {
+        if let Some((session, exit_code, stderr_tail)) = finished_play_session {
             let ended_at = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(session.started_at);
             let latest_cfg = crate::config::load_config_from(&crate::config::config_file_path());
             if latest_cfg.telemetry_opt_in == Some(true) {
+                let data_dir_path = latest_cfg
+                    .launch_settings
+                    .data_dir
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(std::path::PathBuf::from);
                 let metrics = crate::telemetry::collect_session_exit_metrics(
                     &victory_home,
+                    data_dir_path.as_deref(),
                     session.started_at,
                     ended_at.max(session.started_at),
                     exit_code,
                     session.killed_by_user,
+                    if stderr_tail.trim().is_empty() {
+                        None
+                    } else {
+                        Some(stderr_tail.as_str())
+                    },
                     finalized_lab_record.as_ref(),
                 );
                 crate::telemetry::dispatch_game_exit_telemetry(

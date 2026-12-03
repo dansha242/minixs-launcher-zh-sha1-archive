@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use crate::config::LauncherConfig;
 use crate::hardware::{classify_preset_slug, classify_rt_mode, HardwareInfo};
 use crate::lab_runs::{find_session_play_log, parse_run_log, LabRunRecord};
+use crate::logs::{filter_crashes_log_since, find_latest_crashes_log};
 
 /// Compiled-in default telemetry/presence endpoint (overridable at build time via
 /// `MINIVI_TELEMETRY_ENDPOINT`, or at runtime in Settings -> Telemetry Endpoint URL).
@@ -60,6 +61,8 @@ pub struct SessionExitMetrics {
     pub dred_count: Option<u64>,
     pub device_removed_count: Option<u64>,
     pub fatal_error_count: Option<u64>,
+    pub crash_kind: Option<String>,
+    pub crash_sig: Option<String>,
 }
 
 /// Strict zero-PII payload sent to `POST /ping`.
@@ -136,6 +139,10 @@ pub struct TelemetryPayload {
     pub device_removed_count: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fatal_error_count: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crash_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crash_sig: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -386,6 +393,8 @@ pub fn build_presence_payload(
         dred_count: None,
         device_removed_count: None,
         fatal_error_count: None,
+        crash_kind: None,
+        crash_sig: None,
     }
 }
 
@@ -465,6 +474,8 @@ pub fn build_full_telemetry_payload(
         dred_count: None,
         device_removed_count: None,
         fatal_error_count: None,
+        crash_kind: None,
+        crash_sig: None,
     }
 }
 
@@ -491,20 +502,275 @@ pub fn classify_exit_status(
     }
 }
 
-/// Collects anonymous post-session performance, VRAM/RAM, and stability summary metrics from a
-/// finalized `LabRunRecord` (if available, preserving PresentMon CSV overrides) or directly by
-/// parsing the session's `minivi-play-*.log` via `lab_runs::parse_run_log()`.
+/// Allowed lowercase `crash_kind` buckets accepted by the Cloudflare telemetry backend.
+const VALID_CRASH_KINDS: &[&str] = &[
+    "device_hung",
+    "device_removed",
+    "dred",
+    "oom",
+    "access_violation",
+    "dstorage_corrupt",
+    "pso_fail",
+    "panic",
+    "unknown",
+];
+
+fn sanitize_crash_sig(raw: &str) -> Option<String> {
+    // Strip any path segments before passing through general zero-PII sanitization.
+    let no_paths = raw.replace(['\\', '/'], " ");
+    let cleaned = sanitize_telemetry_field(&no_paths, 96);
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
+
+fn normalize_module_basename(raw_mod: &str) -> String {
+    let base = raw_mod
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(raw_mod)
+        .trim_matches(|c: char| matches!(c, '"' | '\'' | '(' | ')' | '[' | ']' | ',' | ':'));
+    let lower = base.to_ascii_lowercase();
+    if lower.starts_with("victory-image-")
+        || lower.starts_with("minivi")
+        || lower.starts_with("victory.")
+        || lower == "victory.exe"
+    {
+        "title".to_owned()
+    } else if lower.ends_with(".dll") || lower.ends_with(".exe") || lower.ends_with(".sys") {
+        lower
+    } else {
+        "title".to_owned()
+    }
+}
+
+/// Extracts a zero-PII `(crash_kind, crash_sig)` pair from session diagnostic sources
+/// (`crashes.log`, `minivi-play-*.log`, and `stderr`). Never emits local paths, usernames,
+/// drive letters, or raw log dumps.
+pub fn extract_crash_diagnostics(
+    crashes_log: Option<&str>,
+    play_log: Option<&str>,
+    stderr_tail: Option<&str>,
+    exit_code: Option<i32>,
+    dred_count: u64,
+    device_removed_count: u64,
+) -> (String, String) {
+    static DRED_OP_RE: OnceLock<Regex> = OnceLock::new();
+    static DSTORAGE_HEX_RE: OnceLock<Regex> = OnceLock::new();
+    static EXC_CODE_RE: OnceLock<Regex> = OnceLock::new();
+    static MOD_OFFSET_RE: OnceLock<Regex> = OnceLock::new();
+    static AT_OFFSET_RE: OnceLock<Regex> = OnceLock::new();
+    static PANIC_LOC_RE: OnceLock<Regex> = OnceLock::new();
+
+    let dred_op_re = DRED_OP_RE.get_or_init(|| {
+        Regex::new(r"(?i)dred[^\r\n]*?(?:\bop\s*[=:]\s*|breadcrumb\s*[=:]\s*|last\s+completed(?:\s+op)?\s*[=:]\s*)([a-z0-9_]+)")
+            .expect("valid dred op regex")
+    });
+    let dstorage_hex_re = DSTORAGE_HEX_RE.get_or_init(|| {
+        Regex::new(r"(?i)(?:dstorage|directstorage)[^\r\n]{0,120}?(0x[0-9a-f]{8})")
+            .expect("valid dstorage hex regex")
+    });
+    let exc_code_re = EXC_CODE_RE.get_or_init(|| {
+        Regex::new(r"(?i)(0xc[0-9a-f]{7})").expect("valid exception code regex")
+    });
+    let mod_offset_re = MOD_OFFSET_RE.get_or_init(|| {
+        Regex::new(r"(?i)([a-z0-9_./\\:-]+\.(?:dll|exe|sys))\s*\+\s*(0x[0-9a-f]+)")
+            .expect("valid module+offset regex")
+    });
+    let at_offset_re = AT_OFFSET_RE.get_or_init(|| {
+        Regex::new(r"(?i)(?:@|\bat\b|\+)\s*(0x[0-9a-f]{4,16})").expect("valid offset regex")
+    });
+    let panic_loc_re = PANIC_LOC_RE.get_or_init(|| {
+        Regex::new(r"(?i)panicked\s+at[^\r\n]*?([a-z0-9_.-]+\.rs):(\d+)")
+            .expect("valid panic location regex")
+    });
+
+    // Combine sources prioritizing crashes.log -> play log -> stderr
+    let mut combined = String::new();
+    for src in [crashes_log, play_log, stderr_tail].into_iter().flatten() {
+        if !src.trim().is_empty() {
+            if !combined.is_empty() {
+                combined.push('\n');
+            }
+            combined.push_str(src);
+        }
+    }
+    let lower = combined.to_ascii_lowercase();
+
+    // 1. DRED specific breadcrumb/op
+    if let Some(c) = dred_op_re.captures(&combined) {
+        let op = c[1].to_ascii_lowercase();
+        let sig = sanitize_crash_sig(&format!("dred:{op}")).unwrap_or_else(|| "dred:fault".to_owned());
+        return ("dred".to_owned(), sig);
+    }
+
+    // 2. DXGI Device Hung (0x887A0006)
+    if lower.contains("0x887a0006")
+        || lower.contains("dxgi_error_device_hung")
+        || lower.contains("device hung")
+    {
+        return ("device_hung".to_owned(), "0x887a0006".to_owned());
+    }
+
+    // 3. DXGI Device Removed / Reset (0x887A0005 / 0x887A0007)
+    if lower.contains("0x887a0007") || lower.contains("dxgi_error_device_reset") {
+        return ("device_removed".to_owned(), "0x887a0007".to_owned());
+    }
+    if lower.contains("0x887a0005")
+        || lower.contains("dxgi_error_device_removed")
+        || lower.contains("device removed")
+        || device_removed_count > 0
+    {
+        return ("device_removed".to_owned(), "0x887a0005".to_owned());
+    }
+
+    // 4. DRED counter without explicit op name
+    if dred_count > 0 || lower.contains("dred page fault") || lower.contains("dred breadcrumb") {
+        return ("dred".to_owned(), "dred:page_fault".to_owned());
+    }
+
+    // 5. DirectStorage decompression / IO corruption
+    if lower.contains("dstorage") || lower.contains("directstorage") {
+        let is_dstorage_err = lower.contains("0x8007000d")
+            || lower.contains("0x8924")
+            || lower.contains("corrupt")
+            || lower.contains("decompress")
+            || lower.contains("failed")
+            || lower.contains("error");
+        if is_dstorage_err {
+            let sig = if let Some(c) = dstorage_hex_re.captures(&combined) {
+                format!("dstorage:{}", c[1].to_ascii_lowercase())
+            } else if lower.contains("0x8007000d") {
+                "dstorage:0x8007000d".to_owned()
+            } else {
+                "dstorage:io_error".to_owned()
+            };
+            return (
+                "dstorage_corrupt".to_owned(),
+                sanitize_crash_sig(&sig).unwrap_or_else(|| "dstorage:io_error".to_owned()),
+            );
+        }
+    }
+
+    // 6. Out of Memory / Commit Exhaustion
+    if lower.contains("0x8007000e")
+        || lower.contains("e_outofmemory")
+        || lower.contains("outofmemory")
+        || lower.contains("out of memory")
+        || lower.contains("out-of-vram")
+        || lower.contains("commit_left_mb=0")
+        || lower.contains("oom_commit")
+        || lower.contains("commit exhausted")
+    {
+        let sig = if lower.contains("commit_left_mb=0")
+            || lower.contains("oom_commit")
+            || lower.contains("commit exhausted")
+        {
+            "oom_commit".to_owned()
+        } else {
+            "e_outofmemory".to_owned()
+        };
+        return ("oom".to_owned(), sig);
+    }
+
+    // 7. Access Violation / Unhandled Exception (crashes.log or stderr)
+    if lower.contains("0xc0000005")
+        || lower.contains("access_violation")
+        || lower.contains("access violation")
+        || lower.contains("unhandled exception")
+        || crashes_log.is_some_and(|c| !c.trim().is_empty())
+    {
+        let exc = exc_code_re
+            .captures(&combined)
+            .map(|c| c[1].to_ascii_lowercase())
+            .unwrap_or_else(|| "0xc0000005".to_owned());
+
+        let sig = if let Some(m) = mod_offset_re.captures(&combined) {
+            let norm_mod = normalize_module_basename(&m[1]);
+            let off = m[2].to_ascii_lowercase();
+            if norm_mod == "title" {
+                format!("{exc}@+{off}")
+            } else {
+                format!("{norm_mod}+{off}")
+            }
+        } else if let Some(a) = at_offset_re.captures(&combined) {
+            format!("{exc}@+{}", a[1].to_ascii_lowercase())
+        } else {
+            exc
+        };
+        return (
+            "access_violation".to_owned(),
+            sanitize_crash_sig(&sig).unwrap_or_else(|| "0xc0000005".to_owned()),
+        );
+    }
+
+    // 8. PSO / Pipeline State Creation Failure
+    if lower.contains("creategraphicspipelinestate")
+        || lower.contains("createcomputepipelinestate")
+        || lower.contains("createstateobject")
+        || (lower.contains("pso") && (lower.contains("fail") || lower.contains("error")))
+    {
+        let stage = if lower.contains("createcomputepipelinestate") || lower.contains("compute") {
+            "compute"
+        } else if lower.contains("createstateobject") || lower.contains("raytracing") || lower.contains("rtpso") {
+            "raytracing"
+        } else if lower.contains("creategraphicspipelinestate") || lower.contains("graphics") {
+            "graphics"
+        } else {
+            "pipeline"
+        };
+        return ("pso_fail".to_owned(), format!("pso_fail:{stage}"));
+    }
+
+    // 9. Rust Panic (basename + line only)
+    if lower.contains("panicked at") {
+        let sig = if let Some(c) = panic_loc_re.captures(&combined) {
+            let file_base = c[1].to_ascii_lowercase();
+            let line = &c[2];
+            format!("panic:{file_base}:{line}")
+        } else {
+            "panic:runtime".to_owned()
+        };
+        return (
+            "panic".to_owned(),
+            sanitize_crash_sig(&sig).unwrap_or_else(|| "panic:runtime".to_owned()),
+        );
+    }
+
+    // 10. Fallback unknown crash
+    let fallback_sig = match exit_code {
+        Some(code) if code != 0 => format!("exit_code:{code}"),
+        _ => "fatal_error".to_owned(),
+    };
+    ("unknown".to_owned(), fallback_sig)
+}
+
+/// Collects anonymous post-session performance, VRAM/RAM, stability, and (on crash only)
+/// zero-PII `crash_kind` / `crash_sig` summary metrics from a finalized `LabRunRecord` or by
+/// parsing the session's `minivi-play-*.log`, `crashes.log`, and stderr tail.
 pub fn collect_session_exit_metrics(
     victory_home: &Path,
+    data_dir: Option<&Path>,
     started_at: u64,
     ended_at: u64,
     exit_code: Option<i32>,
     killed_by_user: bool,
+    stderr_tail: Option<&str>,
     lab_run: Option<&LabRunRecord>,
 ) -> SessionExitMetrics {
     let wall_secs = ended_at.saturating_sub(started_at);
 
-    if let Some(rec) = lab_run {
+    let play_log_content: Option<String> = lab_run
+        .and_then(|r| r.log_path.as_deref())
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .or_else(|| {
+            find_session_play_log(victory_home, started_at, Some(ended_at))
+                .and_then(|p| std::fs::read_to_string(p).ok())
+        });
+
+    let mut metrics = if let Some(rec) = lab_run {
         let perf_source = match rec.performance.source.as_str() {
             "presentmon" | "log" | "none" => rec.performance.source.clone(),
             _ => "none".to_owned(),
@@ -518,7 +784,7 @@ pub fn collect_session_exit_metrics(
         let dred = rec.stability.dred_count as u64;
         let dev_rem = rec.stability.device_removed_count as u64;
         let fatal = rec.stability.fatal_error_count as u64;
-        return SessionExitMetrics {
+        SessionExitMetrics {
             perf_source: Some(perf_source),
             duration_secs,
             avg_fps: round_opt_f64(rec.performance.avg_fps),
@@ -536,50 +802,78 @@ pub fn collect_session_exit_metrics(
             dred_count: Some(dred),
             device_removed_count: Some(dev_rem),
             fatal_error_count: Some(fatal),
-        };
-    }
-
-    if let Some(log_path) = find_session_play_log(victory_home, started_at, Some(ended_at)) {
-        if let Ok(content) = std::fs::read_to_string(&log_path) {
-            let parsed = parse_run_log(&content);
-            let perf_source = match parsed.performance.source.as_str() {
-                "presentmon" | "log" | "none" => parsed.performance.source.clone(),
-                _ => "none".to_owned(),
-            };
-            let dred = parsed.stability.dred_count as u64;
-            let dev_rem = parsed.stability.device_removed_count as u64;
-            let fatal = parsed.stability.fatal_error_count as u64;
-            return SessionExitMetrics {
-                perf_source: Some(perf_source),
-                duration_secs: Some(wall_secs),
-                avg_fps: round_opt_f64(parsed.performance.avg_fps),
-                min_fps: round_opt_f64(parsed.performance.min_fps),
-                max_fps: round_opt_f64(parsed.performance.max_fps),
-                avg_frametime_ms: round_opt_f64(parsed.performance.avg_frametime_ms),
-                gpu_busy_ms: round_opt_f64(parsed.performance.gpu_busy_ms),
-                cpu_submit_ms: round_opt_f64(parsed.performance.cpu_submit_ms),
-                peak_vram_mb: parsed.memory.peak_dedicated_vram_mb,
-                min_vram_budget_mb: parsed.memory.min_dxgi_budget_mb,
-                peak_shared_vram_mb: parsed.memory.peak_shared_vram_mb,
-                peak_ram_mb: parsed.memory.peak_private_commit_mb,
-                peak_ws_mb: parsed.memory.peak_working_set_mb,
-                exit_status: Some(classify_exit_status(exit_code, killed_by_user, dev_rem, dred)),
-                dred_count: Some(dred),
-                device_removed_count: Some(dev_rem),
-                fatal_error_count: Some(fatal),
-            };
+            crash_kind: None,
+            crash_sig: None,
         }
+    } else if let Some(ref content) = play_log_content {
+        let parsed = parse_run_log(content);
+        let perf_source = match parsed.performance.source.as_str() {
+            "presentmon" | "log" | "none" => parsed.performance.source.clone(),
+            _ => "none".to_owned(),
+        };
+        let dred = parsed.stability.dred_count as u64;
+        let dev_rem = parsed.stability.device_removed_count as u64;
+        let fatal = parsed.stability.fatal_error_count as u64;
+        SessionExitMetrics {
+            perf_source: Some(perf_source),
+            duration_secs: Some(wall_secs),
+            avg_fps: round_opt_f64(parsed.performance.avg_fps),
+            min_fps: round_opt_f64(parsed.performance.min_fps),
+            max_fps: round_opt_f64(parsed.performance.max_fps),
+            avg_frametime_ms: round_opt_f64(parsed.performance.avg_frametime_ms),
+            gpu_busy_ms: round_opt_f64(parsed.performance.gpu_busy_ms),
+            cpu_submit_ms: round_opt_f64(parsed.performance.cpu_submit_ms),
+            peak_vram_mb: parsed.memory.peak_dedicated_vram_mb,
+            min_vram_budget_mb: parsed.memory.min_dxgi_budget_mb,
+            peak_shared_vram_mb: parsed.memory.peak_shared_vram_mb,
+            peak_ram_mb: parsed.memory.peak_private_commit_mb,
+            peak_ws_mb: parsed.memory.peak_working_set_mb,
+            exit_status: Some(classify_exit_status(exit_code, killed_by_user, dev_rem, dred)),
+            dred_count: Some(dred),
+            device_removed_count: Some(dev_rem),
+            fatal_error_count: Some(fatal),
+            crash_kind: None,
+            crash_sig: None,
+        }
+    } else {
+        SessionExitMetrics {
+            perf_source: Some("none".to_owned()),
+            duration_secs: Some(wall_secs),
+            exit_status: Some(classify_exit_status(exit_code, killed_by_user, 0, 0)),
+            dred_count: Some(0),
+            device_removed_count: Some(0),
+            fatal_error_count: Some(0),
+            ..Default::default()
+        }
+    };
+
+    let dred = metrics.dred_count.unwrap_or(0);
+    let dev_rem = metrics.device_removed_count.unwrap_or(0);
+    let fatal = metrics.fatal_error_count.unwrap_or(0);
+    let is_crash = (!killed_by_user && exit_code != Some(0))
+        || dred > 0
+        || dev_rem > 0
+        || fatal > 0;
+
+    if is_crash {
+        let session_crashes = find_latest_crashes_log(victory_home, data_dir)
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .map(|raw| filter_crashes_log_since(&raw, started_at.saturating_sub(5)))
+            .filter(|s| !s.trim().is_empty());
+
+        let (kind, sig) = extract_crash_diagnostics(
+            session_crashes.as_deref(),
+            play_log_content.as_deref(),
+            stderr_tail,
+            exit_code,
+            dred,
+            dev_rem,
+        );
+        metrics.crash_kind = Some(kind);
+        metrics.crash_sig = Some(sig);
     }
 
-    SessionExitMetrics {
-        perf_source: Some("none".to_owned()),
-        duration_secs: Some(wall_secs),
-        exit_status: Some(classify_exit_status(exit_code, killed_by_user, 0, 0)),
-        dred_count: Some(0),
-        device_removed_count: Some(0),
-        fatal_error_count: Some(0),
-        ..Default::default()
-    }
+    metrics
 }
 
 /// Builds an authorized `event: "game_exit"` payload with anonymous post-session metrics.
@@ -621,6 +915,24 @@ pub fn build_authorized_game_exit_payload(
     payload.dred_count = metrics.dred_count;
     payload.device_removed_count = metrics.device_removed_count;
     payload.fatal_error_count = metrics.fatal_error_count;
+
+    // Only emit crash_kind & crash_sig when the session actually crashed (omitted on clean exits).
+    let is_crash = payload.exit_status.as_deref() != Some("clean")
+        || payload.dred_count.unwrap_or(0) > 0
+        || payload.device_removed_count.unwrap_or(0) > 0
+        || payload.fatal_error_count.unwrap_or(0) > 0;
+    if is_crash {
+        payload.crash_kind = metrics
+            .crash_kind
+            .as_deref()
+            .map(|s| sanitize_telemetry_field(s, 32).to_ascii_lowercase())
+            .filter(|s| VALID_CRASH_KINDS.contains(&s.as_str()));
+        payload.crash_sig = metrics
+            .crash_sig
+            .as_deref()
+            .and_then(sanitize_crash_sig);
+    }
+
     Some(payload)
 }
 
@@ -1019,6 +1331,8 @@ mod tests {
             dred_count: Some(0),
             device_removed_count: Some(0),
             fatal_error_count: Some(0),
+            crash_kind: Some("device_hung".to_owned()),
+            crash_sig: Some("0x887a0006".to_owned()),
         };
 
         // 1. Opted out -> NEVER sent
@@ -1068,6 +1382,9 @@ mod tests {
             assert!(json.contains(key), "missing key {key} in {json}");
         }
 
+        assert!(!json.contains("\"crash_kind\""));
+        assert!(!json.contains("\"crash_sig\""));
+
         // 4. Backwards compatibility: app_open & game_launch omit all game_exit metrics
         let open_payload =
             build_authorized_payload(&cfg, &hw, "0.1.29", TelemetryEventKind::AppOpen).unwrap();
@@ -1082,5 +1399,139 @@ mod tests {
         assert_eq!(classify_exit_status(Some(1), false, 1, 0), "device_removed");
         assert_eq!(classify_exit_status(Some(0), false, 0, 2), "device_removed");
         assert_eq!(classify_exit_status(Some(1), true, 0, 0), "killed");
+    }
+
+    #[test]
+    fn extracts_all_crash_buckets_and_strips_all_local_paths() {
+        // 1. device_hung
+        let (k, s) = extract_crash_diagnostics(
+            None,
+            Some("ERROR Present failed: DXGI_ERROR_DEVICE_HUNG (0x887A0006)"),
+            None,
+            Some(1),
+            0,
+            0,
+        );
+        assert_eq!((k.as_str(), s.as_str()), ("device_hung", "0x887a0006"));
+
+        // 2. device_removed
+        let (k, s) = extract_crash_diagnostics(
+            None,
+            Some("ERROR DXGI_ERROR_DEVICE_REMOVED 0x887A0005"),
+            None,
+            Some(1),
+            0,
+            1,
+        );
+        assert_eq!((k.as_str(), s.as_str()), ("device_removed", "0x887a0005"));
+
+        // 3. dred
+        let (k, s) = extract_crash_diagnostics(
+            None,
+            Some("ERROR DRED auto-breadcrumb last completed op=DRAW_INSTANCED"),
+            None,
+            Some(1),
+            1,
+            0,
+        );
+        assert_eq!((k.as_str(), s.as_str()), ("dred", "dred:draw_instanced"));
+
+        // 4. oom (E_OUTOFMEMORY & commit exhaustion)
+        let (k, s) = extract_crash_diagnostics(
+            None,
+            Some("ERROR CreateCommittedResource failed: E_OUTOFMEMORY (0x8007000E)"),
+            None,
+            Some(1),
+            0,
+            0,
+        );
+        assert_eq!((k.as_str(), s.as_str()), ("oom", "e_outofmemory"));
+
+        let (k, s) = extract_crash_diagnostics(
+            None,
+            Some("WARN memory commit_left_mb=0 out of memory"),
+            None,
+            Some(1),
+            0,
+            0,
+        );
+        assert_eq!((k.as_str(), s.as_str()), ("oom", "oom_commit"));
+
+        // 5. access_violation: strips random victory-image-<hash>.dll + user path to title offset
+        let (k, s) = extract_crash_diagnostics(
+            Some(r"EXCEPTION_ACCESS_VIOLATION 0xC0000005 in C:\Users\SecretName\AppData\Local\Temp\victory-image-9a8b7c6d.dll+0x4e9b4b2"),
+            None,
+            None,
+            Some(-1073741819),
+            0,
+            0,
+        );
+        assert_eq!(k, "access_violation");
+        assert_eq!(s, "0xc0000005@+0x4e9b4b2");
+        assert!(!s.contains("SecretName") && !s.contains('\\') && !s.contains("C:"));
+
+        // 5b. access_violation: keeps driver DLL basename only (strips DriverStore path)
+        let (k, s) = extract_crash_diagnostics(
+            Some(r"Unhandled exception 0xC0000005 at C:\Windows\System32\DriverStore\FileRepository\u040\amdxc64.dll+0x861b9f"),
+            None,
+            None,
+            Some(-1073741819),
+            0,
+            0,
+        );
+        assert_eq!((k.as_str(), s.as_str()), ("access_violation", "amdxc64.dll+0x861b9f"));
+
+        // 6. dstorage_corrupt
+        let (k, s) = extract_crash_diagnostics(
+            None,
+            Some("ERROR DirectStorage decompression failed with 0x8007000D"),
+            None,
+            Some(1),
+            0,
+            0,
+        );
+        assert_eq!((k.as_str(), s.as_str()), ("dstorage_corrupt", "dstorage:0x8007000d"));
+
+        // 7. pso_fail
+        let (k, s) = extract_crash_diagnostics(
+            None,
+            Some("ERROR CreateGraphicsPipelineState failed for PSO 42"),
+            None,
+            Some(1),
+            0,
+            0,
+        );
+        assert_eq!((k.as_str(), s.as_str()), ("pso_fail", "pso_fail:graphics"));
+
+        // 8. panic (strips Windows/Unix path down to file.rs:line)
+        let (k, s) = extract_crash_diagnostics(
+            None,
+            None,
+            Some(r"thread 'main' panicked at C:\Users\PrivateDev\MiniVI\crates\victory-gpu\src\host\swap.rs:412:9: index out of bounds"),
+            Some(101),
+            0,
+            0,
+        );
+        assert_eq!((k.as_str(), s.as_str()), ("panic", "panic:swap.rs:412"));
+        assert!(!s.contains("PrivateDev") && !s.contains('\\'));
+
+        // 9. unknown
+        let (k, s) = extract_crash_diagnostics(None, Some("normal log line"), None, Some(42), 0, 0);
+        assert_eq!((k.as_str(), s.as_str()), ("unknown", "exit_code:42"));
+
+        // Verify crash_kind & crash_sig serialize on crash exit
+        let hw = sample_hw();
+        let mut cfg = LauncherConfig::default();
+        ensure_telemetry_install_id(&mut cfg);
+        cfg.telemetry_opt_in = Some(true);
+        let crash_metrics = SessionExitMetrics {
+            exit_status: Some("crash".to_owned()),
+            crash_kind: Some("access_violation".to_owned()),
+            crash_sig: Some("amdxc64.dll+0x861b9f".to_owned()),
+            ..Default::default()
+        };
+        let p = build_authorized_game_exit_payload(&cfg, &hw, "0.1.30", &crash_metrics).unwrap();
+        assert_eq!(p.crash_kind.as_deref(), Some("access_violation"));
+        assert_eq!(p.crash_sig.as_deref(), Some("amdxc64.dll+0x861b9f"));
     }
 }

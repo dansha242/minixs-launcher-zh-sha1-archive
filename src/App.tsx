@@ -890,6 +890,7 @@ export default function App() {
           processStatus={state.process_status}
           labRunsCount={labRuns.length}
           miniViUpdateTag={miniViUpdateRelease?.tag_name ?? null}
+          onlineCount={onlineCount}
           launcherVersion={state.launcher_version}
           launcherUpdate={launcherUpdate}
           launcherUpdateProgress={launcherUpdateProgress}
@@ -1183,27 +1184,13 @@ export default function App() {
       {/* Native Bottom Hardware & Status Bar */}
       <footer className="statusbar mono">
         <div className="statusbar-group">
-          <span className="statusbar-item">
-            <span className={`dot ${state.preflight.ready_to_play ? "ok" : "warn"}`} />
-            <span>{state.hardware.gpu.name}</span>
-          </span>
-          <span>{state.hardware.gpu.vram_gb_label} VRAM</span>
-          <span>
-            {state.hardware.system_ram_gb_label} RAM · {state.hardware.cpu_logical_cores}T
-          </span>
-          <span>{state.hardware.os_name}</span>
+          <span>{state.hardware.gpu.name}</span>
+          <span>{state.hardware.gpu.vram_gb_label}</span>
+          <span>{state.hardware.system_ram_gb_label} RAM</span>
+          <span>{state.hardware.os_name.replace(/\s*\(Build\s+\d+\)/i, "")}</span>
         </div>
         <div className="statusbar-group">
-          {onlineCount !== null && (
-            <span
-              className="statusbar-item online-pill"
-              title="Users currently online in MiniVI Launcher (active in last 5 min)"
-            >
-              <span className={`online-led ${onlineCount > 0 ? "live" : "idle"}`} />
-              <span>{onlineCount} online</span>
-            </span>
-          )}
-          {isSourceBuild ? (
+          {isSourceBuild && (
             <span className="statusbar-item">
               <span className={`dot ${state.toolchain.ready_to_build ? "ok" : "warn"}`} />
               <span>
@@ -1212,19 +1199,8 @@ export default function App() {
                   : "Toolchain incomplete"}
               </span>
             </span>
-          ) : activeBuild ? (
-            <span className="statusbar-item">
-              <span className="dot ok" />
-              <span>
-                {activeBuild.source === "github" ? "Release" : "Local"}: {activeBuild.version}
-              </span>
-            </span>
-          ) : state.toolchain.ready_to_build ? (
-            <span className="statusbar-item">
-              <span className="dot ok" />
-              <span>Toolchain: {state.toolchain.linker_kind.toUpperCase()}</span>
-            </span>
-          ) : null}
+          )}
+          <span style={{ color: "var(--text-muted)" }}>F1 Menu · F3 Stats</span>
         </div>
       </footer>
 
@@ -1375,8 +1351,9 @@ export default function App() {
                     <span className="consent-option-sub">
                       Shares zero-PII MiniVI build tag, GPU/VRAM, CPU, RAM, OS/driver, preset, and
                       post-session summary metrics (duration, avg/min/max FPS, frametime, peak
-                      VRAM/RAM, and exit/DRED/crash counts). Never includes IPs, logs, file paths,
-                      usernames, or screenshots.
+                      VRAM/RAM, exit/DRED/crash counts, and on crashes only a sanitized crash bucket
+                      + module/code signature). Never includes IPs, logs, file paths, usernames, or
+                      screenshots.
                     </span>
                   </span>
                 </label>

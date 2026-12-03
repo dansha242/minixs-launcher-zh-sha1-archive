@@ -909,8 +909,8 @@ export function SettingsView({
               <span className="flat-row-sub">
                 Shares zero-PII GPU, VRAM, CPU, RAM, OS, driver, MiniVI build, preset, and
                 post-session summary metrics (duration, avg/min/max FPS, frametime, peak VRAM/RAM,
-                and exit/DRED/crash counts). Never includes IPs, logs, usernames, paths, or
-                screenshots.
+                exit/DRED/crash counts, and on crashes only a sanitized crash bucket + module/code
+                signature). Never includes IPs, logs, usernames, paths, or screenshots.
               </span>
             </div>
             <label className="switch">

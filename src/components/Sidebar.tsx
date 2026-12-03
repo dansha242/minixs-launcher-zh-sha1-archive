@@ -26,6 +26,7 @@ interface SidebarProps {
   processStatus: ProcessStatusPayload;
   labRunsCount: number;
   miniViUpdateTag: string | null;
+  onlineCount: number | null;
   launcherVersion: string;
   launcherUpdate: LauncherUpdateInfo | null;
   launcherUpdateProgress: LauncherUpdateProgress | null;
@@ -43,6 +44,7 @@ export function Sidebar({
   processStatus,
   labRunsCount,
   miniViUpdateTag,
+  onlineCount,
   launcherVersion,
   launcherUpdate,
   launcherUpdateProgress,
@@ -205,7 +207,17 @@ export function Sidebar({
       )}
 
       <div className="rail-bottom">
-        <span className="rail-hint mono">F1 Menu · F3 Stats</span>
+        {onlineCount !== null ? (
+          <span
+            className="rail-online mono"
+            title="Users currently online in MiniVI Launcher (active in last 5 min)"
+          >
+            <span className={`online-led ${onlineCount > 0 ? "live" : "idle"}`} />
+            <span>{onlineCount} online</span>
+          </span>
+        ) : (
+          <span className="rail-hint mono">Offline</span>
+        )}
         <button
           type="button"
           className="icon-btn"

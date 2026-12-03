@@ -133,6 +133,9 @@ export function PlayView({
   const [buildProfile, setBuildProfile] = useState<"release" | "diag">("release");
   const [showMiniViNotes, setShowMiniViNotes] = useState(false);
   const [showLauncherNotes, setShowLauncherNotes] = useState(false);
+  const [preflightExpanded, setPreflightExpanded] = useState(false);
+  const [buildsExpanded, setBuildsExpanded] = useState(false);
+  const [versionPickerOpen, setVersionPickerOpen] = useState(false);
 
   const isBusy =
     processStatus.phase === "running" ||
@@ -251,12 +254,38 @@ export function PlayView({
     s.mouse_keyboard ? "Keyboard + Mouse" : "Controller",
   ];
 
-  const tierLabel =
-    hardware.gpu.vram_tier === "high16_gb_plus"
-      ? "16 GB+ tier"
-      : hardware.gpu.vram_tier === "mid10_to12_gb"
-      ? "10-12 GB tier"
-      : "8 GB tier";
+  const cleanReleaseNotes = (raw: string): string[] => {
+    const out: string[] = [];
+    let inFence = false;
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (trimmed.startsWith("```")) {
+        inFence = !inFence;
+        continue;
+      }
+      if (inFence || !trimmed) continue;
+      if (/^#{1,6}\s*minivi\s+v?\d/i.test(trimmed)) continue;
+      if (/^recommended gui launcher:/i.test(trimmed.replace(/\*/g, ""))) continue;
+      const cleaned = trimmed
+        .replace(/^#+\s*/, "")
+        .replace(/\*\*(.+?)\*\*/g, "$1")
+        .replace(/__(.+?)__/g, "$1")
+        .replace(/`([^`]+)`/g, "$1")
+        .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+        .trim();
+      if (cleaned) out.push(cleaned);
+    }
+    return out;
+  };
+
+  const preflightIssues = preflight.items.filter(
+    (item) =>
+      item.status === "missing" ||
+      item.status === "corrupt" ||
+      item.status === "warning"
+  );
+
+  void hardware;
 
   return (
     <>
@@ -447,28 +476,6 @@ export function PlayView({
             <span className={`dot ${st.dot}`} />
             <span>{st.label}</span>
           </span>
-
-          {launcherUpdate?.update_available ? (
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={launcherUpdateProgress != null}
-              onClick={onInstallSelfUpdate}
-              title={
-                launcherUpdate.can_auto_update
-                  ? `Download, verify SHA-256, and restart into v${launcherUpdate.latest_version}`
-                  : `Open release page for v${launcherUpdate.latest_version}`
-              }
-            >
-              {launcherUpdateProgress
-                ? launcherUpdateProgress.message
-                : `Update Launcher to v${launcherUpdate.latest_version}`}
-            </button>
-          ) : (
-            <span className="cover-tag mono">
-              {hardware.gpu.name} · {hardware.gpu.vram_gb_label} ({tierLabel})
-            </span>
-          )}
         </div>
 
         <div className="cover-hero">
@@ -494,13 +501,6 @@ export function PlayView({
               </button>
             </div>
           </div>
-
-          {activeBuild && (
-            <div className="mono" style={{ fontSize: 11.5, color: "#8c98ab", textAlign: "right" }}>
-              <div>{activeBuild.version}</div>
-              <div>SHA {activeBuild.sha256.slice(0, 12)}</div>
-            </div>
-          )}
         </div>
       </section>
 
@@ -541,37 +541,26 @@ export function PlayView({
           <select
             aria-label="Active build"
             className="select mono"
-            style={{ minWidth: 220 }}
+            style={{ minWidth: 190 }}
             value={config.active_build_id ?? ""}
             onChange={(e) => onSelectBuild(e.target.value)}
             disabled={config.builds.length === 0 || isBusy}
           >
             {config.builds.length === 0 ? (
-              <option value="">No MiniVI.exe selected</option>
+              <option value="">No build selected</option>
             ) : (
               config.builds.map((b) => (
                 <option key={b.id} value={b.id}>
-                  {b.name}
+                  {b.source === "github" ? b.version : b.name}
                 </option>
               ))
             )}
           </select>
 
-          <button
-            type="button"
-            className="btn"
-            onClick={onAddLocalBuild}
-            disabled={isBusy}
-            title="Select a local MiniVI.exe (or legacy victory.exe)"
-          >
-            <FolderOpen size={13} />
-            <span>Local Exe</span>
-          </button>
-
           <select
             aria-label="Launch profile"
             className="select"
-            style={{ minWidth: 165 }}
+            style={{ minWidth: 175 }}
             value={config.active_profile_id}
             onChange={(e) => onSelectProfile(e.target.value)}
             disabled={isBusy}
@@ -582,25 +571,20 @@ export function PlayView({
               </option>
             ))}
           </select>
+
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={onAddLocalBuild}
+            disabled={isBusy}
+            title="Select a local MiniVI.exe (or legacy victory.exe)"
+          >
+            <FolderOpen size={13} />
+            <span>Local Exe</span>
+          </button>
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          {!isActiveBuildWarnedOrPrerelease &&
-            activeBuild?.source === "github" &&
-            recommendedRelease &&
-            !recommendedRelease.prerelease &&
-            !recommendedRelease.warning &&
-            recommendedRelease.tag_name > activeBuild.version && (
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={isBusy || buildProgress != null}
-                onClick={handleSwitchToRecommended}
-                title={`Update MiniVI.exe to recommended stable release ${recommendedRelease.tag_name}`}
-              >
-                Update to {recommendedRelease.tag_name}
-              </button>
-            )}
           {!preflight.ready_to_play && (
             <button type="button" className="btn" onClick={() => onNavigate("setup")}>
               Finish Setup
@@ -724,11 +708,11 @@ export function PlayView({
 
       {/* Split Lower Workspace: Releases/Source (Left) + Preflight & Local Builds (Right) */}
       <div className="play-split">
-        {/* Left Pane: Androtim/MiniVI GitHub Releases (v*) & Source Builder */}
+        {/* Left Pane: MiniVI Releases & Source Builder */}
         <section className="play-pane">
           <div className="pane-head">
             <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-              <h2 className="pane-title">Androtim/MiniVI</h2>
+              <h2 className="pane-title">Releases</h2>
               <div className="seg">
                 <button
                   type="button"
@@ -736,8 +720,8 @@ export function PlayView({
                   onClick={() => setPaneMode("releases")}
                   style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
                 >
-                  <span>Releases (v*)</span>
-                  {miniViUpdateRelease && (
+                  <span>Builds</span>
+                  {miniViUpdateRelease && paneMode !== "releases" && (
                     <span
                       className="rail-dot-accent"
                       title={`New release ${miniViUpdateRelease.tag_name}`}
@@ -826,54 +810,114 @@ export function PlayView({
               )}
 
               {activeRelease ? (
-                <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                    <select
-                      aria-label="Release version"
-                      className="select mono"
-                      style={{ minWidth: 225 }}
-                      value={activeRelease.tag_name}
-                      onChange={(e) => setSelectedTag(e.target.value)}
-                    >
-                      {effectiveReleases.map((r) => {
-                        const isRec = recommendedRelease?.tag_name === r.tag_name;
-                        const suffix = isRec
-                          ? " (recommended)"
-                          : r.warning
-                          ? " (warning)"
-                          : r.prerelease
-                          ? " (pre-release)"
-                          : "";
-                        return (
-                          <option key={r.tag_name} value={r.tag_name}>
-                            {r.tag_name}
-                            {suffix}
-                          </option>
-                        );
-                      })}
-                    </select>
+                <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                  {(versionPickerOpen || !isReleaseInstalled || activeRelease.tag_name !== activeBuild?.version) ? (
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                      <select
+                        aria-label="Release version"
+                        className="select mono"
+                        style={{ minWidth: 220 }}
+                        value={activeRelease.tag_name}
+                        onChange={(e) => setSelectedTag(e.target.value)}
+                      >
+                        {effectiveReleases.map((r) => {
+                          const isRec = recommendedRelease?.tag_name === r.tag_name;
+                          const suffix = isRec
+                            ? " (recommended)"
+                            : r.warning
+                            ? " (warning)"
+                            : r.prerelease
+                            ? " (pre-release)"
+                            : "";
+                          return (
+                            <option key={r.tag_name} value={r.tag_name}>
+                              {r.tag_name}
+                              {suffix}
+                            </option>
+                          );
+                        })}
+                      </select>
 
-                    <button
-                      type="button"
-                      className={
-                        activeRelease.prerelease || activeRelease.warning ? "btn" : "btn btn-primary"
-                      }
-                      disabled={!activeRelease.exe_asset || isBusy || buildProgress != null}
-                      onClick={() => onInstallRelease(activeRelease)}
-                    >
-                      {isReleaseInstalled
-                        ? `Reinstall ${activeRelease.tag_name}`
-                        : `Download ${activeRelease.exe_asset?.name ?? "MiniVI.exe"}`}
-                    </button>
+                      <button
+                        type="button"
+                        className={
+                          isReleaseInstalled ||
+                          activeRelease.prerelease ||
+                          activeRelease.warning ||
+                          miniViUpdateRelease?.tag_name === activeRelease.tag_name
+                            ? "btn"
+                            : "btn btn-primary"
+                        }
+                        disabled={!activeRelease.exe_asset || isBusy || buildProgress != null}
+                        onClick={() => onInstallRelease(activeRelease)}
+                      >
+                        {isReleaseInstalled
+                          ? "Reinstall"
+                          : `Download ${activeRelease.tag_name}`}
+                      </button>
 
-                    <button
-                      type="button"
-                      className="btn btn-ghost"
-                      onClick={() => onOpenExternalUrl(activeRelease.html_url)}
-                    >
-                      Release Notes
-                    </button>
-                  </div>
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        onClick={() => onOpenExternalUrl(activeRelease.html_url)}
+                      >
+                        <ExternalLink size={12} strokeWidth={1.75} />
+                        <span>GitHub</span>
+                      </button>
+
+                      {versionPickerOpen && isReleaseInstalled && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost"
+                          onClick={() => setVersionPickerOpen(false)}
+                        >
+                          Done
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="release-status-row">
+                      <div className="release-meta-line mono">
+                        <span style={{ color: "var(--ok)" }}>Up to date</span>
+                        <span>·</span>
+                        <span>
+                          {activeRelease.exe_asset
+                            ? `${(activeRelease.exe_asset.size_bytes / (1024 * 1024)).toFixed(1)} MB`
+                            : "Missing binary"}
+                        </span>
+                        <span>·</span>
+                        <span>
+                          {activeRelease.sha256_asset || activeRelease.exe_asset?.sha256_hint
+                            ? "SHA-256 verified"
+                            : "Unverified"}
+                        </span>
+                        {activeRelease.published_at && (
+                          <>
+                            <span>·</span>
+                            <span>{activeRelease.published_at.slice(0, 10)}</span>
+                          </>
+                        )}
+                      </div>
+
+                      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                        <button
+                          type="button"
+                          className="btn btn-ghost"
+                          onClick={() => setVersionPickerOpen(true)}
+                        >
+                          Other versions
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost"
+                          onClick={() => onOpenExternalUrl(activeRelease.html_url)}
+                        >
+                          <ExternalLink size={12} strokeWidth={1.75} />
+                          <span>GitHub</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   {(activeRelease.warning || activeRelease.prerelease) && (
                     <div
@@ -908,52 +952,35 @@ export function PlayView({
                     </div>
                   )}
 
-                  <div
-                    className="mono"
-                    style={{
-                      fontSize: 11.5,
-                      color: "var(--text-secondary)",
-                      display: "flex",
-                      gap: 12,
-                      flexWrap: "wrap",
-                    }}
-                  >
-                    <span>
-                      Asset:{" "}
-                      {activeRelease.exe_asset
-                        ? `${activeRelease.exe_asset.name} (${(
-                            activeRelease.exe_asset.size_bytes /
-                            (1024 * 1024)
-                          ).toFixed(1)} MB)`
-                        : "Missing MiniVI.exe"}
-                    </span>
-                    <span>
-                      Checksum:{" "}
-                      {activeRelease.sha256_asset
-                        ? activeRelease.sha256_asset.name
-                        : activeRelease.exe_asset?.sha256_hint
-                        ? "GitHub SHA-256 digest"
-                        : "Unverified"}
-                    </span>
-                    {activeRelease.published_at && (
-                      <span>{activeRelease.published_at.slice(0, 10)}</span>
-                    )}
-                  </div>
+                  {(versionPickerOpen || !isReleaseInstalled || activeRelease.tag_name !== activeBuild?.version) && (
+                    <div className="release-meta-line mono">
+                      <span>
+                        {activeRelease.exe_asset
+                          ? `${(activeRelease.exe_asset.size_bytes / (1024 * 1024)).toFixed(1)} MB`
+                          : "Missing binary"}
+                      </span>
+                      <span>·</span>
+                      <span>
+                        {activeRelease.sha256_asset || activeRelease.exe_asset?.sha256_hint
+                          ? "SHA-256 verified"
+                          : "Unverified"}
+                      </span>
+                      {activeRelease.published_at && (
+                        <>
+                          <span>·</span>
+                          <span>{activeRelease.published_at.slice(0, 10)}</span>
+                        </>
+                      )}
+                    </div>
+                  )}
 
                   {activeRelease.body && (
-                    <div
-                      style={{
-                        fontSize: 12.5,
-                        color: "var(--text-secondary)",
-                        borderTop: "1px solid var(--border)",
-                        paddingTop: 9,
-                        maxHeight: 155,
-                        overflowY: "auto",
-                        whiteSpace: "pre-wrap",
-                        userSelect: "text",
-                      }}
-                    >
-                      {activeRelease.body.trim()}
+                    <div className="release-notes-clean">
+                      {cleanReleaseNotes(activeRelease.body).slice(0, 10).map((line, idx) => (
+                        <p key={idx} className="release-note-line">
+                          {line}
+                        </p>
+                      ))}
                     </div>
                   )}
                 </div>
@@ -1085,104 +1112,141 @@ export function PlayView({
           )}
         </section>
 
-        {/* Right Pane: Preflight Summary & Registered Builds */}
+        {/* Right Pane: Compact Environment Summary (Setup & Saved Builds) */}
         <section className="play-pane">
-          <div className="pane-head">
-            <h2 className="pane-title">Preflight</h2>
-            <button type="button" className="btn btn-ghost" onClick={() => onNavigate("setup")}>
-              Manage
-            </button>
-          </div>
-
-          <div className="flat-list">
-            {preflight.items.map((item) => {
-              const dot =
-                item.status === "ok"
-                  ? "ok"
-                  : item.status === "missing" || item.status === "corrupt"
-                  ? "err"
-                  : item.status === "warning"
-                  ? "warn"
-                  : "";
-              return (
-                <div key={item.id} className="flat-row">
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-                    <span className={`dot ${dot}`} />
-                    <span className="flat-row-title">{item.label}</span>
-                  </div>
-                  <span
-                    style={{
-                      fontSize: 12,
-                      color:
-                        item.status === "missing" || item.status === "corrupt"
-                          ? "var(--err)"
-                          : "var(--text-secondary)",
-                      whiteSpace: "nowrap",
-                    }}
+          <div className="play-section-group">
+            <div className="pane-head">
+              <h2 className="pane-title">Setup</h2>
+              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                {preflight.ready_to_play && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    onClick={() => setPreflightExpanded((v) => !v)}
                   >
-                    {item.status === "ok"
-                      ? "Ready"
-                      : item.status === "optional"
-                      ? "Optional"
-                      : item.status === "warning"
-                      ? "Recommended"
-                      : item.status === "corrupt"
-                      ? "Corrupt"
-                      : "Missing"}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-
-          {config.builds.length > 0 && (
-            <>
-              <div className="pane-head" style={{ marginTop: 6 }}>
-                <h2 className="pane-title">Installed Builds</h2>
-                <span className="mono" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
-                  {config.builds.length}
-                </span>
+                    {preflightExpanded ? "Hide" : "Details"}
+                  </button>
+                )}
+                <button type="button" className="btn btn-ghost" onClick={() => onNavigate("setup")}>
+                  Manage
+                </button>
               </div>
+            </div>
+
+            {preflight.ready_to_play && !preflightExpanded ? (
+              <div className="preflight-compact-ok">
+                <span className="dot ok" />
+                <span>All required components ready</span>
+              </div>
+            ) : (
               <div className="flat-list">
-                {config.builds.map((b) => {
-                  const isActive = b.id === config.active_build_id;
+                {(preflight.ready_to_play ? preflight.items : preflightIssues).map((item) => {
+                  const dot =
+                    item.status === "ok"
+                      ? "ok"
+                      : item.status === "missing" || item.status === "corrupt"
+                      ? "err"
+                      : item.status === "warning"
+                      ? "warn"
+                      : "";
                   return (
-                    <div key={b.id} className="flat-row">
-                      <div className="flat-row-main">
-                        <span className="flat-row-title">
-                          {isActive ? "● " : ""}
-                          {b.name}
-                        </span>
-                        <span className="flat-row-sub mono">
-                          {b.version} · {b.sha256.slice(0, 10)}
-                        </span>
+                    <div key={item.id} className="flat-row">
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                        <span className={`dot ${dot}`} />
+                        <span className="flat-row-title">{item.label}</span>
                       </div>
-                      <div style={{ display: "flex", gap: 4 }}>
-                        {!isActive && (
-                          <button
-                            type="button"
-                            className="btn"
-                            onClick={() => onSelectBuild(b.id)}
-                            disabled={isBusy}
-                          >
-                            Use
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          onClick={() => onRemoveBuild(b.id)}
-                          disabled={isBusy}
-                          title="Remove from list"
-                        >
-                          <Trash2 size={13} />
-                        </button>
-                      </div>
+                      <span
+                        style={{
+                          fontSize: 12,
+                          color:
+                            item.status === "missing" || item.status === "corrupt"
+                              ? "var(--err)"
+                              : "var(--text-secondary)",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {item.status === "ok"
+                          ? "Ready"
+                          : item.status === "optional"
+                          ? "Optional"
+                          : item.status === "warning"
+                          ? "Recommended"
+                          : item.status === "corrupt"
+                          ? "Corrupt"
+                          : "Missing"}
+                      </span>
                     </div>
                   );
                 })}
               </div>
-            </>
+            )}
+          </div>
+
+          {config.builds.length > 0 && (
+            <div className="play-section-group">
+              <div className="pane-head">
+                <h2 className="pane-title">Saved Builds</h2>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  onClick={() => setBuildsExpanded((v) => !v)}
+                >
+                  {buildsExpanded ? "Hide" : "Manage"}
+                </button>
+              </div>
+
+              {!buildsExpanded ? (
+                <div className="preflight-compact-ok">
+                  <span>
+                    {config.builds.length}{" "}
+                    {config.builds.length === 1 ? "build" : "builds"} on disk
+                  </span>
+                </div>
+              ) : (
+                <div className="flat-list">
+                  {config.builds.map((b) => {
+                    const isActive = b.id === config.active_build_id;
+                    const cleanTitle =
+                      b.source === "github" ? b.version : b.name || b.version;
+                    return (
+                      <div key={b.id} className="flat-row build-row">
+                        <div className="flat-row-main">
+                          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                            <span className="flat-row-title mono">{cleanTitle}</span>
+                            {isActive && <span className="muted-pill">Active</span>}
+                          </div>
+                          <span className="flat-row-sub mono">
+                            {b.sha256.slice(0, 8)}
+                            {b.source !== "github" ? ` · ${b.source}` : ""}
+                          </span>
+                        </div>
+                        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                          {!isActive && (
+                            <button
+                              type="button"
+                              className="btn"
+                              onClick={() => onSelectBuild(b.id)}
+                              disabled={isBusy}
+                            >
+                              Use
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            onClick={() => onRemoveBuild(b.id)}
+                            disabled={isBusy}
+                            title="Remove from list"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           )}
         </section>
       </div>
