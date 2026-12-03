@@ -11,6 +11,10 @@ import { SetupView } from "./components/SetupView";
 import { Sidebar } from "./components/Sidebar";
 import { UpdaterSplashCard, mapProgressToSplashProps } from "./components/UpdaterSplash";
 import { WhatsNewModal, type WhatsNewTab } from "./components/WhatsNewModal";
+import {
+  PerfLogShareModal,
+  type PerfLogShareTarget,
+} from "./components/PerfLogShareModal";
 import type {
   BootstrapState,
   LabRunRecord,
@@ -93,6 +97,8 @@ export default function App() {
   const [consentPreviewOpen, setConsentPreviewOpen] = useState(false);
   const [savingConsent, setSavingConsent] = useState(false);
   const consentInitializedRef = useRef(false);
+  const [perfLogShareTarget, setPerfLogShareTarget] = useState<PerfLogShareTarget | null>(null);
+  const [sharingPerfLog, setSharingPerfLog] = useState(false);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -374,6 +380,25 @@ export default function App() {
         await api.onOnlineCountUpdated((count) => {
           if (typeof count === "number") {
             setOnlineCount(count);
+          }
+        })
+      );
+
+      unlisteners.push(
+        await api.onPerfLogPrompt((candidate) => {
+          setPerfLogShareTarget({
+            mode: "prompt",
+            candidate,
+            logPath: candidate.log_path,
+            labRunId: candidate.lab_run_id,
+          });
+        })
+      );
+
+      unlisteners.push(
+        await api.onPerfLogShared((res) => {
+          if (res.message) {
+            showToast(res.message);
           }
         })
       );
@@ -1136,6 +1161,22 @@ export default function App() {
                   showToast(`Could not reset install ID: ${e}`);
                 }
               }}
+              perfLogShareMode={state.config.perf_log_share_mode ?? "ask"}
+              onUpdatePerfLogShareMode={async (mode) => {
+                try {
+                  const config = await api.setPerfLogShareMode(mode);
+                  setState((prev) => (prev ? { ...prev, config } : prev));
+                  showToast(
+                    mode === "always"
+                      ? "Performance logs will share automatically after 5m+ runs or crashes."
+                      : mode === "never"
+                      ? "Post-run performance log prompts disabled (manual sharing stays available)."
+                      : "Launcher will ask before sharing performance logs after 5m+ runs or crashes."
+                  );
+                } catch (e) {
+                  showToast(`Could not save preference: ${e}`);
+                }
+              }}
               onUpdateSettings={async (next) => {
                 await handleUpdateSettings(next);
                 const save_folders = await api.listSaveFolders().catch(() => null);
@@ -1268,6 +1309,16 @@ export default function App() {
               }}
               onOpenScreenshotsFolder={() => api.openScreenshotsFolder().catch(() => {})}
               onOpenExternalUrl={(url) => api.openExternalUrl(url).catch(() => {})}
+              onSharePerfLog={(run) =>
+                setPerfLogShareTarget({
+                  mode: "manual",
+                  labRunId: run.id,
+                  logPath: run.log_path,
+                  sourceLabel: `${run.settings_summary.minivi_version} · ${
+                    run.preset === "portwatch-rt" ? "RT On" : "RT Off"
+                  } Lab run`,
+                })
+              }
               onDeleteRun={async (runId) => {
                 try {
                   const next = await api.deleteLabRun(runId);
@@ -1308,6 +1359,16 @@ export default function App() {
               onCopyScreenshot={handleCopyScreenshot}
               onOpenScreenshotsFolder={() => api.openScreenshotsFolder().catch(() => {})}
               onSendReport={handleSendReport}
+              onSharePerfLog={() => {
+                const selectedFile = state.victory_logs.find((f) => f.path === selectedLogPath);
+                setPerfLogShareTarget({
+                  mode: "manual",
+                  logPath: selectedLogPath || null,
+                  sourceLabel: selectedFile
+                    ? selectedFile.name
+                    : `Live Session (${state.session_logs.length} lines)`,
+                });
+              }}
               onExportZip={handleExportZip}
               onCopySummary={handleCopySummary}
               onSubmitGithubIssue={handleSubmitGithubIssue}
@@ -1565,6 +1626,62 @@ export default function App() {
           hasUnreadMiniVi={hasUnreadMiniVi}
           onOpenExternalUrl={(url) => api.openExternalUrl(url).catch(() => {})}
           onClose={() => setWhatsNewTab(null)}
+        />
+      )}
+
+      {perfLogShareTarget && (
+        <PerfLogShareModal
+          target={perfLogShareTarget}
+          submitting={sharingPerfLog}
+          onDismiss={() => setPerfLogShareTarget(null)}
+          onDontAskAgain={async () => {
+            try {
+              const config = await api.setPerfLogShareMode("never");
+              setState((prev) => (prev ? { ...prev, config } : prev));
+              showToast("Won't ask again. You can still share manually from Logs or Lab Runs.");
+            } catch (e) {
+              showToast(`Could not save preference: ${e}`);
+            } finally {
+              setPerfLogShareTarget(null);
+            }
+          }}
+          onShare={async (note, alwaysShare) => {
+            setSharingPerfLog(true);
+            try {
+              const c = perfLogShareTarget.candidate;
+              const res = await api.sharePerformanceLog({
+                log_path: perfLogShareTarget.logPath ?? c?.log_path ?? null,
+                lab_run_id: perfLogShareTarget.labRunId ?? c?.lab_run_id ?? null,
+                note: note.trim() || null,
+                always_share: alwaysShare,
+                duration_secs: c?.duration_secs ?? null,
+                avg_fps: c?.avg_fps ?? null,
+                exit_status: c?.exit_status ?? null,
+                crash_kind: c?.crash_kind ?? null,
+                crash_sig: c?.crash_sig ?? null,
+                minivi_version: c?.minivi_version ?? null,
+                res: c?.res ?? null,
+                rt_mode: c?.rt_mode ?? null,
+                preset: c?.preset ?? null,
+              });
+              if (alwaysShare) {
+                setState((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        config: { ...prev.config, perf_log_share_mode: "always" },
+                      }
+                    : prev
+                );
+              }
+              showToast(res.message);
+              setPerfLogShareTarget(null);
+            } catch (e) {
+              showToast(`Could not share log: ${e}`);
+            } finally {
+              setSharingPerfLog(false);
+            }
+          }}
         />
       )}
 

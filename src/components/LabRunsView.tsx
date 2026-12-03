@@ -9,6 +9,7 @@ import {
   FileSpreadsheet,
   FolderOpen,
   RefreshCw,
+  Send,
   Trash2,
 } from "lucide-react";
 
@@ -25,6 +26,7 @@ interface LabRunsViewProps {
   onCopyObjectiveReport: (runId: string) => Promise<void>;
   onOpenScreenshotsFolder: () => void;
   onOpenExternalUrl: (url: string) => void;
+  onSharePerfLog: (run: LabRunRecord) => void;
   onDeleteRun: (runId: string) => void;
 }
 
@@ -152,6 +154,7 @@ export function LabRunsView({
   onCopyObjectiveReport,
   onOpenScreenshotsFolder,
   onOpenExternalUrl,
+  onSharePerfLog,
   onDeleteRun,
 }: LabRunsViewProps) {
   const [selectedId, setSelectedId] = useState<string>(() => runs[0]?.id ?? "");
@@ -400,6 +403,15 @@ export function LabRunsView({
                     <Copy size={14} strokeWidth={1.5} />
                   )}
                   <span>{copiedReport ? "Copied Report" : "Copy Report"}</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => onSharePerfLog(selected)}
+                  title="Send a redacted diagnostic log slice (max 190 KB, no usernames or paths) from this run to help improve MiniVI"
+                >
+                  <Send size={13} strokeWidth={1.75} />
+                  <span>Share Anonymized Log</span>
                 </button>
                 <button
                   type="button"

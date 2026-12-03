@@ -2427,3 +2427,51 @@ body,
   background: rgba(34, 197, 94, 0.12);
   color: var(--ok);
 }
+
+/* ── Opt-In Performance Log Share Modal ──────────────────────────────────── */
+.perf-share-modal {
+  max-width: 560px;
+}
+
+.perf-share-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.perf-share-meta > span {
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: var(--bg-control);
+  border: 1px solid var(--border);
+}
+
+.perf-share-note-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  margin-bottom: 14px;
+}
+
+.perf-share-note-wrap .input {
+  width: 100%;
+  padding-right: 54px;
+}
+
+.perf-share-char-count {
+  position: absolute;
+  right: 10px;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.perf-share-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}

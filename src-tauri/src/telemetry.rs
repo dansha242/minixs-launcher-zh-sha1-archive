@@ -10,6 +10,10 @@ use crate::config::LauncherConfig;
 use crate::hardware::{classify_preset_slug, classify_rt_mode, HardwareInfo};
 use crate::lab_runs::{find_session_play_log, parse_run_log, LabRunRecord};
 use crate::logs::{filter_crashes_log_since, find_latest_crashes_log};
+use crate::sanitizer::{
+    build_high_signal_log_slice, sanitize_performance_log, sanitize_text, SanitizeContext,
+    PERF_LOG_MAX_BYTES,
+};
 
 /// Compiled-in default telemetry/presence endpoint (overridable at build time via
 /// `MINIVI_TELEMETRY_ENDPOINT`, or at runtime in Settings -> Telemetry Endpoint URL).
@@ -1107,6 +1111,248 @@ pub async fn fetch_online_count(cfg: &LauncherConfig, app_version: &str) -> Opti
     Some(body.online)
 }
 
+/// Minimum gameplay duration (in seconds) for the polite post-run performance log prompt (5 min).
+pub const PERF_LOG_PROMPT_MIN_SECS: u64 = 300;
+const PERF_LOG_UPLOAD_TIMEOUT_SECS: u64 = 15;
+
+/// Candidate metadata emitted to the frontend after a gameplay session finishes so the user can
+/// optionally share a redacted diagnostic log with 1 click.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PerfLogPromptCandidate {
+    pub duration_secs: u64,
+    pub avg_fps: Option<f64>,
+    pub exit_status: String,
+    pub crash_kind: Option<String>,
+    pub crash_sig: Option<String>,
+    pub minivi_version: String,
+    pub res: String,
+    pub rt_mode: String,
+    pub preset: String,
+    pub log_path: Option<String>,
+    pub lab_run_id: Option<String>,
+}
+
+/// Exact JSON body accepted by `POST {telemetry_base}/report-log` (zero auth header needed).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PerformanceLogReportPayload {
+    pub install_id: String,
+    pub launcher_version: String,
+    pub minivi_version: String,
+    pub gpu: String,
+    pub vram_gb: u64,
+    pub cpu: String,
+    pub ram_gb: u64,
+    pub res: String,
+    pub rt_mode: String,
+    pub preset: String,
+    pub duration_secs: u64,
+    pub avg_fps: Option<f64>,
+    pub exit_status: String,
+    pub crash_kind: Option<String>,
+    pub crash_sig: Option<String>,
+    pub note: Option<String>,
+    pub log_text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SharePerfLogResult {
+    pub ok: bool,
+    pub endpoint: String,
+    pub status_code: u16,
+    pub bytes_sent: usize,
+    pub trimmed: bool,
+    pub message: String,
+}
+
+/// Returns `true` when a finished gameplay session qualifies for the polite post-run performance
+/// log share prompt (`duration_secs >= 300` or `exit_status` is `"crash"` / `"device_removed"`).
+pub fn is_perf_log_prompt_eligible(duration_secs: u64, exit_status: &str) -> bool {
+    duration_secs >= PERF_LOG_PROMPT_MIN_SECS
+        || matches!(exit_status, "crash" | "device_removed")
+}
+
+/// Resolves `{telemetry_base}/report-log` from the configured or compiled-in telemetry endpoint.
+pub fn resolve_report_log_url(cfg: &LauncherConfig) -> Option<String> {
+    let endpoint = resolve_telemetry_endpoint(cfg)?;
+    let trimmed = endpoint.trim_end_matches('/');
+    let base = trimmed
+        .strip_suffix("/ping")
+        .or_else(|| trimmed.strip_suffix("/report-log"))
+        .unwrap_or(trimmed);
+    Some(format!("{base}/report-log"))
+}
+
+pub fn build_perf_log_prompt_candidate(
+    cfg: &LauncherConfig,
+    metrics: &SessionExitMetrics,
+    log_path: Option<String>,
+    lab_run_id: Option<String>,
+) -> PerfLogPromptCandidate {
+    let s = &cfg.launch_settings;
+    PerfLogPromptCandidate {
+        duration_secs: metrics.duration_secs.unwrap_or(0),
+        avg_fps: round_opt_f64(metrics.avg_fps),
+        exit_status: metrics
+            .exit_status
+            .clone()
+            .unwrap_or_else(|| "clean".to_owned()),
+        crash_kind: metrics.crash_kind.clone(),
+        crash_sig: metrics.crash_sig.clone(),
+        minivi_version: sanitize_minivi_version(cfg),
+        res: format_res_slug(cfg),
+        rt_mode: classify_rt_mode(s).to_owned(),
+        preset: classify_preset_slug(&cfg.active_profile_id, s).to_owned(),
+        log_path,
+        lab_run_id,
+    }
+}
+
+/// Builds a strictly redacted, smart-trimmed (`<= 190 KB`) JSON payload for
+/// `POST {telemetry_base}/report-log`.
+#[allow(clippy::too_many_arguments)]
+pub fn build_perf_log_report_payload(
+    cfg: &LauncherConfig,
+    hw: &HardwareInfo,
+    app_version: &str,
+    candidate: &PerfLogPromptCandidate,
+    raw_log: &str,
+    note: Option<&str>,
+    sanitize_ctx: &SanitizeContext,
+) -> (PerformanceLogReportPayload, bool) {
+    let install_id = if is_valid_uuid_v4(&cfg.telemetry_install_id) {
+        cfg.telemetry_install_id.clone()
+    } else {
+        generate_uuid_v4()
+    };
+    let vram_gb = ((hw.gpu.vram_mb as f64) / 1024.0).round() as u64;
+    let ram_gb = ((hw.system_ram_mb as f64) / 1024.0).round() as u64;
+    let gpu = sanitize_telemetry_field(&hw.gpu.name, 80);
+    let cpu = sanitize_telemetry_field(&hw.cpu_name, 80);
+    let minivi_version = sanitize_telemetry_field(&candidate.minivi_version, 60);
+    let res = sanitize_telemetry_field(&candidate.res, 24);
+    let rt_mode = sanitize_telemetry_field(&candidate.rt_mode, 16);
+    let preset = sanitize_telemetry_field(&candidate.preset, 32);
+    let exit_status = sanitize_telemetry_field(&candidate.exit_status, 32);
+    let is_crash = exit_status != "clean" && exit_status != "killed";
+    let crash_kind = if is_crash {
+        candidate
+            .crash_kind
+            .as_deref()
+            .map(|s| sanitize_telemetry_field(s, 32).to_ascii_lowercase())
+            .filter(|s| VALID_CRASH_KINDS.contains(&s.as_str()))
+    } else {
+        None
+    };
+    let crash_sig = if is_crash {
+        candidate.crash_sig.as_deref().and_then(sanitize_crash_sig)
+    } else {
+        None
+    };
+
+    let clean_note = note
+        .map(|n| sanitize_text(n, sanitize_ctx))
+        .map(|n| sanitize_telemetry_field(&n, 240))
+        .filter(|n| !n.is_empty());
+
+    let title_exe_owned = cfg
+        .title_exe_path()
+        .map(|p| p.to_string_lossy().into_owned());
+    let redacted_log = sanitize_performance_log(raw_log, sanitize_ctx, title_exe_owned.as_deref());
+    let (sliced_log, trimmed) = build_high_signal_log_slice(&redacted_log, PERF_LOG_MAX_BYTES);
+
+    let payload = PerformanceLogReportPayload {
+        install_id,
+        launcher_version: sanitize_telemetry_field(app_version, 24),
+        minivi_version: if minivi_version.is_empty() {
+            "none".to_owned()
+        } else {
+            minivi_version
+        },
+        gpu: if gpu.is_empty() {
+            "Unknown GPU".to_owned()
+        } else {
+            gpu
+        },
+        vram_gb,
+        cpu: if cpu.is_empty() {
+            "Unknown CPU".to_owned()
+        } else {
+            cpu
+        },
+        ram_gb,
+        res: if res.is_empty() {
+            "1440p".to_owned()
+        } else {
+            res
+        },
+        rt_mode: if rt_mode.is_empty() {
+            "off".to_owned()
+        } else {
+            rt_mode
+        },
+        preset: if preset.is_empty() {
+            "custom".to_owned()
+        } else {
+            preset
+        },
+        duration_secs: candidate.duration_secs,
+        avg_fps: round_opt_f64(candidate.avg_fps),
+        exit_status: if exit_status.is_empty() {
+            "clean".to_owned()
+        } else {
+            exit_status
+        },
+        crash_kind,
+        crash_sig,
+        note: clean_note,
+        log_text: sliced_log,
+    };
+
+    (payload, trimmed)
+}
+
+/// Uploads the redacted performance diagnostic log to `POST {telemetry_base}/report-log`
+/// with zero auth header needed.
+pub async fn upload_performance_log_report(
+    cfg: &LauncherConfig,
+    payload: &PerformanceLogReportPayload,
+    trimmed: bool,
+) -> anyhow::Result<SharePerfLogResult> {
+    let url = resolve_report_log_url(cfg).ok_or_else(|| {
+        anyhow::anyhow!("Telemetry endpoint URL is not configured (must start with https://).")
+    })?;
+    if payload.log_text.trim().is_empty() {
+        anyhow::bail!("No diagnostic log text was found for this session yet.");
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(PERF_LOG_UPLOAD_TIMEOUT_SECS))
+        .user_agent(format!("MiniVI-Launcher/{}", payload.launcher_version))
+        .build()?;
+
+    let resp = client.post(&url).json(payload).send().await?;
+    let status = resp.status();
+    let status_code = status.as_u16();
+    let bytes_sent = payload.log_text.len();
+
+    if !status.is_success() {
+        let err_body = resp.text().await.unwrap_or_default();
+        let brief: String = err_body.trim().chars().take(180).collect();
+        anyhow::bail!("Log upload failed (HTTP {status_code}): {brief}");
+    }
+
+    let kb = ((bytes_sent as f64) / 1024.0).max(1.0).round() as usize;
+    let slice_note = if trimmed { " (smart-sliced)" } else { "" };
+    Ok(SharePerfLogResult {
+        ok: true,
+        endpoint: url,
+        status_code,
+        bytes_sent,
+        trimmed,
+        message: format!("Shared anonymized performance log ({kb} KB{slice_note}) — thank you!"),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1542,5 +1788,83 @@ mod tests {
         let p = build_authorized_game_exit_payload(&cfg, &hw, "0.1.30", &crash_metrics).unwrap();
         assert_eq!(p.crash_kind.as_deref(), Some("access_violation"));
         assert_eq!(p.crash_sig.as_deref(), Some("amdxc64.dll+0x861b9f"));
+    }
+
+    #[test]
+    fn perf_log_report_payload_matches_schema_and_eligibility_rules() {
+        assert!(!is_perf_log_prompt_eligible(299, "clean"));
+        assert!(is_perf_log_prompt_eligible(300, "clean"));
+        assert!(is_perf_log_prompt_eligible(15, "crash"));
+        assert!(is_perf_log_prompt_eligible(42, "device_removed"));
+        assert!(!is_perf_log_prompt_eligible(120, "killed"));
+
+        let hw = sample_hw();
+        let mut cfg = LauncherConfig::default();
+        ensure_telemetry_install_id(&mut cfg);
+        cfg.telemetry_endpoint_url = Some("https://example.workers.dev/ping".to_owned());
+        assert_eq!(
+            resolve_report_log_url(&cfg).as_deref(),
+            Some("https://example.workers.dev/report-log")
+        );
+
+        let candidate = PerfLogPromptCandidate {
+            duration_secs: 611,
+            avg_fps: Some(8.994),
+            exit_status: "clean".to_owned(),
+            crash_kind: Some("panic".to_owned()),
+            crash_sig: Some("panic:foo.rs:1".to_owned()),
+            minivi_version: "v2026.12.03.07".to_owned(),
+            res: "4k".to_owned(),
+            rt_mode: "off".to_owned(),
+            preset: "portwatch-normal".to_owned(),
+            log_path: None,
+            lab_run_id: None,
+        };
+        let ctx = SanitizeContext {
+            username: Some("PrivateUser".to_owned()),
+            ..Default::default()
+        };
+        let long_note = format!("Notice ghosting for PrivateUser {}", "x".repeat(300));
+        let raw_log = "Boot C:\\Users\\PrivateUser\\run.log \\\\nas01\\share\\x.bin\nStats: 8.99 fps\n";
+        let (payload, trimmed) = build_perf_log_report_payload(
+            &cfg,
+            &hw,
+            "0.1.35",
+            &candidate,
+            raw_log,
+            Some(&long_note),
+            &ctx,
+        );
+        assert!(!trimmed);
+        assert_eq!(payload.avg_fps, Some(8.99));
+        assert_eq!(payload.crash_kind, None);
+        assert_eq!(payload.crash_sig, None);
+        assert!(payload.note.as_deref().unwrap().chars().count() <= 240);
+        assert!(!payload.note.as_deref().unwrap().contains("PrivateUser"));
+        assert!(!payload.log_text.contains("PrivateUser"));
+        assert!(!payload.log_text.contains("nas01"));
+
+        let v = serde_json::to_value(&payload).unwrap();
+        for key in [
+            "install_id",
+            "launcher_version",
+            "minivi_version",
+            "gpu",
+            "vram_gb",
+            "cpu",
+            "ram_gb",
+            "res",
+            "rt_mode",
+            "preset",
+            "duration_secs",
+            "avg_fps",
+            "exit_status",
+            "crash_kind",
+            "crash_sig",
+            "note",
+            "log_text",
+        ] {
+            assert!(v.get(key).is_some(), "missing expected key {key}");
+        }
     }
 }

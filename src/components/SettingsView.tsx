@@ -39,6 +39,8 @@ interface SettingsViewProps {
     telemetryEndpointUrl: string | null
   ) => void;
   onResetTelemetryId: () => void;
+  perfLogShareMode: "ask" | "always" | "never" | string;
+  onUpdatePerfLogShareMode: (mode: "ask" | "always" | "never") => void;
   onUpdateSettings: (next: LaunchSettings) => void;
   onPickCacheDir: () => void;
   onPickDataDir: () => void;
@@ -100,6 +102,8 @@ export function SettingsView({
   telemetryPreview,
   onUpdateTelemetryPreferences,
   onResetTelemetryId,
+  perfLogShareMode,
+  onUpdatePerfLogShareMode,
   onUpdateSettings,
   onPickCacheDir,
   onPickDataDir,
@@ -993,6 +997,40 @@ export function SettingsView({
               />
               <span className="switch-track"><span className="switch-thumb" /></span>
             </label>
+          </div>
+
+          <div className="flat-row">
+            <div className="flat-row-main">
+              <span className="flat-row-title">Performance Log Sharing (5m+ Runs &amp; Crashes)</span>
+              <span className="flat-row-sub">
+                Optionally share a redacted diagnostic log slice (max 190 KB, no usernames or file
+                paths) after runs of 5+ minutes or crashes to help improve MiniVI FPS and stability.
+              </span>
+            </div>
+            <div className="seg">
+              {(
+                [
+                  ["ask", "Ask"],
+                  ["always", "Always (5m+)"],
+                  ["never", "Don't Ask"],
+                ] as const
+              ).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  className={
+                    (perfLogShareMode === "always" || perfLogShareMode === "never"
+                      ? perfLogShareMode
+                      : "ask") === mode
+                      ? "active"
+                      : ""
+                  }
+                  onClick={() => onUpdatePerfLogShareMode(mode)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div className="flat-row" style={{ alignItems: "flex-start" }}>

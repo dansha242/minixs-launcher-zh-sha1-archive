@@ -23,17 +23,19 @@ use crate::config::{
     build_play_args_with_prefix, build_storage_env, config_file_path, default_cache_dir,
     default_data_dir, discover_save_folders, effective_env_prefix, ensure_builtin_profiles,
     is_minivi_or_launcher_exe_name, is_shader_cache_cold_for_build, load_config_from,
-    sanitize_extra_vars, save_config_to, sync_victory_menu_file, victory_home_dir, LaunchProfile,
-    LaunchSettings, LauncherConfig, SaveFolderInfo,
+    normalize_perf_log_share_mode, sanitize_extra_vars, save_config_to, sync_victory_menu_file,
+    victory_home_dir, LaunchProfile, LaunchSettings, LauncherConfig, SaveFolderInfo,
 };
 use crate::hardware::{
-    detect_hardware, is_portwatch_lab_profile, portwatch_lab_profile, portwatch_lab_rt_profile,
-    portwatch_lab_rt_settings, portwatch_lab_settings, recommend_settings, HardwareInfo,
-    HardwareRecommendation, PORTWATCH_LAB_PROFILE_ID, PORTWATCH_LAB_RT_PROFILE_ID,
+    classify_preset_slug, classify_rt_mode, detect_hardware, is_portwatch_lab_profile,
+    portwatch_lab_profile, portwatch_lab_rt_profile, portwatch_lab_rt_settings,
+    portwatch_lab_settings, recommend_settings, HardwareInfo, HardwareRecommendation,
+    PORTWATCH_LAB_PROFILE_ID, PORTWATCH_LAB_RT_PROFILE_ID,
 };
 use crate::lab_runs::{
     attach_presentmon_to_run, build_objective_report_markdown, lab_runs_file_path,
-    load_lab_runs_from, refresh_lab_run_metrics, save_lab_runs_to, start_lab_run, LabRunRecord,
+    load_lab_runs_from, parse_run_log, refresh_lab_run_metrics, save_lab_runs_to, start_lab_run,
+    LabRunRecord,
 };
 use crate::logs::{
     analyze_log, list_victory_logs, read_log_for_analysis, read_log_tail, LogAnalysis,
@@ -61,8 +63,10 @@ use crate::screenshots::{
     ScreenshotInfo,
 };
 use crate::telemetry::{
-    build_telemetry_preview, dispatch_telemetry_ping, ensure_telemetry_install_id,
-    fetch_online_count, generate_uuid_v4, TelemetryEventKind, TelemetryPreview,
+    build_perf_log_report_payload, build_telemetry_preview, classify_exit_status,
+    dispatch_telemetry_ping, ensure_telemetry_install_id, extract_crash_diagnostics,
+    fetch_online_count, generate_uuid_v4, upload_performance_log_report, PerfLogPromptCandidate,
+    SharePerfLogResult, TelemetryEventKind, TelemetryPreview,
 };
 use crate::updater::{
     check_build_toolchain, check_launcher_update, fetch_minivi_releases, fetch_recent_commits,
@@ -1216,6 +1220,290 @@ async fn reset_telemetry_install_id(state: State<'_, AppState>) -> Result<Launch
     Ok(cfg.clone())
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+struct SharePerfLogRequest {
+    pub log_path: Option<String>,
+    pub lab_run_id: Option<String>,
+    pub note: Option<String>,
+    pub always_share: Option<bool>,
+    pub duration_secs: Option<u64>,
+    pub avg_fps: Option<f64>,
+    pub exit_status: Option<String>,
+    pub crash_kind: Option<String>,
+    pub crash_sig: Option<String>,
+    pub minivi_version: Option<String>,
+    pub res: Option<String>,
+    pub rt_mode: Option<String>,
+    pub preset: Option<String>,
+}
+
+#[tauri::command]
+async fn set_perf_log_share_mode(
+    mode: String,
+    state: State<'_, AppState>,
+) -> Result<LauncherConfig, String> {
+    let mut cfg = state.config.lock().await;
+    cfg.perf_log_share_mode = normalize_perf_log_share_mode(&mode).to_owned();
+    save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+    Ok(cfg.clone())
+}
+
+#[tauri::command]
+async fn share_performance_log(
+    req: SharePerfLogRequest,
+    state: State<'_, AppState>,
+) -> Result<SharePerfLogResult, String> {
+    let cfg = {
+        let mut guard = state.config.lock().await;
+        let mut dirty = ensure_telemetry_install_id(&mut guard);
+        if req.always_share == Some(true) && guard.perf_log_share_mode != "always" {
+            guard.perf_log_share_mode = "always".to_owned();
+            dirty = true;
+        }
+        if dirty {
+            save_config_to(&config_file_path(), &guard).map_err(|e| format!("{e:#}"))?;
+        }
+        guard.clone()
+    };
+
+    let (session_logs, last_candidate) = {
+        let r = state.runner.lock().await;
+        (r.session_logs.clone(), r.last_perf_log_candidate.clone())
+    };
+
+    let lab_run: Option<LabRunRecord> = req
+        .lab_run_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|id| {
+            load_lab_runs_from(&lab_runs_file_path())
+                .into_iter()
+                .find(|r| r.id == id)
+        });
+
+    let effective_log_path = req
+        .log_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| lab_run.as_ref().and_then(|r| r.log_path.clone()))
+        .or_else(|| {
+            if req.lab_run_id.is_none() {
+                last_candidate.as_ref().and_then(|c| c.log_path.clone())
+            } else {
+                None
+            }
+        });
+
+    let raw_log = if let Some(ref lp) = effective_log_path {
+        std::fs::read_to_string(lp)
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                if !session_logs.is_empty() {
+                    Some(
+                        session_logs
+                            .iter()
+                            .map(|l| l.text.as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    )
+                } else {
+                    None
+                }
+            })
+            .ok_or_else(|| format!("Could not read log file at {lp}."))?
+    } else if !session_logs.is_empty() {
+        session_logs
+            .iter()
+            .map(|l| l.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else if let Some(newest) = list_victory_logs().first() {
+        std::fs::read_to_string(&newest.path)
+            .map_err(|e| format!("Could not read latest log file: {e}"))?
+    } else {
+        return Err("No session or saved log file is available to share yet.".to_owned());
+    };
+
+    let default_res = if cfg.launch_settings.console_profile == "series-s" {
+        format!("{}p", cfg.launch_settings.series_s_res.trim())
+    } else {
+        match cfg.launch_settings.resolution.as_str() {
+            "4k" => "4k".to_owned(),
+            "1080to1440" => "1080to1440".to_owned(),
+            _ => "1440p".to_owned(),
+        }
+    };
+    let default_minivi = cfg
+        .active_build()
+        .map(|b| b.version.clone())
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| "none".to_owned());
+
+    let candidate = if let Some(ref run) = lab_run {
+        let res = if run.settings.console_profile == "series-s" {
+            format!("{}p", run.settings.series_s_res.trim())
+        } else {
+            match run.settings.resolution.as_str() {
+                "4k" => "4k".to_owned(),
+                "1080to1440" => "1080to1440".to_owned(),
+                _ => "1440p".to_owned(),
+            }
+        };
+        let duration_secs = run
+            .performance
+            .session_duration_secs
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .map(|v| v.round() as u64)
+            .or_else(|| run.ended_at.map(|e| e.saturating_sub(run.started_at)))
+            .unwrap_or(0);
+        let dred = run.stability.dred_count as u64;
+        let dev_rem = run.stability.device_removed_count as u64;
+        let exit_status = classify_exit_status(run.stability.exit_code, false, dev_rem, dred);
+        let is_crash = exit_status == "crash" || exit_status == "device_removed";
+        let (crash_kind, crash_sig) = if is_crash {
+            let (k, s) = extract_crash_diagnostics(
+                None,
+                Some(&raw_log),
+                None,
+                run.stability.exit_code,
+                dred,
+                dev_rem,
+            );
+            (Some(k), Some(s))
+        } else {
+            (None, None)
+        };
+        PerfLogPromptCandidate {
+            duration_secs,
+            avg_fps: run.performance.avg_fps,
+            exit_status,
+            crash_kind,
+            crash_sig,
+            minivi_version: run.minivi_version.clone(),
+            res,
+            rt_mode: classify_rt_mode(&run.settings).to_owned(),
+            preset: run.preset.clone(),
+            log_path: effective_log_path,
+            lab_run_id: Some(run.id.clone()),
+        }
+    } else if req.duration_secs.is_some() || req.exit_status.is_some() {
+        PerfLogPromptCandidate {
+            duration_secs: req
+                .duration_secs
+                .or_else(|| last_candidate.as_ref().map(|c| c.duration_secs))
+                .unwrap_or(0),
+            avg_fps: req
+                .avg_fps
+                .or_else(|| last_candidate.as_ref().and_then(|c| c.avg_fps)),
+            exit_status: req
+                .exit_status
+                .or_else(|| last_candidate.as_ref().map(|c| c.exit_status.clone()))
+                .unwrap_or_else(|| "clean".to_owned()),
+            crash_kind: req
+                .crash_kind
+                .or_else(|| last_candidate.as_ref().and_then(|c| c.crash_kind.clone())),
+            crash_sig: req
+                .crash_sig
+                .or_else(|| last_candidate.as_ref().and_then(|c| c.crash_sig.clone())),
+            minivi_version: req
+                .minivi_version
+                .or_else(|| last_candidate.as_ref().map(|c| c.minivi_version.clone()))
+                .unwrap_or(default_minivi),
+            res: req
+                .res
+                .or_else(|| last_candidate.as_ref().map(|c| c.res.clone()))
+                .unwrap_or(default_res),
+            rt_mode: req
+                .rt_mode
+                .or_else(|| last_candidate.as_ref().map(|c| c.rt_mode.clone()))
+                .unwrap_or_else(|| classify_rt_mode(&cfg.launch_settings).to_owned()),
+            preset: req
+                .preset
+                .or_else(|| last_candidate.as_ref().map(|c| c.preset.clone()))
+                .unwrap_or_else(|| {
+                    classify_preset_slug(&cfg.active_profile_id, &cfg.launch_settings).to_owned()
+                }),
+            log_path: effective_log_path,
+            lab_run_id: None,
+        }
+    } else {
+        // Manual share from Logs tab for an arbitrary selected or newest log file
+        let parsed = parse_run_log(&raw_log);
+        let dred = parsed.stability.dred_count as u64;
+        let dev_rem = parsed.stability.device_removed_count as u64;
+        let fatal = parsed.stability.fatal_error_count as u64;
+        let exit_status = if dev_rem > 0 || dred > 0 {
+            "device_removed".to_owned()
+        } else if fatal > 0 {
+            "crash".to_owned()
+        } else {
+            last_candidate
+                .as_ref()
+                .filter(|c| c.log_path == effective_log_path)
+                .map(|c| c.exit_status.clone())
+                .unwrap_or_else(|| "clean".to_owned())
+        };
+        let is_crash = exit_status == "crash" || exit_status == "device_removed";
+        let (crash_kind, crash_sig) = if is_crash {
+            let (k, s) =
+                extract_crash_diagnostics(None, Some(&raw_log), None, None, dred, dev_rem);
+            (Some(k), Some(s))
+        } else {
+            (None, None)
+        };
+        let duration_secs = last_candidate
+            .as_ref()
+            .filter(|c| c.log_path == effective_log_path)
+            .map(|c| c.duration_secs)
+            .or_else(|| {
+                parsed
+                    .performance
+                    .session_duration_secs
+                    .filter(|v| v.is_finite() && *v >= 0.0)
+                    .map(|v| v.round() as u64)
+            })
+            .unwrap_or(0);
+        PerfLogPromptCandidate {
+            duration_secs,
+            avg_fps: parsed.performance.avg_fps.or_else(|| {
+                last_candidate
+                    .as_ref()
+                    .filter(|c| c.log_path == effective_log_path)
+                    .and_then(|c| c.avg_fps)
+            }),
+            exit_status,
+            crash_kind,
+            crash_sig,
+            minivi_version: default_minivi,
+            res: default_res,
+            rt_mode: classify_rt_mode(&cfg.launch_settings).to_owned(),
+            preset: classify_preset_slug(&cfg.active_profile_id, &cfg.launch_settings).to_owned(),
+            log_path: effective_log_path,
+            lab_run_id: None,
+        }
+    };
+
+    let sanitize_ctx = build_sanitize_context(&cfg);
+    let (payload, trimmed) = build_perf_log_report_payload(
+        &cfg,
+        &state.hardware,
+        env!("CARGO_PKG_VERSION"),
+        &candidate,
+        &raw_log,
+        req.note.as_deref(),
+        &sanitize_ctx,
+    );
+
+    upload_performance_log_report(&cfg, &payload, trimmed)
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
 #[tauri::command]
 async fn list_lab_runs() -> Result<Vec<LabRunRecord>, String> {
     let runs_path = lab_runs_file_path();
@@ -1608,6 +1896,8 @@ pub fn run() {
             save_telemetry_consent,
             set_telemetry_preferences,
             reset_telemetry_install_id,
+            set_perf_log_share_mode,
+            share_performance_log,
             get_online_count,
             mark_whats_new_seen,
             list_lab_runs,

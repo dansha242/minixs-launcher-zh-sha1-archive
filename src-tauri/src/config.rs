@@ -161,6 +161,16 @@ pub struct LauncherConfig {
     pub last_seen_launcher_version: Option<String>,
     /// Last MiniVI build tag the user viewed in "What's New" (drives the unread accent dot).
     pub last_seen_minivi_tag: Option<String>,
+    /// Post-run opt-in anonymized performance log sharing preference: `"ask"` (default), `"always"`, or `"never"`.
+    pub perf_log_share_mode: String,
+}
+
+pub fn normalize_perf_log_share_mode(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "always" => "always",
+        "never" => "never",
+        _ => "ask",
+    }
 }
 
 impl Default for LauncherConfig {
@@ -195,6 +205,7 @@ impl Default for LauncherConfig {
             presentmon_auto_default_applied: false,
             last_seen_launcher_version: None,
             last_seen_minivi_tag: None,
+            perf_log_share_mode: "ask".to_owned(),
         }
     }
 }

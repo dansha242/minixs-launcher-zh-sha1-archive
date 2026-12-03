@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Camera, Copy, FolderOpen } from "lucide-react";
+import { Camera, Copy, FolderOpen, Send } from "lucide-react";
 
 import type {
   LogAnalysis,
@@ -29,6 +29,7 @@ interface LogsReportViewProps {
   onCopyScreenshot: (shot: ScreenshotInfo) => Promise<void>;
   onOpenScreenshotsFolder: () => void;
   onSendReport: () => void;
+  onSharePerfLog: () => void;
   onExportZip: () => void;
   onCopySummary: () => Promise<void>;
   onSubmitGithubIssue: () => void;
@@ -59,6 +60,7 @@ export function LogsReportView({
   onCopyScreenshot,
   onOpenScreenshotsFolder,
   onSendReport,
+  onSharePerfLog,
   onExportZip,
   onCopySummary,
   onSubmitGithubIssue,
@@ -503,7 +505,16 @@ export function LogsReportView({
                 )}
                 <button
                   type="button"
-                  className={hasEndpoint ? "btn" : "btn btn-primary"}
+                  className="btn btn-primary"
+                  onClick={onSharePerfLog}
+                  title="Send a redacted diagnostic log slice (max 190 KB, no usernames or file paths) to help improve MiniVI FPS, VRAM, and stability"
+                >
+                  <Send size={13} />
+                  <span>Share Anonymized Log</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn"
                   onClick={onExportZip}
                   title="Export a privacy-sanitized .zip with logs, hardware/settings snapshot, and F12 screenshots"
                 >

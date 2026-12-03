@@ -16,6 +16,7 @@ import type {
   LogFileSummary,
   LogReadResult,
   MiniViReleaseInfo,
+  PerfLogPromptCandidate,
   PreflightReport,
   PreloadProgressPayload,
   PresentMonStatus,
@@ -27,6 +28,8 @@ import type {
   SaveFolderInfo,
   ScreenshotInfo,
   SendReportResult,
+  SharePerfLogRequest,
+  SharePerfLogResult,
   SourceBuildProgress,
   SourceCommitInfo,
   TelemetryPreview,
@@ -124,6 +127,10 @@ export const api = {
       telemetryEndpointUrl,
     }),
   resetTelemetryInstallId: () => invoke<LauncherConfig>("reset_telemetry_install_id"),
+  setPerfLogShareMode: (mode: "ask" | "always" | "never") =>
+    invoke<LauncherConfig>("set_perf_log_share_mode", { mode }),
+  sharePerformanceLog: (req: SharePerfLogRequest) =>
+    invoke<SharePerfLogResult>("share_performance_log", { req }),
 
   listLabRuns: () => invoke<LabRunRecord[]>("list_lab_runs"),
   refreshLabRun: (runId: string) => invoke<LabRunRecord>("refresh_lab_run", { runId }),
@@ -205,4 +212,10 @@ export const api = {
 
   onOnlineCountUpdated: (cb: (count: number) => void): Promise<UnlistenFn> =>
     listen<number>("online-count-updated", (e) => cb(e.payload)),
+
+  onPerfLogPrompt: (cb: (candidate: PerfLogPromptCandidate) => void): Promise<UnlistenFn> =>
+    listen<PerfLogPromptCandidate>("perf-log-prompt", (e) => cb(e.payload)),
+
+  onPerfLogShared: (cb: (res: SharePerfLogResult) => void): Promise<UnlistenFn> =>
+    listen<SharePerfLogResult>("perf-log-shared", (e) => cb(e.payload)),
 };

@@ -118,6 +118,7 @@ export interface LauncherConfig {
   telemetry_endpoint_url: string | null;
   last_seen_launcher_version: string | null;
   last_seen_minivi_tag: string | null;
+  perf_log_share_mode: "ask" | "always" | "never" | string;
 }
 
 export type CheckStatus = "ok" | "warning" | "missing" | "corrupt" | "optional";
@@ -462,6 +463,45 @@ export interface PresentMonStatusEvent {
   state: "started" | "skipped" | "attached" | string;
   run_id: string;
   note: string;
+}
+
+export interface PerfLogPromptCandidate {
+  duration_secs: number;
+  avg_fps: number | null;
+  exit_status: "clean" | "crash" | "device_removed" | "killed" | string;
+  crash_kind: string | null;
+  crash_sig: string | null;
+  minivi_version: string;
+  res: string;
+  rt_mode: string;
+  preset: string;
+  log_path: string | null;
+  lab_run_id: string | null;
+}
+
+export interface SharePerfLogRequest {
+  log_path?: string | null;
+  lab_run_id?: string | null;
+  note?: string | null;
+  always_share?: boolean;
+  duration_secs?: number | null;
+  avg_fps?: number | null;
+  exit_status?: string | null;
+  crash_kind?: string | null;
+  crash_sig?: string | null;
+  minivi_version?: string | null;
+  res?: string | null;
+  rt_mode?: string | null;
+  preset?: string | null;
+}
+
+export interface SharePerfLogResult {
+  ok: boolean;
+  endpoint: string;
+  status_code: number;
+  bytes_sent: number;
+  trimmed: boolean;
+  message: string;
 }
 
 export type NavTab = "play" | "setup" | "settings" | "lab" | "logs";

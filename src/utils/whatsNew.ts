@@ -15,15 +15,15 @@ export interface ParsedWhatsNew {
 }
 
 const SKIP_SECTION_RE =
-  /^#{1,4}\s*(?:cli\s+usage|usage|checksums?|sha-?256|assets?|downloads?|build\s+info|new\s+contributors|minivi\s+launcher\s+for\s+windows|technical\s+details|install(?:ation)?)\b/i;
+  /^#{1,4}\s*(?:what['’]s\s+changed|changes|commits?|changelog|cli\s+usage|usage|checksums?|sha-?256|assets?|downloads?|build\s+info|new\s+contributors|minivi\s+launcher\s+for\s+windows|technical\s+details|install(?:ation)?)\b/i;
 
 const CURATED_HEADING_RE = /^#{1,4}\s*(?:what['’]s\s+new|highlights)\b/i;
 
 const BOILERPLATE_LINE_RE =
   /(?:^|\b)(?:full\s+changelog|recommended\s+gui\s+launcher|portable\s*\(no\s+install\)|download\s+minivi-launcher|start\s+menu\s+shortcuts|sha-?256\s+checksum|minivi\.exe\.sha256|sha256sums\.txt|made\s+their\s+first\s+contribution)/i;
 
-const PURE_TECHNICAL_LINE_RE =
-  /^(?:chore|ci|build|deps|bump|refactor|style|test)\s*(?:\([^)]*\))?:/i;
+const RAW_GIT_COMMIT_LINE_RE =
+  /(?:\bby\s+@[a-z0-9_-]+\s+in\s+(?:https?:\/\/|#\d+)|^merge\s+(?:pull\s+request|branch)\b|^(?:chore|ci|build|deps|bump|refactor|style|test|feat|fix|perf|docs)\s*(?:\([^)]*\))?:)/i;
 
 function cleanLineToPlainEnglish(raw: string): string {
   let line = raw.trim();
@@ -173,7 +173,7 @@ export function parseWhatsNewBullets(
     if (!isBullet && extracted.length >= 3) continue;
 
     const withoutMarker = trimmed.replace(/^[>*•\-+]\s+/, "").trim();
-    if (PURE_TECHNICAL_LINE_RE.test(withoutMarker)) continue;
+    if (RAW_GIT_COMMIT_LINE_RE.test(withoutMarker)) continue;
 
     const cleaned = cleanLineToPlainEnglish(trimmed);
     if (!cleaned) continue;
@@ -187,9 +187,8 @@ export function parseWhatsNewBullets(
 }
 
 export const FALLBACK_LAUNCHER_HIGHLIGHTS: string[] = [
-  "Added a compact Discord-style startup updater so you always see download progress and why the launcher restarts.",
-  "Fixed auto-updates staying in the taskbar — the launcher now reliably returns to the foreground after updating.",
-  "Added automatic PresentMon capture (including 1% Low FPS) for PortWatch Lab presets, enabled by default for Lab runs.",
-  "Added this What's New dialog so you can see plain-English highlights for both the Launcher and the latest MiniVI build.",
-  "Improved first-run shader warmup detection so partial caches from other builds don't skip warmup.",
+  "Faster automatic shader warmup on new MiniVI updates (around 4 minutes instead of 1–2 hours), so models, terrain, and cutscenes load cleanly.",
+  "Lab Runs now match the PortWatch Lab report form 1:1, with one-click copy buttons, GB memory values, 4K screenshot checks, and quick access to your PresentMon CSV file.",
+  "Added an optional one-click prompt after 5+ minute runs or crashes to share an anonymized performance log (with no usernames or file paths).",
+  "Automatic PresentMon capture (including 1% Low FPS) for PortWatch Lab tests and a cleaner startup updater window.",
 ];

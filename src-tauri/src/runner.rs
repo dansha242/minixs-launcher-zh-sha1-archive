@@ -154,6 +154,7 @@ pub struct RunnerState {
     pub active_lab_run_id: Option<String>,
     pub active_play_session: Option<ActivePlaySession>,
     pub active_presentmon_session: Option<crate::presentmon::ActivePresentMonSession>,
+    pub last_perf_log_candidate: Option<crate::telemetry::PerfLogPromptCandidate>,
 }
 
 impl Default for RunnerState {
@@ -174,6 +175,7 @@ impl Default for RunnerState {
             active_lab_run_id: None,
             active_play_session: None,
             active_presentmon_session: None,
+            last_perf_log_candidate: None,
         }
     }
 }
@@ -1163,35 +1165,120 @@ fn spawn_managed_process_inner(
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(session.started_at);
-            let latest_cfg = crate::config::load_config_from(&crate::config::config_file_path());
+            let cfg_path = crate::config::config_file_path();
+            let mut latest_cfg = crate::config::load_config_from(&cfg_path);
+            if crate::telemetry::ensure_telemetry_install_id(&mut latest_cfg) {
+                let _ = crate::config::save_config_to(&cfg_path, &latest_cfg);
+            }
+            let data_dir_path = latest_cfg
+                .launch_settings
+                .data_dir
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(std::path::PathBuf::from);
+            let metrics = crate::telemetry::collect_session_exit_metrics(
+                &victory_home,
+                data_dir_path.as_deref(),
+                session.started_at,
+                ended_at.max(session.started_at),
+                exit_code,
+                session.killed_by_user,
+                if stderr_tail.trim().is_empty() {
+                    None
+                } else {
+                    Some(stderr_tail.as_str())
+                },
+                finalized_lab_record.as_ref(),
+            );
             if latest_cfg.telemetry_opt_in == Some(true) {
-                let data_dir_path = latest_cfg
-                    .launch_settings
-                    .data_dir
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(std::path::PathBuf::from);
-                let metrics = crate::telemetry::collect_session_exit_metrics(
-                    &victory_home,
-                    data_dir_path.as_deref(),
-                    session.started_at,
-                    ended_at.max(session.started_at),
-                    exit_code,
-                    session.killed_by_user,
-                    if stderr_tail.trim().is_empty() {
-                        None
-                    } else {
-                        Some(stderr_tail.as_str())
-                    },
-                    finalized_lab_record.as_ref(),
-                );
                 crate::telemetry::dispatch_game_exit_telemetry(
                     &latest_cfg,
                     &session.hardware,
                     env!("CARGO_PKG_VERSION"),
                     &metrics,
                 );
+            }
+
+            let session_log_path = finalized_lab_record
+                .as_ref()
+                .and_then(|r| r.log_path.clone())
+                .or_else(|| {
+                    crate::lab_runs::find_session_play_log(
+                        &victory_home,
+                        session.started_at,
+                        Some(ended_at.max(session.started_at)),
+                    )
+                    .map(|p| p.to_string_lossy().into_owned())
+                });
+            let candidate = crate::telemetry::build_perf_log_prompt_candidate(
+                &latest_cfg,
+                &metrics,
+                session_log_path.clone(),
+                finalized_lab_record.as_ref().map(|r| r.id.clone()),
+            );
+            {
+                let mut guard = runner.lock().await;
+                guard.last_perf_log_candidate = Some(candidate.clone());
+            }
+
+            if crate::telemetry::is_perf_log_prompt_eligible(
+                candidate.duration_secs,
+                &candidate.exit_status,
+            ) {
+                let share_mode = crate::config::normalize_perf_log_share_mode(
+                    &latest_cfg.perf_log_share_mode,
+                );
+                if share_mode == "always" {
+                    let raw_log = session_log_path
+                        .as_deref()
+                        .and_then(|p| std::fs::read_to_string(p).ok())
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or({
+                            let guard_logs = runner.lock().await;
+                            guard_logs
+                                .session_logs
+                                .iter()
+                                .map(|l| l.text.as_str())
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        });
+                    if !raw_log.trim().is_empty() {
+                        let sanitize_ctx = crate::sanitizer::SanitizeContext {
+                            title_dir: latest_cfg.title_dir.clone(),
+                            build_exe: latest_cfg.active_build().map(|b| b.exe_path.clone()),
+                            cache_dir: latest_cfg.launch_settings.cache_dir.clone(),
+                            data_dir: latest_cfg.launch_settings.data_dir.clone(),
+                            custom_terms: latest_cfg.custom_redactions.clone(),
+                            username: None,
+                            computer_name: None,
+                        };
+                        let (payload, trimmed) = crate::telemetry::build_perf_log_report_payload(
+                            &latest_cfg,
+                            &session.hardware,
+                            env!("CARGO_PKG_VERSION"),
+                            &candidate,
+                            &raw_log,
+                            None,
+                            &sanitize_ctx,
+                        );
+                        let app_upload = app.clone();
+                        let cfg_upload = latest_cfg.clone();
+                        tokio::spawn(async move {
+                            if let Ok(res) = crate::telemetry::upload_performance_log_report(
+                                &cfg_upload,
+                                &payload,
+                                trimmed,
+                            )
+                            .await
+                            {
+                                let _ = app_upload.emit("perf-log-shared", &res);
+                            }
+                        });
+                    }
+                } else if share_mode == "ask" {
+                    let _ = app.emit("perf-log-prompt", &candidate);
+                }
             }
         }
 
