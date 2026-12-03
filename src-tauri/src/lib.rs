@@ -740,7 +740,9 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
             .parent()
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let preload_args = vec!["preload".to_owned(), title_dir];
+        // Fast 2-step warmup: `shaders <title_dir>` (~1 min) followed by `warm --used` (~3 min).
+        // Never run bare `preload` / bare `warm` (88k+ pipelines, 2+ hours) automatically on Play.
+        let shaders_args = vec!["shaders".to_owned(), title_dir];
         let followup = PendingPlayLaunch {
             exe_path: build_exe.clone(),
             args: play_args,
@@ -750,6 +752,7 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
             lab_run_id,
             play_session: Some(play_session),
             presentmon_capture,
+            launch_game_after: true,
             warm_used_after_preload: true,
             warm_used_in_progress: false,
         };
@@ -757,7 +760,7 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
             app,
             state.runner.clone(),
             build_exe,
-            preload_args,
+            shaders_args,
             extra_env,
             ProcessPhase::Preloading,
             "Warming shaders for this MiniVI build".to_owned(),
@@ -820,8 +823,44 @@ async fn run_helper(
         return Err("The selected build executable is missing on disk.".to_owned());
     }
 
+    let runtime_home = victory_home_dir();
+    let extra_env = build_storage_env(&runtime_home, &cfg.launch_settings);
+
+    if action == "preload" {
+        let title_dir = cfg
+            .title_dir
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| "Pick your title folder in Setup before warming shaders.".to_owned())?;
+        let followup = PendingPlayLaunch {
+            exe_path: build_exe.clone(),
+            args: Vec::new(),
+            extra_env: extra_env.clone(),
+            task_label: "Fast Shader & Used-Pipeline Warmup".to_owned(),
+            build_sha: Some(build.sha256.clone()),
+            lab_run_id: None,
+            play_session: None,
+            presentmon_capture: None,
+            launch_game_after: false,
+            warm_used_after_preload: true,
+            warm_used_in_progress: false,
+        };
+        return spawn_managed_process_with_followup(
+            app,
+            state.runner.clone(),
+            build_exe,
+            vec!["shaders".to_owned(), title_dir],
+            extra_env,
+            ProcessPhase::Preloading,
+            "Fast Shader & Used-Pipeline Warmup".to_owned(),
+            false,
+            Some(followup),
+        )
+        .await
+        .map_err(|e| format!("{e:#}"));
+    }
+
     let (args, phase, label) = match action.as_str() {
-        "preload" => {
+        "full-preload" => {
             let title_dir = cfg
                 .title_dir
                 .filter(|s| !s.trim().is_empty())
@@ -829,7 +868,7 @@ async fn run_helper(
             (
                 vec!["preload".to_owned(), title_dir],
                 ProcessPhase::Preloading,
-                "MiniVI.exe preload".to_owned(),
+                "Full Offline Preload (Slow, 1-2h)".to_owned(),
             )
         }
         "get-dlss" => (
@@ -854,9 +893,6 @@ async fn run_helper(
         ),
         other => return Err(format!("Unsupported helper action: {other}")),
     };
-
-    let runtime_home = victory_home_dir();
-    let extra_env = build_storage_env(&runtime_home, &cfg.launch_settings);
 
     spawn_managed_process(
         app,

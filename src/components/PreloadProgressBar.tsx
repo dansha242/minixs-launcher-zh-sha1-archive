@@ -61,7 +61,7 @@ export function PreloadProgressBar({ progress, onStop, onSkip }: PreloadProgress
           {isDeterminate && <strong>{Math.round(pctClamped)}%</strong>}
           <span>Elapsed {formatDuration(liveElapsed)}</span>
           {progress.eta_secs != null && (
-            <span>~{formatDuration(progress.eta_secs)} left (step)</span>
+            <span>~{formatDuration(progress.eta_secs)} left</span>
           )}
           {progress.is_first_run_warmup && onSkip && (
             <button

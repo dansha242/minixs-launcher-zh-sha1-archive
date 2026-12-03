@@ -57,12 +57,16 @@ pub struct PreloadProgressPayload {
 
 impl PreloadProgressPayload {
     pub fn initial(is_first_run_warmup: bool) -> Self {
+        Self::initial_with_stages(is_first_run_warmup, 2)
+    }
+
+    pub fn initial_with_stages(is_first_run_warmup: bool, stage_total: u8) -> Self {
         Self {
             active: true,
             is_first_run_warmup,
             stage_index: 1,
-            stage_total: 3,
-            stage_label: "Scanning & translating shaders".to_owned(),
+            stage_total,
+            stage_label: "Translating shaders".to_owned(),
             stage_percent: None,
             overall_percent: None,
             completed: None,
@@ -73,15 +77,15 @@ impl PreloadProgressPayload {
         }
     }
 
-    pub fn initial_warm_used() -> Self {
+    pub fn initial_warm_used(is_first_run_warmup: bool) -> Self {
         Self {
             active: true,
-            is_first_run_warmup: true,
+            is_first_run_warmup,
             stage_index: 2,
-            stage_total: 3,
+            stage_total: 2,
             stage_label: "Warming used GPU pipelines".to_owned(),
             stage_percent: Some(0.0),
-            overall_percent: Some(55.0),
+            overall_percent: Some(30.0),
             completed: None,
             total: None,
             detail: "Compiling used pipelines for this MiniVI build (warm --used)...".to_owned(),
@@ -115,7 +119,10 @@ pub struct PendingPlayLaunch {
     pub lab_run_id: Option<String>,
     pub play_session: Option<ActivePlaySession>,
     pub presentmon_capture: Option<PendingPresentMonCapture>,
-    /// When `true`, runs `MiniVI.exe warm --used` right after `preload` finishes cleanly (if a
+    /// When `true`, launches `MiniVI.exe play` automatically once warmup completes.
+    /// When `false` (manual Setup warmup helper), finishes cleanly without launching the game.
+    pub launch_game_after: bool,
+    /// When `true`, runs `MiniVI.exe warm --used` right after `shaders` finishes cleanly (if a
     /// used-pipeline list exists), skipping gracefully if unavailable.
     pub warm_used_after_preload: bool,
     /// `true` while the chained `MiniVI.exe warm --used` step itself is executing.
@@ -326,10 +333,28 @@ fn estimate_eta(elapsed_secs: u64, pct: f64) -> Option<u64> {
     }
 }
 
-/// Parses real `MiniVI.exe preload` stdout lines across all 3 stages:
-/// 1) Translating shaders (`translate::precompile`)
-/// 2) Building GPU pipelines (`warm::run`)
-/// 3) Packing pipeline library (`warm::into_library`)
+/// Computes pipeline-warming ETA from actual pipeline completion rate only after at least
+/// 10 seconds elapsed AND >= 100 pipelines compiled so early bursts never produce fake ETAs.
+fn estimate_pipeline_eta(elapsed_secs: u64, done: u64, total: u64) -> Option<u64> {
+    if elapsed_secs < 10 || done < 100 || total == 0 || done >= total {
+        return None;
+    }
+    let rate = (done as f64) / (elapsed_secs as f64);
+    if !rate.is_finite() || rate <= 0.0 {
+        return None;
+    }
+    let remaining = ((total - done) as f64) / rate;
+    if remaining.is_finite() && remaining >= 1.0 {
+        Some(remaining.round() as u64)
+    } else {
+        None
+    }
+}
+
+/// Parses real `MiniVI.exe shaders` / `warm --used` / `preload` stdout lines across stages:
+/// 1) Translating shaders (`translate::precompile`) — never reports a misleading file-count ETA
+/// 2) Building GPU pipelines (`warm::run`) — reports rate-based ETA only after >= 10s & >= 100 pipelines
+/// 3) Packing pipeline library (`warm::into_library`, full offline preload only)
 /// plus generic `done/total (pct%)` fallback.
 pub fn parse_preload_progress(
     raw_line: &str,
@@ -340,8 +365,11 @@ pub fn parse_preload_progress(
         return None;
     }
     let is_first_run_warmup = prev.is_some_and(|p| p.is_first_run_warmup);
+    let stage_total = prev.map(|p| p.stage_total).unwrap_or(2);
+    let is_two_stage = stage_total <= 2;
 
-    // Stage 1: Translating shaders progress
+    // Stage 1: Translating shaders progress (intentionally NO ETA — files 1..29 are tiny while
+    // files 30..34 contain ~95% of shaders, so file-count ETA climbs misleadingly).
     if let Some(c) = preload_shader_progress_re().captures(line) {
         let shaders: u64 = c[1].parse().ok()?;
         let file: u64 = c[2].parse().ok()?;
@@ -350,19 +378,24 @@ pub fn parse_preload_progress(
         let bytes_pct: f64 = c[5].parse().ok()?;
         let secs: u64 = c[6].parse().ok()?;
         let pct = (if bytes_pct > 0.0 { bytes_pct } else { file_pct }).clamp(0.0, 100.0);
+        let overall = if is_two_stage {
+            (pct * 0.30).clamp(0.0, 30.0)
+        } else {
+            (pct * 0.55).clamp(0.0, 55.0)
+        };
         return Some(PreloadProgressPayload {
             active: true,
             is_first_run_warmup,
             stage_index: 1,
-            stage_total: 3,
+            stage_total,
             stage_label: "Translating shaders".to_owned(),
             stage_percent: Some(pct),
-            overall_percent: Some((pct * 0.55).clamp(0.0, 55.0)),
+            overall_percent: Some(overall),
             completed: Some(shaders),
             total: None,
             detail: format!("{shaders} shaders cached · file {file} / {files}"),
             elapsed_secs: secs,
-            eta_secs: estimate_eta(secs, pct),
+            eta_secs: None,
         });
     }
 
@@ -375,10 +408,10 @@ pub fn parse_preload_progress(
             active: true,
             is_first_run_warmup,
             stage_index: 1,
-            stage_total: 3,
+            stage_total,
             stage_label: "Shaders translated".to_owned(),
             stage_percent: Some(100.0),
-            overall_percent: Some(55.0),
+            overall_percent: Some(if is_two_stage { 30.0 } else { 55.0 }),
             completed: Some(shaders),
             total: Some(shaders),
             detail: format!("{shaders} shaders cached ({failed} skipped) in {secs}s"),
@@ -393,14 +426,23 @@ pub fn parse_preload_progress(
         let to_make: u64 = c[2].parse().ok()?;
         let procs: u64 = c[3].parse().ok()?;
         let pct = if to_make == 0 { 100.0 } else { 0.0 };
+        let overall = if is_two_stage {
+            30.0 + pct * 0.70
+        } else {
+            55.0 + pct * 0.35
+        };
         return Some(PreloadProgressPayload {
             active: true,
             is_first_run_warmup,
             stage_index: 2,
-            stage_total: 3,
-            stage_label: "Building GPU pipelines".to_owned(),
+            stage_total,
+            stage_label: if is_two_stage {
+                "Warming used GPU pipelines".to_owned()
+            } else {
+                "Building GPU pipelines".to_owned()
+            },
             stage_percent: Some(pct),
-            overall_percent: Some(55.0 + pct * 0.35),
+            overall_percent: Some(overall),
             completed: Some(0),
             total: Some(to_make),
             detail: if to_make == 0 {
@@ -413,7 +455,7 @@ pub fn parse_preload_progress(
         });
     }
 
-    // Stage 2 progress
+    // Stage 2 progress (rate-based ETA only after >= 10s elapsed AND >= 100 pipelines compiled)
     if let Some(c) = preload_warm_progress_re().captures(line) {
         let done: u64 = c[1].parse().ok()?;
         let total: u64 = c[2].parse().ok()?;
@@ -423,19 +465,28 @@ pub fn parse_preload_progress(
         } else {
             0.0
         };
+        let overall = if is_two_stage {
+            (30.0 + pct * 0.70).clamp(30.0, 100.0)
+        } else {
+            (55.0 + pct * 0.35).clamp(55.0, 90.0)
+        };
         return Some(PreloadProgressPayload {
             active: true,
             is_first_run_warmup,
             stage_index: 2,
-            stage_total: 3,
-            stage_label: "Building GPU pipelines".to_owned(),
+            stage_total,
+            stage_label: if is_two_stage {
+                "Warming used GPU pipelines".to_owned()
+            } else {
+                "Building GPU pipelines".to_owned()
+            },
             stage_percent: Some(pct),
-            overall_percent: Some((55.0 + pct * 0.35).clamp(55.0, 90.0)),
+            overall_percent: Some(overall),
             completed: Some(done),
             total: Some(total),
             detail: format!("{done} / {total} pipelines compiled"),
             elapsed_secs: secs,
-            eta_secs: estimate_eta(secs, pct),
+            eta_secs: estimate_pipeline_eta(secs, done, total),
         });
     }
 
@@ -447,10 +498,10 @@ pub fn parse_preload_progress(
             active: true,
             is_first_run_warmup,
             stage_index: 2,
-            stage_total: 3,
+            stage_total,
             stage_label: "GPU pipelines built".to_owned(),
             stage_percent: Some(100.0),
-            overall_percent: Some(90.0),
+            overall_percent: Some(if is_two_stage { 100.0 } else { 90.0 }),
             completed: Some(made),
             total: Some(made),
             detail: format!("{made} pipelines compiled in {secs}s"),
@@ -712,7 +763,10 @@ fn spawn_managed_process_inner(
     followup_play: Option<PendingPlayLaunch>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>> {
     Box::pin(async move {
-    let is_first_run_warmup = followup_play.is_some();
+    let is_first_run_warmup = followup_play
+        .as_ref()
+        .is_some_and(|p| p.launch_game_after);
+    let is_full_offline_preload = args.first().is_some_and(|a| a.eq_ignore_ascii_case("preload"));
     {
         let mut guard = runner.lock().await;
         if guard.active_pid.is_some() {
@@ -756,9 +810,12 @@ fn spawn_managed_process_inner(
 
         if phase == ProcessPhase::Preloading {
             let init = if is_warm_used_step {
-                PreloadProgressPayload::initial_warm_used()
+                PreloadProgressPayload::initial_warm_used(is_first_run_warmup)
             } else {
-                PreloadProgressPayload::initial(is_first_run_warmup)
+                PreloadProgressPayload::initial_with_stages(
+                    is_first_run_warmup,
+                    if is_full_offline_preload { 3 } else { 2 },
+                )
             };
             guard.preload_progress = Some(init.clone());
             let _ = app.emit("preload-progress", Some(&init));
@@ -940,7 +997,7 @@ fn spawn_managed_process_inner(
             }
 
             if let Some(ref next_play) = auto_launch_next {
-                if !next_play.warm_used_after_preload {
+                if !next_play.warm_used_after_preload && next_play.launch_game_after {
                     let done_line = ProcessLogLine {
                         timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
                         stream: "launcher".to_owned(),
@@ -1193,6 +1250,28 @@ fn spawn_managed_process_inner(
                     let _ = crate::config::save_config_to(&cfg_path, &disk_cfg);
                 }
             }
+
+            if !play.launch_game_after {
+                let done_line = ProcessLogLine {
+                    timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
+                    stream: "launcher".to_owned(),
+                    text: "[launcher] Fast shader & used-pipeline warmup finished cleanly."
+                        .to_owned(),
+                };
+                {
+                    let mut guard = runner.lock().await;
+                    guard.session_logs.push(done_line.clone());
+                    guard.status = ProcessStatusPayload {
+                        phase: ProcessPhase::ExitedOk,
+                        task_label: play.task_label,
+                        exit_code: Some(0),
+                        message: "Fast shader & used-pipeline warmup finished cleanly.".to_owned(),
+                    };
+                    let _ = app.emit("process-status", &guard.status);
+                }
+                let _ = app.emit("process-log", &done_line);
+                return;
+            }
             {
                 let mut guard = runner.lock().await;
                 if play.lab_run_id.is_some() {
@@ -1373,17 +1452,19 @@ mod tests {
 
     #[test]
     fn parses_all_three_real_minivi_preload_stages_and_eta() {
-        // Stage 1: translate::precompile
+        // Stage 1: translate::precompile — MUST NOT emit misleading file-count ETA
+        let init_two = PreloadProgressPayload::initial_with_stages(true, 2);
         let s1 = parse_preload_progress(
             "25000 shaders in the cache, file 812 of 2410 (33 %, 41 % of bytes), 173 s",
-            None,
+            Some(&init_two),
         )
         .unwrap();
         assert_eq!(s1.stage_index, 1);
+        assert_eq!(s1.stage_total, 2);
         assert_eq!(s1.stage_percent, Some(41.0));
         assert_eq!(s1.completed, Some(25000));
         assert_eq!(s1.elapsed_secs, 173);
-        assert!(s1.eta_secs.unwrap() > 200);
+        assert_eq!(s1.eta_secs, None);
 
         let s1_done = parse_preload_progress(
             "84210 shaders in the cache, 12 do not translate, 420 s",
@@ -1391,9 +1472,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(s1_done.stage_percent, Some(100.0));
-        assert_eq!(s1_done.overall_percent, Some(55.0));
+        assert_eq!(s1_done.overall_percent, Some(30.0));
 
-        // Stage 2: warm::run
+        // Stage 2: warm::run — ETA suppressed until >= 10s elapsed AND >= 100 pipelines compiled
         let s2_hdr = parse_preload_progress(
             "18500 pipelines known, 12000 made before (abcd1234abcd1234), 4 bad; 6496 to make, 8 processes",
             Some(&s1_done),
@@ -1401,6 +1482,13 @@ mod tests {
         .unwrap();
         assert_eq!(s2_hdr.stage_index, 2);
         assert_eq!(s2_hdr.total, Some(6496));
+        assert_eq!(s2_hdr.eta_secs, None);
+
+        let s2_early_time = parse_preload_progress("150 of 6496, 8 s", Some(&s2_hdr)).unwrap();
+        assert_eq!(s2_early_time.eta_secs, None);
+
+        let s2_early_count = parse_preload_progress("80 of 6496, 15 s", Some(&s2_hdr)).unwrap();
+        assert_eq!(s2_early_count.eta_secs, None);
 
         let s2 = parse_preload_progress("3000 of 6496, 92 s", Some(&s2_hdr)).unwrap();
         assert_eq!(s2.stage_index, 2);
@@ -1409,13 +1497,15 @@ mod tests {
         assert!(s2.stage_percent.unwrap() > 46.0 && s2.stage_percent.unwrap() < 46.5);
         assert!(s2.eta_secs.unwrap() >= 100);
 
-        // Stage 3: warm::into_library
+        // Stage 3: warm::into_library (full 3-stage offline preload)
+        let init_three = PreloadProgressPayload::initial_with_stages(false, 3);
         let s3_hdr = parse_preload_progress(
             "into the pipeline library: 2400 pipelines (loading and slow ones), 8 threads",
-            Some(&s2),
+            Some(&init_three),
         )
         .unwrap();
         assert_eq!(s3_hdr.stage_index, 3);
+        assert_eq!(s3_hdr.stage_total, 3);
         assert_eq!(s3_hdr.total, Some(2400));
 
         let s3 = parse_preload_progress("1500 of 2400 in the library, 18 s", Some(&s3_hdr))

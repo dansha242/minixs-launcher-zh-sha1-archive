@@ -1205,6 +1205,17 @@ export default function App() {
                   showToast(`ETW permission setup skipped: ${e}`);
                 }
               }}
+              fullPreloadDisabled={
+                !state.preflight.title_dir_valid ||
+                !state.preflight.build_valid ||
+                state.process_status.phase === "running" ||
+                state.process_status.phase === "preloading" ||
+                state.process_status.phase === "helper_running"
+              }
+              onRunFullOfflinePreload={async () => {
+                await handleRunHelper("full-preload");
+                setActiveTab("setup");
+              }}
             />
           )}
 

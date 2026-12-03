@@ -41,7 +41,7 @@ function statusDotClass(status: CheckStatus): string {
 function helperLabel(action: string, status: CheckStatus): string {
   switch (action) {
     case "preload":
-      return "Preload Shaders";
+      return "Warm Shaders (~4 min)";
     case "get-dlss":
       return status === "ok" ? "Reinstall" : status === "corrupt" ? "Repair" : "Install DLSS";
     case "get-fsr":

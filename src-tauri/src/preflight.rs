@@ -419,7 +419,7 @@ pub fn run_preflight_with_home(
         } else {
             "No preloaded cache yet (recommended before first launch)".to_owned()
         },
-        detail: "Runs MiniVI.exe preload to translate shaders and warm pipelines upfront.".to_owned(),
+        detail: "Runs fast MiniVI.exe shaders + warm --used (~4 min) to translate shaders and warm used pipelines upfront.".to_owned(),
         helper_action: Some("preload".to_owned()),
     });
 

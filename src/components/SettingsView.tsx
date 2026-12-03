@@ -52,6 +52,8 @@ interface SettingsViewProps {
   installingPresentMon: boolean;
   onInstallPresentMon: () => void;
   onGrantPresentMonEtw: () => void;
+  onRunFullOfflinePreload: () => void;
+  fullPreloadDisabled: boolean;
 }
 
 function formatSaveModified(folder: SaveFolderInfo): string {
@@ -111,6 +113,8 @@ export function SettingsView({
   installingPresentMon,
   onInstallPresentMon,
   onGrantPresentMonEtw,
+  onRunFullOfflinePreload,
+  fullPreloadDisabled,
 }: SettingsViewProps) {
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [telemetryPreviewOpen, setTelemetryPreviewOpen] = useState(false);
@@ -796,7 +800,9 @@ export function SettingsView({
           <div className="flat-row">
             <div className="flat-row-main">
               <span className="flat-row-title">Preload Shaders Before Launch</span>
-              <span className="flat-row-sub">Runs shader preload automatically before starting.</span>
+              <span className="flat-row-sub">
+                Passes <span className="mono">--preload</span> directly to MiniVI.exe on every launch (not needed when Auto-Warm Shaders on New Builds above is enabled).
+              </span>
             </div>
             <label className="switch">
               <input
@@ -1246,6 +1252,28 @@ export function SettingsView({
               <button type="button" className="btn" onClick={() => onCopyCommand(cliPreview)}>
                 Copy CLI
               </button>
+            </div>
+
+            <div className="flat-list">
+              <div className="flat-row">
+                <div className="flat-row-main">
+                  <span className="flat-row-title">Full Offline Preload (Slow, 1–2h)</span>
+                  <span className="flat-row-sub">
+                    Runs exhaustive <span className="mono">MiniVI.exe preload</span> across all
+                    88,000+ pipelines. Only needed for full offline caching — normal Play warmup
+                    uses fast <span className="mono">shaders</span> +{" "}
+                    <span className="mono">warm --used</span> (~4 min).
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={fullPreloadDisabled}
+                  onClick={onRunFullOfflinePreload}
+                >
+                  Full Offline Preload (Slow, 1–2h)
+                </button>
+              </div>
             </div>
           </div>
         )}
