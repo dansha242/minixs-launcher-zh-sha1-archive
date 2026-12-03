@@ -133,6 +133,7 @@ export const api = {
     invoke<LauncherConfig>("set_perf_log_share_mode", { mode }),
   sharePerformanceLog: (req: SharePerfLogRequest) =>
     invoke<SharePerfLogResult>("share_performance_log", { req }),
+  listUploadedPerfLogs: () => invoke<string[]>("list_uploaded_perf_logs"),
 
   listLabRuns: () => invoke<LabRunRecord[]>("list_lab_runs"),
   refreshLabRun: (runId: string) => invoke<LabRunRecord>("refresh_lab_run", { runId }),

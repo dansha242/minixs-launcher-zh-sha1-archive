@@ -501,6 +501,8 @@ export interface SharePerfLogResult {
   status_code: number;
   bytes_sent: number;
   trimmed: boolean;
+  log_key: string;
+  already_uploaded: boolean;
   message: string;
 }
 

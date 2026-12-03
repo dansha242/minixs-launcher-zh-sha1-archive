@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -671,7 +672,59 @@ pub fn extract_crash_diagnostics(
         return ("dred".to_owned(), "dred:page_fault".to_owned());
     }
 
-    // 5. DirectStorage decompression / IO corruption (must match on the SAME non-warning line so
+    // 5. Out of Memory / Commit Exhaustion (prioritized over generic DirectStorage warnings)
+    if lower.contains("0x8007000e")
+        || lower.contains("e_outofmemory")
+        || lower.contains("outofmemory")
+        || lower.contains("out of memory")
+        || lower.contains("out-of-vram")
+        || lower.contains("commit_left_mb=0")
+        || lower.contains("oom_commit")
+        || lower.contains("commit exhausted")
+    {
+        let sig = if lower.contains("commit_left_mb=0")
+            || lower.contains("oom_commit")
+            || lower.contains("commit exhausted")
+        {
+            "oom_commit".to_owned()
+        } else {
+            "e_outofmemory".to_owned()
+        };
+        return ("oom".to_owned(), sig);
+    }
+
+    // 6. Access Violation / Unhandled Exception (crashes.log or stderr — prioritized over DirectStorage)
+    if lower.contains("0xc0000005")
+        || lower.contains("access_violation")
+        || lower.contains("access violation")
+        || lower.contains("unhandled exception")
+        || crashes_log.is_some_and(|c| !c.trim().is_empty())
+    {
+        let exc = exc_code_re
+            .captures(&combined)
+            .map(|c| c[1].to_ascii_lowercase())
+            .unwrap_or_else(|| "0xc0000005".to_owned());
+
+        let sig = if let Some(m) = mod_offset_re.captures(&combined) {
+            let norm_mod = normalize_module_basename(&m[1]);
+            let off = m[2].to_ascii_lowercase();
+            if norm_mod == "title" {
+                format!("{exc}@+{off}")
+            } else {
+                format!("{norm_mod}+{off}")
+            }
+        } else if let Some(a) = at_offset_re.captures(&combined) {
+            format!("{exc}@+{}", a[1].to_ascii_lowercase())
+        } else {
+            exc
+        };
+        return (
+            "access_violation".to_owned(),
+            sanitize_crash_sig(&sig).unwrap_or_else(|| "0xc0000005".to_owned()),
+        );
+    }
+
+    // 7. DirectStorage decompression / IO corruption (must match on the SAME non-warning line so
     //    harmless DirectStorage info/warning lines never falsely trigger `dstorage_corrupt`)
     if let Some(ds_line) = combined.lines().find(|line| {
         let l = line.to_ascii_lowercase();
@@ -704,58 +757,6 @@ pub fn extract_crash_diagnostics(
         return (
             "dstorage_corrupt".to_owned(),
             sanitize_crash_sig(&sig).unwrap_or_else(|| "dstorage:io_error".to_owned()),
-        );
-    }
-
-    // 6. Out of Memory / Commit Exhaustion
-    if lower.contains("0x8007000e")
-        || lower.contains("e_outofmemory")
-        || lower.contains("outofmemory")
-        || lower.contains("out of memory")
-        || lower.contains("out-of-vram")
-        || lower.contains("commit_left_mb=0")
-        || lower.contains("oom_commit")
-        || lower.contains("commit exhausted")
-    {
-        let sig = if lower.contains("commit_left_mb=0")
-            || lower.contains("oom_commit")
-            || lower.contains("commit exhausted")
-        {
-            "oom_commit".to_owned()
-        } else {
-            "e_outofmemory".to_owned()
-        };
-        return ("oom".to_owned(), sig);
-    }
-
-    // 7. Access Violation / Unhandled Exception (crashes.log or stderr)
-    if lower.contains("0xc0000005")
-        || lower.contains("access_violation")
-        || lower.contains("access violation")
-        || lower.contains("unhandled exception")
-        || crashes_log.is_some_and(|c| !c.trim().is_empty())
-    {
-        let exc = exc_code_re
-            .captures(&combined)
-            .map(|c| c[1].to_ascii_lowercase())
-            .unwrap_or_else(|| "0xc0000005".to_owned());
-
-        let sig = if let Some(m) = mod_offset_re.captures(&combined) {
-            let norm_mod = normalize_module_basename(&m[1]);
-            let off = m[2].to_ascii_lowercase();
-            if norm_mod == "title" {
-                format!("{exc}@+{off}")
-            } else {
-                format!("{norm_mod}+{off}")
-            }
-        } else if let Some(a) = at_offset_re.captures(&combined) {
-            format!("{exc}@+{}", a[1].to_ascii_lowercase())
-        } else {
-            exc
-        };
-        return (
-            "access_violation".to_owned(),
-            sanitize_crash_sig(&sig).unwrap_or_else(|| "0xc0000005".to_owned()),
         );
     }
 
@@ -1229,7 +1230,80 @@ pub struct SharePerfLogResult {
     pub status_code: u16,
     pub bytes_sent: usize,
     pub trimmed: bool,
+    pub log_key: String,
+    pub already_uploaded: bool,
     pub message: String,
+}
+
+/// Computes a stable, case-insensitive deduplication key for a performance log upload
+/// (preferring the log filename such as `minivi-play-20261203-190000.log` so sharing from
+/// the post-run prompt, Lab Runs, or Logs tab all map to the exact same key).
+pub fn canonical_perf_log_key(log_path: Option<&str>, fallback_key: Option<&str>) -> String {
+    if let Some(p) = log_path.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(name) = Path::new(p).file_name().and_then(|n| n.to_str()) {
+            let trimmed = name.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_ascii_lowercase();
+            }
+        }
+        return p.to_ascii_lowercase();
+    }
+    if let Some(fb) = fallback_key.map(str::trim).filter(|s| !s.is_empty()) {
+        return fb.to_ascii_lowercase();
+    }
+    "live-session".to_owned()
+}
+
+/// In-memory deduplication & concurrency guard preventing accidental duplicate `/report-log`
+/// uploads (both double-clicks while uploading and repeated clicks on the same log file).
+#[derive(Debug, Default)]
+pub struct PerfLogUploadTracker {
+    uploaded: HashSet<String>,
+    in_flight: HashSet<String>,
+}
+
+impl PerfLogUploadTracker {
+    /// Reserves `key` for an upload attempt. Returns `Err("already_uploaded")` if this log was
+    /// already uploaded cleanly, or `Err("in_flight")` if an upload for it is already running.
+    pub fn begin_upload(&mut self, key: &str) -> Result<(), &'static str> {
+        let norm = key.trim().to_ascii_lowercase();
+        if norm.is_empty() {
+            return Ok(());
+        }
+        if self.uploaded.contains(&norm) {
+            return Err("already_uploaded");
+        }
+        if !self.in_flight.insert(norm) {
+            return Err("in_flight");
+        }
+        Ok(())
+    }
+
+    pub fn mark_uploaded(&mut self, key: &str) {
+        let norm = key.trim().to_ascii_lowercase();
+        if !norm.is_empty() {
+            self.in_flight.remove(&norm);
+            self.uploaded.insert(norm);
+        }
+    }
+
+    pub fn abort_upload(&mut self, key: &str) {
+        let norm = key.trim().to_ascii_lowercase();
+        if !norm.is_empty() {
+            self.in_flight.remove(&norm);
+        }
+    }
+
+    pub fn is_uploaded(&self, key: &str) -> bool {
+        let norm = key.trim().to_ascii_lowercase();
+        !norm.is_empty() && self.uploaded.contains(&norm)
+    }
+
+    pub fn list_uploaded(&self) -> Vec<String> {
+        let mut items: Vec<String> = self.uploaded.iter().cloned().collect();
+        items.sort();
+        items
+    }
 }
 
 /// Returns `true` when a finished gameplay session qualifies for the polite post-run performance
@@ -1385,6 +1459,7 @@ pub async fn upload_performance_log_report(
     cfg: &LauncherConfig,
     payload: &PerformanceLogReportPayload,
     trimmed: bool,
+    log_key: String,
 ) -> anyhow::Result<SharePerfLogResult> {
     let url = resolve_report_log_url(cfg).ok_or_else(|| {
         anyhow::anyhow!("Telemetry endpoint URL is not configured (must start with https://).")
@@ -1417,6 +1492,8 @@ pub async fn upload_performance_log_report(
         status_code,
         bytes_sent,
         trimmed,
+        log_key,
+        already_uploaded: false,
         message: format!("Shared anonymized performance log ({kb} KB{slice_note}) — thank you!"),
     })
 }
@@ -2012,5 +2089,85 @@ mod tests {
         assert_eq!(payload.exit_status.as_deref(), Some("killed"));
         assert_eq!(payload.crash_kind, None);
         assert_eq!(payload.crash_sig, None);
+
+        // 4. Real crash with both 0x8007000E (OOM) and DirectStorage lines -> prioritized as `oom`
+        let oom_and_ds = concat!(
+            "INFO victory_dstorage: DirectStorage error fallback warning\n",
+            "ERROR victory_gpu: CreateCommittedResource failed with 0x8007000E (E_OUTOFMEMORY)\n",
+        );
+        let (kind, sig) = extract_crash_diagnostics(None, Some(oom_and_ds), None, Some(1), 0, 0);
+        assert_eq!(kind, "oom");
+        assert_eq!(sig, "e_outofmemory");
+
+        // 5. Real crash with both 0xC0000005 (access violation) and DirectStorage -> prioritized as `access_violation`
+        let av_and_ds = concat!(
+            "ERROR victory_dstorage: DirectStorage failed to queue optional prefetch\n",
+            "FATAL Unhandled exception 0xC0000005 at nvwgf2umx.dll+0x12ab0\n",
+        );
+        let (kind, sig) = extract_crash_diagnostics(None, Some(av_and_ds), None, Some(-1073741819), 0, 0);
+        assert_eq!(kind, "access_violation");
+        assert_eq!(sig, "nvwgf2umx.dll+0x12ab0");
+    }
+
+    #[test]
+    fn duplicate_upload_guard_and_ansi_stripping_work() {
+        let mut tracker = PerfLogUploadTracker::default();
+        let key1 = canonical_perf_log_key(
+            Some(r"C:\Users\Alex\AppData\Local\victory\logs\minivi-play-20261203-190000.log"),
+            None,
+        );
+        let key2 = canonical_perf_log_key(
+            Some(r"D:\Other\minivi-play-20261203-190000.log"),
+            None,
+        );
+        assert_eq!(key1, "minivi-play-20261203-190000.log");
+        assert_eq!(key1, key2);
+
+        // 1. First upload acquires in-flight lock; concurrent double-click is rejected
+        assert_eq!(tracker.begin_upload(&key1), Ok(()));
+        assert_eq!(tracker.begin_upload(&key1), Err("in_flight"));
+
+        // 2. Network failure aborts lock so user can retry
+        tracker.abort_upload(&key1);
+        assert!(!tracker.is_uploaded(&key1));
+        assert_eq!(tracker.begin_upload(&key1), Ok(()));
+
+        // 3. Once uploaded cleanly, repeated attempts are rejected as already_uploaded
+        tracker.mark_uploaded(&key1);
+        assert!(tracker.is_uploaded(&key1));
+        assert_eq!(tracker.begin_upload(&key2), Err("already_uploaded"));
+        assert_eq!(tracker.list_uploaded(), vec![key1.clone()]);
+
+        // 4. ANSI color codes are stripped from `log_text` in `build_perf_log_report_payload`
+        let hw = sample_hw();
+        let mut cfg = LauncherConfig::default();
+        ensure_telemetry_install_id(&mut cfg);
+        let candidate = PerfLogPromptCandidate {
+            duration_secs: 360,
+            avg_fps: Some(13.3),
+            exit_status: "clean".to_owned(),
+            crash_kind: None,
+            crash_sig: None,
+            minivi_version: "v2026.12.03.08".to_owned(),
+            res: "4k".to_owned(),
+            rt_mode: "off".to_owned(),
+            preset: "portwatch-normal".to_owned(),
+            log_path: None,
+            lab_run_id: None,
+        };
+        let raw_ansi = "\x1b[2m2026-12-03T19:00:00Z\x1b[0m \x1b[32mINFO\x1b[0m victory_gpu::host: 13.3 fps, 2400 draws/frame\n";
+        let (payload, _) = build_perf_log_report_payload(
+            &cfg,
+            &hw,
+            "0.1.36",
+            &candidate,
+            raw_ansi,
+            None,
+            &SanitizeContext::default(),
+        );
+        assert!(!payload.log_text.contains('\x1b'));
+        assert!(payload
+            .log_text
+            .contains("2026-12-03T19:00:00Z INFO victory_gpu::host: 13.3 fps, 2400 draws/frame"));
     }
 }

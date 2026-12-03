@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Camera, Copy, FolderOpen, Send } from "lucide-react";
+import { Camera, Check, Copy, FolderOpen, Send } from "lucide-react";
 
 import type {
   LogAnalysis,
@@ -22,6 +22,8 @@ interface LogsReportViewProps {
   customRedactions: string[];
   reportEndpointUrl: string | null;
   sendingReport: boolean;
+  perfLogSent: boolean;
+  sharingPerfLog: boolean;
   onSelectLogSource: (path: string) => void;
   onRefreshLogs: () => void;
   onClearSessionLogs: () => void;
@@ -53,6 +55,8 @@ export function LogsReportView({
   customRedactions,
   reportEndpointUrl,
   sendingReport,
+  perfLogSent,
+  sharingPerfLog,
   onSelectLogSource,
   onRefreshLogs,
   onClearSessionLogs,
@@ -505,12 +509,26 @@ export function LogsReportView({
                 )}
                 <button
                   type="button"
-                  className="btn btn-primary"
+                  className={perfLogSent ? "btn" : "btn btn-primary"}
+                  disabled={perfLogSent || sharingPerfLog}
                   onClick={onSharePerfLog}
-                  title="Send a redacted diagnostic log slice (max 190 KB, no usernames or file paths) to help improve MiniVI FPS, VRAM, and stability"
+                  title={
+                    perfLogSent
+                      ? "This log has already been shared"
+                      : "Send a redacted diagnostic log slice (max 190 KB, no usernames or file paths) to help improve MiniVI FPS, VRAM, and stability"
+                  }
                 >
-                  <Send size={13} />
-                  <span>Share Anonymized Log</span>
+                  {perfLogSent ? (
+                    <>
+                      <Check size={13} style={{ color: "var(--ok)" }} />
+                      <span>Sent ✓</span>
+                    </>
+                  ) : (
+                    <>
+                      <Send size={13} />
+                      <span>{sharingPerfLog ? "Sharing..." : "Share Anonymized Log"}</span>
+                    </>
+                  )}
                 </button>
                 <button
                   type="button"

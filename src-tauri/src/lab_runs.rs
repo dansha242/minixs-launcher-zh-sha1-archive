@@ -385,7 +385,14 @@ pub fn parse_run_log(log_text: &str) -> ParsedRunLog {
     let mut in_world_first_ts: Option<f64> = None;
     let mut in_world_last_ts: Option<f64> = None;
 
-    for line in log_text.lines() {
+    for raw_line in log_text.lines() {
+        let cleaned_owned;
+        let line: &str = if raw_line.contains('\x1b') {
+            cleaned_owned = crate::sanitizer::strip_ansi_codes(raw_line);
+            &cleaned_owned
+        } else {
+            raw_line
+        };
         let line_ts = extract_line_timestamp_secs(line).map(|mut t| {
             if let Some(first) = first_log_ts {
                 // Handle midnight rollover for HH:MM:SS timestamps

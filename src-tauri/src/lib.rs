@@ -21,7 +21,7 @@ use tokio::sync::Mutex;
 
 use crate::config::{
     apply_launch_settings_to_config, build_play_args_with_prefix, build_play_env,
-    build_storage_env, config_file_path, default_cache_dir, default_data_dir,
+    config_file_path, default_cache_dir, default_data_dir,
     discover_save_folders, effective_env_prefix, ensure_builtin_profiles, is_builtin_profile_id,
     is_minivi_or_launcher_exe_name, is_shader_cache_cold_for_build, load_config_from,
     normalize_perf_log_share_mode, sanitize_extra_vars, save_config_to, sync_victory_menu_file,
@@ -65,10 +65,11 @@ use crate::screenshots::{
     ScreenshotInfo,
 };
 use crate::telemetry::{
-    build_perf_log_report_payload, build_telemetry_preview, classify_exit_status,
-    dispatch_telemetry_ping, ensure_telemetry_install_id, extract_crash_diagnostics,
-    fetch_online_count, generate_uuid_v4, upload_performance_log_report, PerfLogPromptCandidate,
-    SharePerfLogResult, TelemetryEventKind, TelemetryPreview,
+    build_perf_log_report_payload, build_telemetry_preview, canonical_perf_log_key,
+    classify_exit_status, dispatch_telemetry_ping, ensure_telemetry_install_id,
+    extract_crash_diagnostics, fetch_online_count, generate_uuid_v4,
+    upload_performance_log_report, PerfLogPromptCandidate, SharePerfLogResult, TelemetryEventKind,
+    TelemetryPreview,
 };
 use crate::updater::{
     check_build_toolchain, check_launcher_update, fetch_minivi_releases, fetch_recent_commits,
@@ -839,7 +840,7 @@ async fn run_helper(
     }
 
     let runtime_home = victory_home_dir();
-    let extra_env = build_storage_env(&runtime_home, &cfg.launch_settings);
+    let extra_env = build_play_env(&runtime_home, &cfg.launch_settings);
 
     if action == "preload" {
         let title_dir = cfg
@@ -1278,9 +1279,13 @@ async fn share_performance_log(
         guard.clone()
     };
 
-    let (session_logs, last_candidate) = {
+    let (session_logs, last_candidate, last_launch_epoch) = {
         let r = state.runner.lock().await;
-        (r.session_logs.clone(), r.last_perf_log_candidate.clone())
+        (
+            r.session_logs.clone(),
+            r.last_perf_log_candidate.clone(),
+            r.last_launch_epoch_secs,
+        )
     };
 
     let lab_run: Option<LabRunRecord> = req
@@ -1506,6 +1511,38 @@ async fn share_performance_log(
         }
     };
 
+    let fallback_key = candidate
+        .lab_run_id
+        .clone()
+        .or_else(|| last_launch_epoch.map(|ts| format!("live-session-{ts}")))
+        .unwrap_or_else(|| "live-session".to_owned());
+    let upload_key = canonical_perf_log_key(
+        candidate.log_path.as_deref(),
+        Some(&fallback_key),
+    );
+
+    {
+        let mut runner_guard = state.runner.lock().await;
+        match runner_guard.perf_log_uploads.begin_upload(&upload_key) {
+            Ok(()) => {}
+            Err("already_uploaded") => {
+                return Ok(SharePerfLogResult {
+                    ok: true,
+                    endpoint: String::new(),
+                    status_code: 200,
+                    bytes_sent: 0,
+                    trimmed: false,
+                    log_key: upload_key,
+                    already_uploaded: true,
+                    message: "This performance log was already shared.".to_owned(),
+                });
+            }
+            Err(_) => {
+                return Err("This performance log is already uploading — please wait.".to_owned());
+            }
+        }
+    }
+
     let sanitize_ctx = build_sanitize_context(&cfg);
     let (payload, trimmed) = build_perf_log_report_payload(
         &cfg,
@@ -1517,9 +1554,31 @@ async fn share_performance_log(
         &sanitize_ctx,
     );
 
-    upload_performance_log_report(&cfg, &payload, trimmed)
-        .await
-        .map_err(|e| format!("{e:#}"))
+    match upload_performance_log_report(&cfg, &payload, trimmed, upload_key.clone()).await {
+        Ok(res) => {
+            state
+                .runner
+                .lock()
+                .await
+                .perf_log_uploads
+                .mark_uploaded(&upload_key);
+            Ok(res)
+        }
+        Err(e) => {
+            state
+                .runner
+                .lock()
+                .await
+                .perf_log_uploads
+                .abort_upload(&upload_key);
+            Err(format!("{e:#}"))
+        }
+    }
+}
+
+#[tauri::command]
+async fn list_uploaded_perf_logs(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    Ok(state.runner.lock().await.perf_log_uploads.list_uploaded())
 }
 
 #[tauri::command]
@@ -1917,6 +1976,7 @@ pub fn run() {
             reset_telemetry_install_id,
             set_perf_log_share_mode,
             share_performance_log,
+            list_uploaded_perf_logs,
             get_online_count,
             mark_whats_new_seen,
             list_lab_runs,

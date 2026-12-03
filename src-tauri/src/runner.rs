@@ -175,6 +175,7 @@ pub struct RunnerState {
     pub active_play_session: Option<ActivePlaySession>,
     pub active_presentmon_session: Option<crate::presentmon::ActivePresentMonSession>,
     pub last_perf_log_candidate: Option<crate::telemetry::PerfLogPromptCandidate>,
+    pub perf_log_uploads: crate::telemetry::PerfLogUploadTracker,
 }
 
 impl Default for RunnerState {
@@ -196,6 +197,7 @@ impl Default for RunnerState {
             active_play_session: None,
             active_presentmon_session: None,
             last_perf_log_candidate: None,
+            perf_log_uploads: crate::telemetry::PerfLogUploadTracker::default(),
         }
     }
 }
@@ -1055,7 +1057,8 @@ fn spawn_managed_process_inner(
                 )) = restart_info
                 {
                     let restart_msg =
-                        "Finishing first-launch setup — restarting automatically...".to_owned();
+                        "Finishing first-launch optimization — restarting automatically..."
+                            .to_owned();
                     let restart_line = ProcessLogLine {
                         timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
                         stream: "launcher".to_owned(),
@@ -1361,51 +1364,83 @@ fn spawn_managed_process_inner(
                     &latest_cfg.perf_log_share_mode,
                 );
                 if share_mode == "always" {
-                    let raw_log = session_log_path
-                        .as_deref()
-                        .and_then(|p| std::fs::read_to_string(p).ok())
-                        .filter(|s| !s.trim().is_empty())
-                        .unwrap_or({
-                            let guard_logs = runner.lock().await;
-                            guard_logs
-                                .session_logs
-                                .iter()
-                                .map(|l| l.text.as_str())
-                                .collect::<Vec<_>>()
-                                .join("\n")
-                        });
-                    if !raw_log.trim().is_empty() {
-                        let sanitize_ctx = crate::sanitizer::SanitizeContext {
-                            title_dir: latest_cfg.title_dir.clone(),
-                            build_exe: latest_cfg.active_build().map(|b| b.exe_path.clone()),
-                            cache_dir: latest_cfg.launch_settings.cache_dir.clone(),
-                            data_dir: latest_cfg.launch_settings.data_dir.clone(),
-                            custom_terms: latest_cfg.custom_redactions.clone(),
-                            username: None,
-                            computer_name: None,
-                        };
-                        let (payload, trimmed) = crate::telemetry::build_perf_log_report_payload(
-                            &latest_cfg,
-                            &session.hardware,
-                            env!("CARGO_PKG_VERSION"),
-                            &candidate,
-                            &raw_log,
-                            None,
-                            &sanitize_ctx,
-                        );
-                        let app_upload = app.clone();
-                        let cfg_upload = latest_cfg.clone();
-                        tokio::spawn(async move {
-                            if let Ok(res) = crate::telemetry::upload_performance_log_report(
-                                &cfg_upload,
-                                &payload,
-                                trimmed,
-                            )
-                            .await
-                            {
-                                let _ = app_upload.emit("perf-log-shared", &res);
-                            }
-                        });
+                    let upload_key = crate::telemetry::canonical_perf_log_key(
+                        session_log_path.as_deref(),
+                        finalized_lab_record
+                            .as_ref()
+                            .map(|r| r.id.as_str())
+                            .or(Some("live-session")),
+                    );
+                    let acquired = {
+                        let mut guard = runner.lock().await;
+                        guard.perf_log_uploads.begin_upload(&upload_key).is_ok()
+                    };
+                    if acquired {
+                        let raw_log = session_log_path
+                            .as_deref()
+                            .and_then(|p| std::fs::read_to_string(p).ok())
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or({
+                                let guard_logs = runner.lock().await;
+                                guard_logs
+                                    .session_logs
+                                    .iter()
+                                    .map(|l| l.text.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join("\n")
+                            });
+                        if !raw_log.trim().is_empty() {
+                            let sanitize_ctx = crate::sanitizer::SanitizeContext {
+                                title_dir: latest_cfg.title_dir.clone(),
+                                build_exe: latest_cfg.active_build().map(|b| b.exe_path.clone()),
+                                cache_dir: latest_cfg.launch_settings.cache_dir.clone(),
+                                data_dir: latest_cfg.launch_settings.data_dir.clone(),
+                                custom_terms: latest_cfg.custom_redactions.clone(),
+                                username: None,
+                                computer_name: None,
+                            };
+                            let (payload, trimmed) = crate::telemetry::build_perf_log_report_payload(
+                                &latest_cfg,
+                                &session.hardware,
+                                env!("CARGO_PKG_VERSION"),
+                                &candidate,
+                                &raw_log,
+                                None,
+                                &sanitize_ctx,
+                            );
+                            let app_upload = app.clone();
+                            let cfg_upload = latest_cfg.clone();
+                            let runner_upload = runner.clone();
+                            let key_upload = upload_key.clone();
+                            tokio::spawn(async move {
+                                match crate::telemetry::upload_performance_log_report(
+                                    &cfg_upload,
+                                    &payload,
+                                    trimmed,
+                                    key_upload.clone(),
+                                )
+                                .await
+                                {
+                                    Ok(res) => {
+                                        runner_upload
+                                            .lock()
+                                            .await
+                                            .perf_log_uploads
+                                            .mark_uploaded(&key_upload);
+                                        let _ = app_upload.emit("perf-log-shared", &res);
+                                    }
+                                    Err(_) => {
+                                        runner_upload
+                                            .lock()
+                                            .await
+                                            .perf_log_uploads
+                                            .abort_upload(&key_upload);
+                                    }
+                                }
+                            });
+                        } else {
+                            runner.lock().await.perf_log_uploads.abort_upload(&upload_key);
+                        }
                     }
                 } else if share_mode == "ask" {
                     let _ = app.emit("perf-log-prompt", &candidate);

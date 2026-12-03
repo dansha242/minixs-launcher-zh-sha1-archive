@@ -208,16 +208,30 @@ fn generic_drive_path_re() -> &'static Regex {
     })
 }
 
+fn ansi_escape_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\x1b\[[0-9;]*[A-Za-z]").expect("valid ansi escape regex"))
+}
+
+/// Strips ANSI terminal color/cursor escape sequences (such as `\x1b[32m`, `\x1b[0m`) so logs
+/// are clean plain text for both parsing and MiniVI Live display.
+pub fn strip_ansi_codes(input: &str) -> String {
+    if !input.contains('\x1b') {
+        return input.to_owned();
+    }
+    ansi_escape_re().replace_all(input, "").into_owned()
+}
+
 /// Applies the full redaction pipeline for anonymized performance log uploads:
-/// strips Windows user profile names, computer name, configured title/build/cache/data directories,
-/// configured game/title executable path & filename, UNC paths, any remaining drive paths,
-/// emails, and user custom redaction terms.
+/// strips ANSI color escape sequences, Windows user profile names, computer name, configured
+/// title/build/cache/data directories, configured game/title executable path & filename, UNC
+/// paths, any remaining drive paths, emails, and user custom redaction terms.
 pub fn sanitize_performance_log(
     input: &str,
     ctx: &SanitizeContext,
     title_exe: Option<&str>,
 ) -> String {
-    let mut out = input.to_owned();
+    let mut out = strip_ansi_codes(input);
 
     // Redact the configured title executable path and filename first before general path stripping.
     if let Some(exe) = title_exe.map(str::trim).filter(|s| !s.is_empty()) {
@@ -565,6 +579,12 @@ mod tests {
         assert!(clean.contains("<PATH>"));
         assert!(clean.contains("<UNC_PATH>"));
         assert!(clean.contains("Stats: 18.4 fps | VRAM 5420/7180 MiB | preparing 4.2ms"));
+
+        // Verify ANSI color escape codes are completely stripped before upload
+        let colored = "\x1b[2m2026-12-03T18:00:00Z\x1b[0m \x1b[32mINFO\x1b[0m \x1b[1;33m13.3 fps\x1b[0m";
+        let stripped = sanitize_performance_log(colored, &ctx, None);
+        assert!(!stripped.contains('\x1b'));
+        assert_eq!(stripped, "2026-12-03T18:00:00Z INFO 13.3 fps");
     }
 
     #[test]

@@ -99,6 +99,26 @@ export default function App() {
   const consentInitializedRef = useRef(false);
   const [perfLogShareTarget, setPerfLogShareTarget] = useState<PerfLogShareTarget | null>(null);
   const [sharingPerfLog, setSharingPerfLog] = useState(false);
+  const perfLogShareLockRef = useRef(false);
+  const [uploadedLogKeys, setUploadedLogKeys] = useState<Set<string>>(() => new Set());
+  const uploadedLogKeysRef = useRef<Set<string>>(new Set());
+
+  const markLogKeyUploaded = useCallback((...keys: (string | null | undefined)[]) => {
+    const clean = keys
+      .map((k) => {
+        if (!k?.trim()) return "";
+        const base = k.trim().split(/[\\/]/).pop() ?? k.trim();
+        return base.toLowerCase();
+      })
+      .filter(Boolean);
+    if (clean.length === 0) return;
+    setUploadedLogKeys((prev) => {
+      const next = new Set(prev);
+      for (const k of clean) next.add(k);
+      uploadedLogKeysRef.current = next;
+      return next;
+    });
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -386,6 +406,12 @@ export default function App() {
 
       unlisteners.push(
         await api.onPerfLogPrompt((candidate) => {
+          const candKey = candidate.log_path?.trim()
+            ? candidate.log_path.trim().split(/[\\/]/).pop()?.toLowerCase() ?? ""
+            : candidate.lab_run_id?.toLowerCase() ?? "";
+          if (candKey && uploadedLogKeysRef.current.has(candKey)) {
+            return;
+          }
           setPerfLogShareTarget({
             mode: "prompt",
             candidate,
@@ -397,6 +423,9 @@ export default function App() {
 
       unlisteners.push(
         await api.onPerfLogShared((res) => {
+          if (res.log_key) {
+            markLogKeyUploaded(res.log_key);
+          }
           if (res.message) {
             showToast(res.message);
           }
@@ -410,6 +439,10 @@ export default function App() {
     refreshPresentMonStatus();
     refreshTelemetryPreview();
     refreshOnlineCount();
+    api
+      .listUploadedPerfLogs()
+      .then((keys) => markLogKeyUploaded(...keys))
+      .catch(() => {});
     api
       .listSessionScreenshots()
       .then(setScreenshots)
@@ -1321,6 +1354,8 @@ export default function App() {
               }}
               onOpenScreenshotsFolder={() => api.openScreenshotsFolder().catch(() => {})}
               onOpenExternalUrl={(url) => api.openExternalUrl(url).catch(() => {})}
+              uploadedLogKeys={uploadedLogKeys}
+              sharingPerfLog={sharingPerfLog}
               onSharePerfLog={(run) =>
                 setPerfLogShareTarget({
                   mode: "manual",
@@ -1357,6 +1392,18 @@ export default function App() {
               customRedactions={state.config.custom_redactions}
               reportEndpointUrl={state.config.report_endpoint_url}
               sendingReport={sendingReport}
+              sharingPerfLog={sharingPerfLog}
+              perfLogSent={(() => {
+                if (selectedLogPath) {
+                  const key = selectedLogPath.split(/[\\/]/).pop()?.toLowerCase() ?? "";
+                  return Boolean(key && uploadedLogKeys.has(key));
+                }
+                const newest = state.victory_logs[0]?.name?.toLowerCase() ?? "";
+                return (
+                  (Boolean(newest) && uploadedLogKeys.has(newest)) ||
+                  uploadedLogKeys.has("live-session")
+                );
+              })()}
               onSelectLogSource={handleSelectLogSource}
               onRefreshLogs={async () => {
                 await handleRefreshLogs();
@@ -1658,12 +1705,16 @@ export default function App() {
             }
           }}
           onShare={async (note, alwaysShare) => {
+            if (perfLogShareLockRef.current) return;
+            perfLogShareLockRef.current = true;
             setSharingPerfLog(true);
             try {
               const c = perfLogShareTarget.candidate;
+              const targetLogPath = perfLogShareTarget.logPath ?? c?.log_path ?? null;
+              const targetLabRunId = perfLogShareTarget.labRunId ?? c?.lab_run_id ?? null;
               const res = await api.sharePerformanceLog({
-                log_path: perfLogShareTarget.logPath ?? c?.log_path ?? null,
-                lab_run_id: perfLogShareTarget.labRunId ?? c?.lab_run_id ?? null,
+                log_path: targetLogPath,
+                lab_run_id: targetLabRunId,
                 note: note.trim() || null,
                 always_share: alwaysShare,
                 duration_secs: c?.duration_secs ?? null,
@@ -1676,6 +1727,7 @@ export default function App() {
                 rt_mode: c?.rt_mode ?? null,
                 preset: c?.preset ?? null,
               });
+              markLogKeyUploaded(res.log_key, targetLogPath, targetLabRunId);
               if (alwaysShare) {
                 setState((prev) =>
                   prev
@@ -1691,6 +1743,7 @@ export default function App() {
             } catch (e) {
               showToast(`Could not share log: ${e}`);
             } finally {
+              perfLogShareLockRef.current = false;
               setSharingPerfLog(false);
             }
           }}

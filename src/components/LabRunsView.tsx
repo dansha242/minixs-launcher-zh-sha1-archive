@@ -26,6 +26,8 @@ interface LabRunsViewProps {
   onCopyObjectiveReport: (runId: string) => Promise<void>;
   onOpenScreenshotsFolder: () => void;
   onOpenExternalUrl: (url: string) => void;
+  uploadedLogKeys: Set<string>;
+  sharingPerfLog: boolean;
   onSharePerfLog: (run: LabRunRecord) => void;
   onDeleteRun: (runId: string) => void;
 }
@@ -154,6 +156,8 @@ export function LabRunsView({
   onCopyObjectiveReport,
   onOpenScreenshotsFolder,
   onOpenExternalUrl,
+  uploadedLogKeys,
+  sharingPerfLog,
   onSharePerfLog,
   onDeleteRun,
 }: LabRunsViewProps) {
@@ -404,15 +408,38 @@ export function LabRunsView({
                   )}
                   <span>{copiedReport ? "Copied Report" : "Copy Report"}</span>
                 </button>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => onSharePerfLog(selected)}
-                  title="Send a redacted diagnostic log slice (max 190 KB, no usernames or paths) from this run to help improve MiniVI"
-                >
-                  <Send size={13} strokeWidth={1.75} />
-                  <span>Share Anonymized Log</span>
-                </button>
+                {(() => {
+                  const rawKey = selected.log_path?.trim()
+                    ? selected.log_path.split(/[\\/]/).pop()?.toLowerCase() ?? selected.id.toLowerCase()
+                    : selected.id.toLowerCase();
+                  const isSent =
+                    uploadedLogKeys.has(rawKey) || uploadedLogKeys.has(selected.id.toLowerCase());
+                  return (
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={isSent || sharingPerfLog}
+                      onClick={() => onSharePerfLog(selected)}
+                      title={
+                        isSent
+                          ? "This run's anonymized log has already been shared"
+                          : "Send a redacted diagnostic log slice (max 190 KB, no usernames or paths) from this run to help improve MiniVI"
+                      }
+                    >
+                      {isSent ? (
+                        <>
+                          <Check size={13} strokeWidth={1.75} style={{ color: "var(--ok)" }} />
+                          <span>Sent ✓</span>
+                        </>
+                      ) : (
+                        <>
+                          <Send size={13} strokeWidth={1.75} />
+                          <span>{sharingPerfLog ? "Sharing..." : "Share Anonymized Log"}</span>
+                        </>
+                      )}
+                    </button>
+                  );
+                })()}
                 <button
                   type="button"
                   className="icon-btn"
