@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, Gamepad2, Keyboard } from "lucide-react";
+import { ChevronDown, ChevronRight, Gamepad2, Keyboard, X } from "lucide-react";
 
 import { api } from "./api/tauri";
 import { findNewerStableMiniViRelease } from "./utils/updates";
@@ -79,7 +79,7 @@ export default function App() {
 
   const [labRuns, setLabRuns] = useState<LabRunRecord[]>([]);
   const [telemetryPreview, setTelemetryPreview] = useState<TelemetryPreview | null>(null);
-  const [consentPresence, setConsentPresence] = useState(true);
+  const [consentPresence, setConsentPresence] = useState(false);
   const [consentTelemetry, setConsentTelemetry] = useState(false);
   const [consentPreviewOpen, setConsentPreviewOpen] = useState(false);
   const [savingConsent, setSavingConsent] = useState(false);
@@ -355,10 +355,8 @@ export default function App() {
   useEffect(() => {
     if (!state || consentInitializedRef.current) return;
     consentInitializedRef.current = true;
-    const pEnabled = state.config.presence_opt_in === true;
-    const tEnabled = state.config.telemetry_opt_in === true;
-    setConsentPresence(true);
-    setConsentTelemetry(tEnabled || pEnabled);
+    setConsentPresence(false);
+    setConsentTelemetry(false);
   }, [state]);
 
   useEffect(() => {
@@ -778,22 +776,24 @@ export default function App() {
   const showPresencePrompt = !presenceAlreadyEnabled;
   const showTelemetryPrompt = !telemetryAlreadyEnabled;
 
-  const showConsentBanner =
+  const showConsentModal =
     splashState === "gone" &&
     state.config.input_mode_chosen &&
     (showPresencePrompt || showTelemetryPrompt) &&
     state.config.telemetry_consent_version !== state.launcher_version;
 
-  const effectiveConsentPresence = presenceAlreadyEnabled || consentPresence;
-  const effectiveConsentTelemetry = telemetryAlreadyEnabled || consentTelemetry;
+  const effectiveConsentPresence = presenceAlreadyEnabled || (showPresencePrompt && consentPresence);
+  const effectiveConsentTelemetry = telemetryAlreadyEnabled || (showTelemetryPrompt && consentTelemetry);
+  const hasNewConsentChecked =
+    (showPresencePrompt && consentPresence) || (showTelemetryPrompt && consentTelemetry);
 
   const handleSaveConsent = async (presence: boolean, telemetry: boolean) => {
     setSavingConsent(true);
     try {
       const config = await api.saveTelemetryConsent(presence, telemetry);
       setState((prev) => (prev ? { ...prev, config } : prev));
-      setConsentPresence(Boolean(config.presence_opt_in));
-      setConsentTelemetry(Boolean(config.telemetry_opt_in));
+      setConsentPresence(false);
+      setConsentTelemetry(false);
       refreshTelemetryPreview();
       if (presence && telemetry) {
         showToast("Saved: presence & anonymous telemetry enabled and remembered.");
@@ -802,7 +802,7 @@ export default function App() {
       } else if (presence) {
         showToast("Saved: active-user presence enabled and remembered (no hardware/settings sent).");
       } else {
-        showToast("Saved: presence and telemetry kept disabled for this version.");
+        showToast("Closed: presence and telemetry remain disabled for this version.");
       }
     } catch (e) {
       showToast(`Could not save privacy choice: ${e}`);
@@ -812,39 +812,41 @@ export default function App() {
   };
 
   const consentPreviewJson = (() => {
-    if (!effectiveConsentPresence && !effectiveConsentTelemetry) {
-      return "// Both options disabled — nothing will be sent.";
-    }
     if (!telemetryPreview) return "// Loading payload preview...";
-    return effectiveConsentTelemetry
+    if (effectiveConsentTelemetry) {
+      return telemetryPreview.telemetry_payload_json;
+    }
+    if (effectiveConsentPresence) {
+      return telemetryPreview.presence_payload_json;
+    }
+    return showTelemetryPrompt
       ? telemetryPreview.telemetry_payload_json
       : telemetryPreview.presence_payload_json;
   })();
 
   const consentBannerTitle =
     showPresencePrompt && showTelemetryPrompt
-      ? `Optional for v${state.launcher_version}: Active-User Count & Anonymous Telemetry`
+      ? `Active-User Count & Anonymous Telemetry (v${state.launcher_version})`
       : showTelemetryPrompt
-      ? `Optional for v${state.launcher_version}: Enable Anonymous Build & Hardware Telemetry?`
-      : `Optional for v${state.launcher_version}: Enable Active-User Presence?`;
+      ? `Enable Anonymous Build & Hardware Telemetry? (v${state.launcher_version})`
+      : `Enable Active-User Presence? (v${state.launcher_version})`;
 
   const consentBannerSub =
     showPresencePrompt && showTelemetryPrompt
-      ? "Selected options are remembered across future updates; unselected ones can be revisited on new releases. Zero IP storage, zero usernames, zero file paths."
+      ? "Check the option(s) you want to enable and click Confirm, or click Close to continue without enabling them. Selected options are remembered across future updates. Zero IP storage, zero usernames, zero file paths."
       : showTelemetryPrompt
-      ? "Active-User Presence is already enabled and remembered. You can also opt in to anonymous build & hardware telemetry below (zero IP, zero PII)."
-      : "Anonymous Build & Hardware Telemetry is already enabled and remembered. You can also opt in to Active-User Presence below.";
+      ? "Active-User Presence is already enabled and remembered. Check the box below and click Confirm to also share anonymous build & hardware telemetry, or click Close to keep it off."
+      : "Anonymous Build & Hardware Telemetry is already enabled and remembered. Check the box below and click Confirm to also enable Active-User Presence, or click Close to keep it off.";
 
   const consentPrimaryLabel = (() => {
     if (showPresencePrompt && showTelemetryPrompt) {
-      if (!consentPresence && !consentTelemetry) return "Confirm (Send Nothing)";
-      if (consentTelemetry) return "Allow Selected";
-      return "Allow Presence Only";
+      if (consentPresence && consentTelemetry) return "Confirm Selected";
+      if (consentTelemetry) return "Confirm Telemetry";
+      if (consentPresence) return "Confirm Presence Only";
+      return "Confirm";
     }
-    if (showTelemetryPrompt) {
-      return consentTelemetry ? "Allow Telemetry" : "Keep Disabled";
-    }
-    return consentPresence ? "Allow Presence" : "Keep Disabled";
+    if (showTelemetryPrompt) return "Confirm & Enable Telemetry";
+    return "Confirm & Enable Presence";
   })();
 
   return (
@@ -868,92 +870,6 @@ export default function App() {
         />
 
         <main className="viewport">
-          {showConsentBanner && (
-            <section
-              className="consent-banner"
-              aria-label="Anonymous Usage and Active-User Consent"
-            >
-              <div className="consent-banner-top">
-                <div className="consent-banner-copy">
-                  <div className="consent-banner-title">{consentBannerTitle}</div>
-                  <div className="consent-banner-sub">{consentBannerSub}</div>
-                </div>
-                <div className="consent-actions">
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    disabled={savingConsent}
-                    onClick={() =>
-                      handleSaveConsent(effectiveConsentPresence, effectiveConsentTelemetry)
-                    }
-                  >
-                    {consentPrimaryLabel}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn"
-                    disabled={savingConsent}
-                    onClick={() =>
-                      handleSaveConsent(presenceAlreadyEnabled, telemetryAlreadyEnabled)
-                    }
-                  >
-                    Decline
-                  </button>
-                </div>
-              </div>
-
-              <div className="consent-toggles">
-                {showPresencePrompt && (
-                  <label className="consent-check">
-                    <input
-                      type="checkbox"
-                      checked={consentPresence}
-                      onChange={(e) => setConsentPresence(e.target.checked)}
-                    />
-                    <span>
-                      <strong>Active-User Presence (Online Count)</strong> — sends only a random
-                      resettable install ID and launcher version.
-                    </span>
-                  </label>
-                )}
-
-                {showTelemetryPrompt && (
-                  <label className="consent-check">
-                    <input
-                      type="checkbox"
-                      checked={consentTelemetry}
-                      onChange={(e) => setConsentTelemetry(e.target.checked)}
-                    />
-                    <span>
-                      <strong>Anonymous Build &amp; Hardware Telemetry</strong> — also shares
-                      MiniVI build tag, GPU/VRAM, CPU, RAM, OS/driver, preset, and render settings.
-                    </span>
-                  </label>
-                )}
-              </div>
-
-              <div className="consent-preview-row">
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  onClick={() => setConsentPreviewOpen((v) => !v)}
-                >
-                  {consentPreviewOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                  <span>Preview exact JSON</span>
-                </button>
-                {telemetryPreview && !telemetryPreview.endpoint_configured && (
-                  <span className="consent-endpoint-note">
-                    No endpoint configured yet (configure in Settings to transmit).
-                  </span>
-                )}
-              </div>
-
-              {consentPreviewOpen && (
-                <pre className="consent-preview-json mono">{consentPreviewJson}</pre>
-              )}
-            </section>
-          )}
-
           {activeTab === "play" && (
             <PlayView
               hardware={state.hardware}
@@ -1351,6 +1267,127 @@ export default function App() {
             <p className="modal-footer-note">
               You can change this anytime in <strong>Settings &rarr; Mouse &amp; Keyboard Input</strong>{" "}
               (or toggle it in-game via the <strong>F1</strong> menu).
+            </p>
+          </div>
+        </div>
+      )}
+
+      {showConsentModal && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="consent-modal-title"
+        >
+          <div className="modal-dialog consent-modal">
+            <div className="modal-header-row">
+              <h2 id="consent-modal-title" className="modal-title">
+                {consentBannerTitle}
+              </h2>
+              <button
+                type="button"
+                className="icon-btn"
+                disabled={savingConsent}
+                onClick={() =>
+                  handleSaveConsent(presenceAlreadyEnabled, telemetryAlreadyEnabled)
+                }
+                title="Close without enabling"
+                aria-label="Close without enabling"
+              >
+                <X size={16} strokeWidth={1.75} />
+              </button>
+            </div>
+
+            <p className="modal-desc">{consentBannerSub}</p>
+
+            <div className="consent-modal-options">
+              {showPresencePrompt && (
+                <label className={`consent-option-card ${consentPresence ? "checked" : ""}`}>
+                  <input
+                    type="checkbox"
+                    checked={consentPresence}
+                    onChange={(e) => setConsentPresence(e.target.checked)}
+                  />
+                  <span className="consent-option-body">
+                    <span className="consent-option-title">
+                      Active-User Presence (Online Count Only)
+                    </span>
+                    <span className="consent-option-sub">
+                      Counts this install as active without sending hardware specs, MiniVI version,
+                      or settings — sends only a random resettable install ID and launcher version.
+                    </span>
+                  </span>
+                </label>
+              )}
+
+              {showTelemetryPrompt && (
+                <label className={`consent-option-card ${consentTelemetry ? "checked" : ""}`}>
+                  <input
+                    type="checkbox"
+                    checked={consentTelemetry}
+                    onChange={(e) => setConsentTelemetry(e.target.checked)}
+                  />
+                  <span className="consent-option-body">
+                    <span className="consent-option-title">
+                      Anonymous Build &amp; Hardware Telemetry
+                    </span>
+                    <span className="consent-option-sub">
+                      Shares zero-PII MiniVI build tag, GPU/VRAM, CPU, RAM, OS/driver, preset, and
+                      render settings on startup and launch. Never includes IPs, usernames, or paths.
+                    </span>
+                  </span>
+                </label>
+              )}
+            </div>
+
+            <div className="consent-preview-row">
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => setConsentPreviewOpen((v) => !v)}
+              >
+                {consentPreviewOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                <span>Preview exact JSON</span>
+              </button>
+              {!hasNewConsentChecked && (
+                <span className="consent-endpoint-note">
+                  {consentPreviewOpen
+                    ? "Preview of payload if enabled above:"
+                    : "Check one or both boxes to enable, or click Close."}
+                </span>
+              )}
+            </div>
+
+            {consentPreviewOpen && (
+              <pre className="consent-preview-json mono">{consentPreviewJson}</pre>
+            )}
+
+            <div className="modal-actions-row">
+              <button
+                type="button"
+                className="btn"
+                disabled={savingConsent}
+                onClick={() =>
+                  handleSaveConsent(presenceAlreadyEnabled, telemetryAlreadyEnabled)
+                }
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={savingConsent || !hasNewConsentChecked}
+                onClick={() =>
+                  handleSaveConsent(effectiveConsentPresence, effectiveConsentTelemetry)
+                }
+              >
+                {consentPrimaryLabel}
+              </button>
+            </div>
+
+            <p className="modal-footer-note">
+              You can change these preferences or reset your anonymous install ID anytime in{" "}
+              <strong>Settings &rarr; Active-User Presence &amp; Anonymous Telemetry</strong>.
             </p>
           </div>
         </div>
