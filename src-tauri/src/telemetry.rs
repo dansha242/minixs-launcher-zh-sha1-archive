@@ -83,9 +83,15 @@ pub struct TelemetryPreview {
     pub telemetry_payload_json: String,
 }
 
-/// Returns `true` when the user must be prompted (or re-prompted after a launcher update)
-/// for active-user presence & anonymous telemetry consent.
+/// Returns `true` when the user has at least one unselected opt-in option (`presence_opt_in` or
+/// `telemetry_opt_in` is not `Some(true)`) and has not yet answered the prompt for `app_version`.
+/// Already-selected options are remembered across launcher updates and are never re-prompted.
 pub fn needs_telemetry_consent(cfg: &LauncherConfig, app_version: &str) -> bool {
+    let presence_selected = cfg.presence_opt_in == Some(true);
+    let telemetry_selected = cfg.telemetry_opt_in == Some(true);
+    if presence_selected && telemetry_selected {
+        return false;
+    }
     cfg.telemetry_consent_version.as_deref() != Some(app_version)
 }
 
@@ -365,16 +371,13 @@ pub fn build_full_telemetry_payload(
 }
 
 /// Returns the exact payload that should be sent for `(cfg, hw, app_version, event)`, or `None`
-/// if consent is not confirmed for `app_version` or both toggles are off.
+/// if neither option is opted in. Already-selected options stay active across launcher updates.
 pub fn build_authorized_payload(
     cfg: &LauncherConfig,
     hw: &HardwareInfo,
     app_version: &str,
     event: TelemetryEventKind,
 ) -> Option<TelemetryPayload> {
-    if needs_telemetry_consent(cfg, app_version) {
-        return None;
-    }
     if cfg.telemetry_opt_in == Some(true) {
         Some(build_full_telemetry_payload(cfg, hw, app_version, event))
     } else if cfg.presence_opt_in == Some(true) {
@@ -462,44 +465,65 @@ mod tests {
     }
 
     #[test]
-    fn consent_reprompts_whenever_launcher_version_changes() {
+    fn consent_reprompts_only_for_unselected_options_and_remembers_selected() {
         let mut cfg = LauncherConfig::default();
         ensure_telemetry_install_id(&mut cfg);
         assert!(is_valid_uuid_v4(&cfg.telemetry_install_id));
 
-        // Fresh install: must prompt and must not send anything
-        assert!(needs_telemetry_consent(&cfg, "0.1.24"));
+        // 1. Fresh install: must prompt and must not send anything
+        assert!(needs_telemetry_consent(&cfg, "0.1.26"));
         assert!(build_authorized_payload(
             &cfg,
             &sample_hw(),
-            "0.1.24",
+            "0.1.26",
             TelemetryEventKind::AppOpen
         )
         .is_none());
 
-        // User opted in on 0.1.24
-        cfg.presence_opt_in = Some(true);
-        cfg.telemetry_opt_in = Some(true);
-        cfg.telemetry_consent_version = Some("0.1.24".to_owned());
-        assert!(!needs_telemetry_consent(&cfg, "0.1.24"));
-        let p = build_authorized_payload(
+        // 2. User declined both on 0.1.26 -> silent on 0.1.26, re-prompted on 0.1.27, sends nothing
+        cfg.presence_opt_in = Some(false);
+        cfg.telemetry_opt_in = Some(false);
+        cfg.telemetry_consent_version = Some("0.1.26".to_owned());
+        assert!(!needs_telemetry_consent(&cfg, "0.1.26"));
+        assert!(needs_telemetry_consent(&cfg, "0.1.27"));
+        assert!(build_authorized_payload(
             &cfg,
             &sample_hw(),
-            "0.1.24",
+            "0.1.27",
+            TelemetryEventKind::AppOpen
+        )
+        .is_none());
+
+        // 3. User selected Presence only on 0.1.26 -> on 0.1.27 re-prompt only for unselected Telemetry,
+        //    while remembering and continuing to send Presence immediately
+        cfg.presence_opt_in = Some(true);
+        cfg.telemetry_opt_in = Some(false);
+        cfg.telemetry_consent_version = Some("0.1.26".to_owned());
+        assert!(!needs_telemetry_consent(&cfg, "0.1.26"));
+        assert!(needs_telemetry_consent(&cfg, "0.1.27"));
+        let p_presence = build_authorized_payload(
+            &cfg,
+            &sample_hw(),
+            "0.1.27",
             TelemetryEventKind::AppOpen,
         )
-        .expect("authorized on matching version");
-        assert_eq!(p.mode, "telemetry");
+        .expect("already-selected presence remembered across update");
+        assert_eq!(p_presence.mode, "presence");
 
-        // Launcher updates to 0.1.25 -> MUST re-prompt and MUST NOT send until re-confirmed
-        assert!(needs_telemetry_consent(&cfg, "0.1.25"));
-        assert!(build_authorized_payload(
+        // 4. User opted in to BOTH on 0.1.26 -> NEVER re-prompted on 0.1.27, settings remembered
+        cfg.presence_opt_in = Some(true);
+        cfg.telemetry_opt_in = Some(true);
+        cfg.telemetry_consent_version = Some("0.1.26".to_owned());
+        assert!(!needs_telemetry_consent(&cfg, "0.1.26"));
+        assert!(!needs_telemetry_consent(&cfg, "0.1.27"));
+        let p_full = build_authorized_payload(
             &cfg,
             &sample_hw(),
-            "0.1.25",
-            TelemetryEventKind::AppOpen
+            "0.1.27",
+            TelemetryEventKind::AppOpen,
         )
-        .is_none());
+        .expect("both options remembered across update");
+        assert_eq!(p_full.mode, "telemetry");
     }
 
     #[test]

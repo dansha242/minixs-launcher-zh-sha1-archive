@@ -355,8 +355,10 @@ export default function App() {
   useEffect(() => {
     if (!state || consentInitializedRef.current) return;
     consentInitializedRef.current = true;
-    setConsentPresence(state.config.presence_opt_in ?? true);
-    setConsentTelemetry(state.config.telemetry_opt_in ?? false);
+    const pEnabled = state.config.presence_opt_in === true;
+    const tEnabled = state.config.telemetry_opt_in === true;
+    setConsentPresence(true);
+    setConsentTelemetry(tEnabled || pEnabled);
   }, [state]);
 
   useEffect(() => {
@@ -771,10 +773,19 @@ export default function App() {
     advisories
   );
 
+  const presenceAlreadyEnabled = state.config.presence_opt_in === true;
+  const telemetryAlreadyEnabled = state.config.telemetry_opt_in === true;
+  const showPresencePrompt = !presenceAlreadyEnabled;
+  const showTelemetryPrompt = !telemetryAlreadyEnabled;
+
   const showConsentBanner =
     splashState === "gone" &&
     state.config.input_mode_chosen &&
+    (showPresencePrompt || showTelemetryPrompt) &&
     state.config.telemetry_consent_version !== state.launcher_version;
+
+  const effectiveConsentPresence = presenceAlreadyEnabled || consentPresence;
+  const effectiveConsentTelemetry = telemetryAlreadyEnabled || consentTelemetry;
 
   const handleSaveConsent = async (presence: boolean, telemetry: boolean) => {
     setSavingConsent(true);
@@ -784,12 +795,14 @@ export default function App() {
       setConsentPresence(Boolean(config.presence_opt_in));
       setConsentTelemetry(Boolean(config.telemetry_opt_in));
       refreshTelemetryPreview();
-      if (telemetry) {
-        showToast("Saved: anonymous telemetry & active-user count enabled for this version.");
+      if (presence && telemetry) {
+        showToast("Saved: presence & anonymous telemetry enabled and remembered.");
+      } else if (telemetry) {
+        showToast("Saved: anonymous telemetry enabled and remembered.");
       } else if (presence) {
-        showToast("Saved: active-user presence enabled (no hardware/settings sent).");
+        showToast("Saved: active-user presence enabled and remembered (no hardware/settings sent).");
       } else {
-        showToast("Saved: active-user presence and telemetry disabled for this version.");
+        showToast("Saved: presence and telemetry kept disabled for this version.");
       }
     } catch (e) {
       showToast(`Could not save privacy choice: ${e}`);
@@ -799,13 +812,39 @@ export default function App() {
   };
 
   const consentPreviewJson = (() => {
-    if (!consentPresence && !consentTelemetry) {
+    if (!effectiveConsentPresence && !effectiveConsentTelemetry) {
       return "// Both options disabled — nothing will be sent.";
     }
     if (!telemetryPreview) return "// Loading payload preview...";
-    return consentTelemetry
+    return effectiveConsentTelemetry
       ? telemetryPreview.telemetry_payload_json
       : telemetryPreview.presence_payload_json;
+  })();
+
+  const consentBannerTitle =
+    showPresencePrompt && showTelemetryPrompt
+      ? `Optional for v${state.launcher_version}: Active-User Count & Anonymous Telemetry`
+      : showTelemetryPrompt
+      ? `Optional for v${state.launcher_version}: Enable Anonymous Build & Hardware Telemetry?`
+      : `Optional for v${state.launcher_version}: Enable Active-User Presence?`;
+
+  const consentBannerSub =
+    showPresencePrompt && showTelemetryPrompt
+      ? "Selected options are remembered across future updates; unselected ones can be revisited on new releases. Zero IP storage, zero usernames, zero file paths."
+      : showTelemetryPrompt
+      ? "Active-User Presence is already enabled and remembered. You can also opt in to anonymous build & hardware telemetry below (zero IP, zero PII)."
+      : "Anonymous Build & Hardware Telemetry is already enabled and remembered. You can also opt in to Active-User Presence below.";
+
+  const consentPrimaryLabel = (() => {
+    if (showPresencePrompt && showTelemetryPrompt) {
+      if (!consentPresence && !consentTelemetry) return "Confirm (Send Nothing)";
+      if (consentTelemetry) return "Allow Selected";
+      return "Allow Presence Only";
+    }
+    if (showTelemetryPrompt) {
+      return consentTelemetry ? "Allow Telemetry" : "Keep Disabled";
+    }
+    return consentPresence ? "Allow Presence" : "Keep Disabled";
   })();
 
   return (
@@ -836,32 +875,27 @@ export default function App() {
             >
               <div className="consent-banner-top">
                 <div className="consent-banner-copy">
-                  <div className="consent-banner-title">
-                    Optional for v{state.launcher_version}: Active-User Count &amp; Anonymous Telemetry
-                  </div>
-                  <div className="consent-banner-sub">
-                    Re-confirmed on each launcher update. Zero IP storage, zero usernames, zero file
-                    paths. Toggle each option independently or decline both.
-                  </div>
+                  <div className="consent-banner-title">{consentBannerTitle}</div>
+                  <div className="consent-banner-sub">{consentBannerSub}</div>
                 </div>
                 <div className="consent-actions">
                   <button
                     type="button"
                     className="btn btn-primary"
                     disabled={savingConsent}
-                    onClick={() => handleSaveConsent(consentPresence, consentTelemetry)}
+                    onClick={() =>
+                      handleSaveConsent(effectiveConsentPresence, effectiveConsentTelemetry)
+                    }
                   >
-                    {!consentPresence && !consentTelemetry
-                      ? "Confirm (Send Nothing)"
-                      : consentTelemetry
-                        ? "Allow Selected"
-                        : "Allow Presence Only"}
+                    {consentPrimaryLabel}
                   </button>
                   <button
                     type="button"
                     className="btn"
                     disabled={savingConsent}
-                    onClick={() => handleSaveConsent(false, false)}
+                    onClick={() =>
+                      handleSaveConsent(presenceAlreadyEnabled, telemetryAlreadyEnabled)
+                    }
                   >
                     Decline
                   </button>
@@ -869,29 +903,33 @@ export default function App() {
               </div>
 
               <div className="consent-toggles">
-                <label className="consent-check">
-                  <input
-                    type="checkbox"
-                    checked={consentPresence}
-                    onChange={(e) => setConsentPresence(e.target.checked)}
-                  />
-                  <span>
-                    <strong>Active-User Presence (Online Count)</strong> — sends only a random
-                    resettable install ID and launcher version.
-                  </span>
-                </label>
+                {showPresencePrompt && (
+                  <label className="consent-check">
+                    <input
+                      type="checkbox"
+                      checked={consentPresence}
+                      onChange={(e) => setConsentPresence(e.target.checked)}
+                    />
+                    <span>
+                      <strong>Active-User Presence (Online Count)</strong> — sends only a random
+                      resettable install ID and launcher version.
+                    </span>
+                  </label>
+                )}
 
-                <label className="consent-check">
-                  <input
-                    type="checkbox"
-                    checked={consentTelemetry}
-                    onChange={(e) => setConsentTelemetry(e.target.checked)}
-                  />
-                  <span>
-                    <strong>Anonymous Build &amp; Hardware Telemetry</strong> — also shares MiniVI
-                    build tag, GPU/VRAM, CPU, RAM, OS/driver, preset, and render settings.
-                  </span>
-                </label>
+                {showTelemetryPrompt && (
+                  <label className="consent-check">
+                    <input
+                      type="checkbox"
+                      checked={consentTelemetry}
+                      onChange={(e) => setConsentTelemetry(e.target.checked)}
+                    />
+                    <span>
+                      <strong>Anonymous Build &amp; Hardware Telemetry</strong> — also shares
+                      MiniVI build tag, GPU/VRAM, CPU, RAM, OS/driver, preset, and render settings.
+                    </span>
+                  </label>
+                )}
               </div>
 
               <div className="consent-preview-row">

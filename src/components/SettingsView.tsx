@@ -873,7 +873,7 @@ export function SettingsView({
         <div className="section-heading">
           <span>Active-User Presence &amp; Anonymous Telemetry (Opt-In)</span>
           <span className="mono" style={{ fontWeight: 400 }}>
-            Zero IP · Zero PII · Re-prompted on update
+            Zero IP · Zero PII · Selected options remembered across updates
           </span>
         </div>
         <div className="flat-list">
