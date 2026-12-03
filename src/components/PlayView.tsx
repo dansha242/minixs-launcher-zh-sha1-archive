@@ -520,9 +520,10 @@ export function PlayView({
               <div className="lab-notice-step">
                 <span className="lab-step-num mono">2</span>
                 <span>
-                  <strong>Capture evidence in-world:</strong> Press{" "}
-                  <strong className="mono">F12</strong> for a 4K screenshot (saved automatically)
-                  and optionally record a 60s+ PresentMon CSV.
+                  <strong>Capture evidence in-world:</strong> PresentMon is{" "}
+                  <strong>auto-recorded by default</strong> for Lab presets (play 60s+ for a
+                  verified CSV), and press <strong className="mono">F12</strong> for a 4K
+                  screenshot.
                 </span>
               </div>
               <div className="lab-notice-step">
