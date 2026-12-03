@@ -137,9 +137,19 @@ pub struct ParsedPresentMon {
 }
 
 #[derive(Debug, Clone, Default)]
+pub struct PresentMonFilter {
+    /// Optional relative in-world time window `(start_secs, end_secs)` derived from log timestamps
+    /// where `draws/frame >= 500`.
+    pub in_world_window_secs: Option<(f64, f64)>,
+    /// Whether Frame Generation was enabled (`true` -> fallback drops `< 4 ms`; `false` -> `< 10 ms`).
+    pub frame_gen_on: bool,
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct ParsedRunLog {
     pub header: ParsedLogHeader,
     pub driver_from_log: Option<String>,
+    pub in_world_window_secs: Option<(f64, f64)>,
     pub performance: LabPerformanceMetrics,
     pub memory: LabMemoryMetrics,
     pub stability: LabStabilityMetrics,
@@ -244,8 +254,63 @@ fn extract_u64_kv(line: &str, re: &Regex) -> Option<u64> {
     re.captures(line).and_then(|c| c[1].parse::<u64>().ok())
 }
 
+/// Extracts a monotonic timestamp (in seconds) from a log line for aligning PresentMon CSV rows
+/// with the in-world (`draws/frame >= 500`) portion of a session.
+/// Supports ISO-8601 (`2026-12-03T18:10:05.123Z`), wall-clock (`18:10:05.123` / `[18:10:05]`),
+/// and relative elapsed seconds (`[123.45s]` / `123.45s`).
+fn extract_line_timestamp_secs(line: &str) -> Option<f64> {
+    static ISO_RE: OnceLock<Regex> = OnceLock::new();
+    static HMS_RE: OnceLock<Regex> = OnceLock::new();
+    static REL_RE: OnceLock<Regex> = OnceLock::new();
+
+    let iso_re = ISO_RE.get_or_init(|| {
+        Regex::new(r"\b(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\b")
+            .expect("valid iso ts regex")
+    });
+    if let Some(cap) = iso_re.captures(line) {
+        let raw = &cap[1];
+        if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(raw) {
+            return Some(dt.timestamp() as f64 + (dt.timestamp_subsec_nanos() as f64 / 1e9));
+        }
+        let normalized = raw.replace('T', " ");
+        let trimmed = normalized.trim_end_matches('Z');
+        if let Ok(ndt) = chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S%.f") {
+            return Some(
+                ndt.and_utc().timestamp() as f64
+                    + (ndt.and_utc().timestamp_subsec_nanos() as f64 / 1e9),
+            );
+        }
+    }
+
+    let hms_re = HMS_RE.get_or_init(|| {
+        Regex::new(r"^\s*\[?(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?\]?(?:\s|$)")
+            .expect("valid hms ts regex")
+    });
+    if let Some(cap) = hms_re.captures(line) {
+        let h: f64 = cap[1].parse().ok()?;
+        let m: f64 = cap[2].parse().ok()?;
+        let s: f64 = cap[3].parse().ok()?;
+        let frac: f64 = cap
+            .get(4)
+            .map(|f| format!("0.{}", f.as_str()).parse::<f64>().unwrap_or(0.0))
+            .unwrap_or(0.0);
+        if h < 24.0 && m < 60.0 && s < 60.0 {
+            return Some(h * 3600.0 + m * 60.0 + s + frac);
+        }
+    }
+
+    let rel_re = REL_RE.get_or_init(|| {
+        Regex::new(r"^\s*\[?\+?(\d+(?:\.\d+)?)s\]?(?:\s|$)").expect("valid rel ts regex")
+    });
+    if let Some(cap) = rel_re.captures(line) {
+        return cap[1].parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0);
+    }
+
+    None
+}
+
 /// Parses an entire `minivi-play-*.log` into objective performance, memory, stability, header,
-/// and GPU driver metrics.
+/// in-world timestamp window, and GPU driver metrics.
 pub fn parse_run_log(log_text: &str) -> ParsedRunLog {
     static FPS_RE: OnceLock<Regex> = OnceLock::new();
     static FT_RE: OnceLock<Regex> = OnceLock::new();
@@ -261,7 +326,7 @@ pub fn parse_run_log(log_text: &str) -> ParsedRunLog {
     static CARD_CENSUS_RE: OnceLock<Regex> = OnceLock::new();
 
     let fps_re = FPS_RE.get_or_init(|| {
-        Regex::new(r"(?i)\b(\d{1,3}(?:\.\d{1,2})?)\s*fps,").expect("valid fps regex")
+        Regex::new(r"(?i)\b(\d{1,4}(?:\.\d{1,2})?)\s*fps,").expect("valid fps regex")
     });
     let ft_re = FT_RE.get_or_init(|| {
         Regex::new(r"(?i)\b(\d+(?:\.\d+)?)\s*ms/frame\b").expect("valid frametime regex")
@@ -316,45 +381,68 @@ pub fn parse_run_log(log_text: &str) -> ParsedRunLog {
     }
 
     let mut in_world_samples: Vec<HostSample> = Vec::new();
-    let mut all_samples: Vec<HostSample> = Vec::new();
+    let mut first_log_ts: Option<f64> = None;
+    let mut in_world_first_ts: Option<f64> = None;
+    let mut in_world_last_ts: Option<f64> = None;
 
     for line in log_text.lines() {
+        let line_ts = extract_line_timestamp_secs(line).map(|mut t| {
+            if let Some(first) = first_log_ts {
+                // Handle midnight rollover for HH:MM:SS timestamps
+                if t < first && first < 86_400.0 && t < 86_400.0 {
+                    t += 86_400.0;
+                }
+            } else {
+                first_log_ts = Some(t);
+            }
+            t
+        });
+
         if parsed.driver_from_log.is_none() {
             parsed.driver_from_log = extract_driver_from_log_line(line);
         }
 
-        // Performance lines (`victory_gpu::host:` or any structured fps window)
+        // Performance lines (`victory_gpu::host: X.X fps, ... N draws/frame`) — strictly require
+        // `draws/frame >= 500` so startup/title/loading/pause menu frames (<100 draws) are never
+        // averaged into in-world FPS.
         if let Some(fps_cap) = fps_re.captures(line) {
             if let Ok(fps) = fps_cap[1].parse::<f64>() {
-                if fps > 0.0 && fps <= 1000.0 {
-                    let ft = ft_re
-                        .captures(line)
-                        .and_then(|c| c[1].parse::<f64>().ok())
-                        .filter(|v| *v > 0.0)
-                        .unwrap_or_else(|| 1000.0 / fps);
-                    let prep = prep_re.captures(line).and_then(|c| {
-                        c.get(1)
-                            .or_else(|| c.get(2))
-                            .and_then(|m| m.as_str().parse::<f64>().ok())
-                    });
-                    let gpu = gpu_re.captures(line).and_then(|c| {
-                        c.get(1)
-                            .or_else(|| c.get(2))
-                            .and_then(|m| m.as_str().parse::<f64>().ok())
-                    });
-                    let copy = copy_re.captures(line).and_then(|c| {
-                        c.get(1)
-                            .or_else(|| c.get(2))
-                            .and_then(|m| m.as_str().parse::<f64>().ok())
-                    });
+                if fps > 0.0 && fps <= 2000.0 {
                     let draws = draws_re.captures(line).and_then(|c| {
                         c.get(1)
                             .or_else(|| c.get(2))
                             .and_then(|m| m.as_str().parse::<u64>().ok())
                     });
 
-                    let is_in_world = draws.is_none_or(|d| d >= MIN_IN_WORLD_DRAWS);
-                    if is_in_world {
+                    if draws.is_some_and(|d| d >= MIN_IN_WORLD_DRAWS) {
+                        let ft = ft_re
+                            .captures(line)
+                            .and_then(|c| c[1].parse::<f64>().ok())
+                            .filter(|v| *v > 0.0)
+                            .unwrap_or_else(|| 1000.0 / fps);
+                        let prep = prep_re.captures(line).and_then(|c| {
+                            c.get(1)
+                                .or_else(|| c.get(2))
+                                .and_then(|m| m.as_str().parse::<f64>().ok())
+                        });
+                        let gpu = gpu_re.captures(line).and_then(|c| {
+                            c.get(1)
+                                .or_else(|| c.get(2))
+                                .and_then(|m| m.as_str().parse::<f64>().ok())
+                        });
+                        let copy = copy_re.captures(line).and_then(|c| {
+                            c.get(1)
+                                .or_else(|| c.get(2))
+                                .and_then(|m| m.as_str().parse::<f64>().ok())
+                        });
+
+                        if let Some(ts) = line_ts {
+                            if in_world_first_ts.is_none() {
+                                in_world_first_ts = Some(ts);
+                            }
+                            in_world_last_ts = Some(ts);
+                        }
+
                         in_world_samples.push(HostSample {
                             fps,
                             frametime_ms: ft,
@@ -364,14 +452,6 @@ pub fn parse_run_log(log_text: &str) -> ParsedRunLog {
                             draws,
                         });
                     }
-                    all_samples.push(HostSample {
-                        fps,
-                        frametime_ms: ft,
-                        prep_ms: prep,
-                        gpu_ms: gpu,
-                        copy_ms: copy,
-                        draws,
-                    });
                 }
             }
         }
@@ -459,7 +539,13 @@ pub fn parse_run_log(log_text: &str) -> ParsedRunLog {
         {
             parsed.stability.device_removed_count += 1;
         }
-        if lower.contains("fatal")
+        let has_real_fatal = lower.contains("fatal")
+            && !lower.contains("non-fatal")
+            && !lower.contains("nonfatal")
+            && !lower.contains("fatal=0")
+            && !lower.contains("fatal: 0")
+            && !lower.contains("0 fatal");
+        if has_real_fatal
             || lower.contains("panicked at")
             || lower.contains("exception_access_violation")
             || lower.contains("0xc0000005")
@@ -473,11 +559,15 @@ pub fn parse_run_log(log_text: &str) -> ParsedRunLog {
         }
     }
 
-    let samples = if !in_world_samples.is_empty() {
-        &in_world_samples
-    } else {
-        &all_samples
-    };
+    if let (Some(base), Some(first_iw), Some(last_iw)) =
+        (first_log_ts, in_world_first_ts, in_world_last_ts)
+    {
+        let start_rel = (first_iw - base).max(0.0);
+        let end_rel = (last_iw - base).max(start_rel);
+        parsed.in_world_window_secs = Some((start_rel, end_rel));
+    }
+
+    let samples = &in_world_samples;
 
     if !samples.is_empty() {
         let count = samples.len();
@@ -531,9 +621,22 @@ fn round2(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
 }
 
-/// Parses a PresentMon CSV (supports both PresentMon v1 & v2 header schemas) and validates
-/// PortWatch Lab readiness (`duration >= 60s` and `valid_frames >= 300`).
+/// Parses a PresentMon CSV (supports both PresentMon v1 & v2 header schemas) using default
+/// in-world menu-frame filtering (`frame_gen_on = false`, dropping `< 10 ms` / `> 100 FPS` menu
+/// spikes when no log timestamp window is supplied).
 pub fn parse_presentmon_csv(csv_text: &str) -> Result<ParsedPresentMon> {
+    parse_presentmon_csv_filtered(csv_text, &PresentMonFilter::default())
+}
+
+/// Parses a PresentMon CSV and restricts frame stats to the in-world portion of the run:
+/// 1. When `filter.in_world_window_secs` `(start, end)` is provided and aligns with CSV
+///    timestamps, keeps ONLY rows within `[start - 2s, end + 2s]`.
+/// 2. Otherwise falls back to dropping menu/loading spikes (`ft < 10 ms` when FG is off,
+///    `ft < 4 ms` when FG is on).
+pub fn parse_presentmon_csv_filtered(
+    csv_text: &str,
+    filter: &PresentMonFilter,
+) -> Result<ParsedPresentMon> {
     let mut lines = csv_text.lines().filter(|l| !l.trim().is_empty());
     let header_line = lines
         .next()
@@ -569,12 +672,14 @@ pub fn parse_presentmon_csv(csv_text: &str) -> Result<ParsedPresentMon> {
         "msinpresentapi",
     ]);
 
-    let mut first_ts: Option<f64> = None;
-    let mut last_ts: Option<f64> = None;
-    let mut frametimes: Vec<f64> = Vec::new();
-    let mut gpu_busys: Vec<f64> = Vec::new();
-    let mut cpu_busys: Vec<f64> = Vec::new();
+    struct CsvRow {
+        ts: Option<f64>,
+        ft: f64,
+        gpu_busy: Option<f64>,
+        cpu_busy: Option<f64>,
+    }
 
+    let mut rows: Vec<CsvRow> = Vec::new();
     for line in lines {
         let cols: Vec<&str> = line.split(',').collect();
         let Some(ft_raw) = cols.get(ft_col) else {
@@ -586,37 +691,85 @@ pub fn parse_presentmon_csv(csv_text: &str) -> Result<ParsedPresentMon> {
         if !ft.is_finite() || ft <= 0.0 || ft >= 10_000.0 {
             continue;
         }
-        frametimes.push(ft);
-
-        if let Some(ti) = time_col {
-            if let Some(ts) = cols
-                .get(ti)
+        let ts = time_col.and_then(|ti| {
+            cols.get(ti)
                 .and_then(|s| s.trim().trim_matches('"').parse::<f64>().ok())
                 .filter(|v| v.is_finite())
-            {
-                if first_ts.is_none() {
-                    first_ts = Some(ts);
-                }
-                last_ts = Some(ts);
-            }
-        }
-        if let Some(gi) = gpu_busy_col {
-            if let Some(g) = cols
-                .get(gi)
+        });
+        let gpu_busy = gpu_busy_col.and_then(|gi| {
+            cols.get(gi)
                 .and_then(|s| s.trim().trim_matches('"').parse::<f64>().ok())
                 .filter(|v| v.is_finite() && *v >= 0.0 && *v < 10_000.0)
-            {
-                gpu_busys.push(g);
-            }
-        }
-        if let Some(ci) = cpu_busy_col {
-            if let Some(c) = cols
-                .get(ci)
+        });
+        let cpu_busy = cpu_busy_col.and_then(|ci| {
+            cols.get(ci)
                 .and_then(|s| s.trim().trim_matches('"').parse::<f64>().ok())
                 .filter(|v| v.is_finite() && *v >= 0.0 && *v < 10_000.0)
-            {
-                cpu_busys.push(c);
+        });
+        rows.push(CsvRow {
+            ts,
+            ft,
+            gpu_busy,
+            cpu_busy,
+        });
+    }
+
+    let first_csv_ts = rows.iter().find_map(|r| r.ts);
+    let ts_offset = first_csv_ts
+        .filter(|&t| t > 10_000.0)
+        .unwrap_or(0.0);
+
+    // 1. Try aligning to the log's in-world `(start_secs, end_secs)` window where draws >= 500
+    let mut selected: Vec<&CsvRow> = Vec::new();
+    let mut used_window = false;
+    if let Some((win_start, win_end)) = filter.in_world_window_secs {
+        if first_csv_ts.is_some() && win_end >= win_start {
+            const ALIGN_MARGIN_SECS: f64 = 2.0;
+            let lo = (win_start - ALIGN_MARGIN_SECS).max(0.0);
+            let hi = win_end + ALIGN_MARGIN_SECS;
+            let windowed: Vec<&CsvRow> = rows
+                .iter()
+                .filter(|r| {
+                    r.ts.is_some_and(|t| {
+                        let rel = t - ts_offset;
+                        rel >= lo && rel <= hi
+                    })
+                })
+                .collect();
+            let min_needed = if rows.len() < 20 { 1 } else { 10 };
+            if windowed.len() >= min_needed {
+                selected = windowed;
+                used_window = true;
             }
+        }
+    }
+
+    // 2. Fallback when timestamps aren't aligned/available: drop menu/loading frametime spikes
+    //    (< 10 ms / > 100 FPS when FG is off; < 4 ms / > 250 FPS when FG is on).
+    if !used_window {
+        let min_ft_ms = if filter.frame_gen_on { 4.0 } else { 10.0 };
+        selected = rows.iter().filter(|r| r.ft >= min_ft_ms).collect();
+    }
+
+    let mut first_ts: Option<f64> = None;
+    let mut last_ts: Option<f64> = None;
+    let mut frametimes: Vec<f64> = Vec::with_capacity(selected.len());
+    let mut gpu_busys: Vec<f64> = Vec::new();
+    let mut cpu_busys: Vec<f64> = Vec::new();
+
+    for r in selected {
+        frametimes.push(r.ft);
+        if let Some(ts) = r.ts {
+            if first_ts.is_none() {
+                first_ts = Some(ts);
+            }
+            last_ts = Some(ts);
+        }
+        if let Some(g) = r.gpu_busy {
+            gpu_busys.push(g);
+        }
+        if let Some(c) = r.cpu_busy {
+            cpu_busys.push(c);
         }
     }
 
@@ -924,9 +1077,11 @@ pub fn refresh_lab_run_metrics(record: &mut LabRunRecord, victory_home: &Path) {
         .map(|e| (e - record.started_at) as f64);
 
     // 2. Parse run log if available
+    let mut in_world_window_secs: Option<(f64, f64)> = None;
     if let Some(log_path) = record.log_path.as_deref() {
         if let Ok(content) = std::fs::read_to_string(log_path) {
             let parsed = parse_run_log(&content);
+            in_world_window_secs = parsed.in_world_window_secs;
             if let Some(ver) = parsed.header.version {
                 if !ver.is_empty() {
                     record.minivi_version = ver.clone();
@@ -953,10 +1108,15 @@ pub fn refresh_lab_run_metrics(record: &mut LabRunRecord, victory_home: &Path) {
         record.performance.session_duration_secs = wall_duration;
     }
 
-    // 3. Apply PresentMon CSV metrics if attached (supersedes log FPS/frametime/GPU/CPU metrics)
+    // 3. Apply PresentMon CSV metrics if attached (supersedes log FPS/frametime/GPU/CPU metrics),
+    //    strictly filtered to the in-world window (or frametime threshold fallback).
     if let Some(csv_path) = record.presentmon_csv_path.as_deref() {
         if let Ok(csv_text) = std::fs::read_to_string(csv_path) {
-            if let Ok(pm) = parse_presentmon_csv(&csv_text) {
+            let pm_filter = PresentMonFilter {
+                in_world_window_secs,
+                frame_gen_on: record.settings.frame_gen != "off",
+            };
+            if let Ok(pm) = parse_presentmon_csv_filtered(&csv_text, &pm_filter) {
                 record.attachments.presentmon_duration_secs = Some(pm.duration_secs);
                 record.attachments.presentmon_valid_frames = Some(pm.valid_frames);
                 record.attachments.presentmon_ready = pm.ready;
@@ -1434,5 +1594,96 @@ ERROR victory_gpu::host::dred: DRED auto-breadcrumb report captured after DXGI_E
         assert!(md.contains("`ramUsed`):** 20.6 GB"));
         assert!(md.contains("`ramOut`):** `false`"));
         assert!(md.contains("3840x2160 OK"));
+    }
+
+    #[test]
+    fn filters_out_menu_and_loading_frames_for_log_and_presentmon_fps() {
+        // Reproduces live player scenario: startup/title-screen frames (200-1000 FPS, <100 draws)
+        // followed by a 13.3 FPS in-world 4K gameplay window (>= 500 draws).
+        let log = "\
+2026-12-03T18:00:00.000Z INFO victory_gpu::host: boot started
+2026-12-03T18:00:10.000Z INFO victory_gpu::host: 450.0 fps, 2.2 ms/frame (0.5 preparing; 1.1 on the GPU), 42 draws/frame
+2026-12-03T18:00:25.000Z INFO victory_gpu::host: 920.0 fps, 1.1 ms/frame (0.2 preparing; 0.6 on the GPU), 18 draws/frame
+2026-12-03T18:00:40.000Z INFO victory_gpu::host: 13.2 fps, 75.8 ms/frame (3.1 preparing; 70.1 on the GPU), 2400 draws/frame
+2026-12-03T18:01:40.000Z INFO victory_gpu::host: 13.4 fps, 74.6 ms/frame (3.3 preparing; 68.9 on the GPU), 2650 draws/frame
+2026-12-03T18:02:00.000Z INFO victory_gpu::host: 310.0 fps, 3.2 ms/frame (0.4 preparing; 1.9 on the GPU), 60 draws/frame
+";
+        let parsed = parse_run_log(log);
+        // Log FPS must average ONLY the 13.2 & 13.4 in-world windows (never 450/920/310 menu lines)
+        assert_eq!(parsed.performance.source, "log");
+        assert_eq!(parsed.performance.sample_count, 2);
+        assert_eq!(parsed.performance.avg_fps, Some(13.3));
+        assert_eq!(parsed.performance.max_fps, Some(13.4));
+        assert_eq!(parsed.in_world_window_secs, Some((40.0, 100.0)));
+
+        // Menu-only log (no draws >= 500) must NOT report menu FPS as in-world FPS
+        let menu_only = "2026-12-03T18:00:10.000Z INFO victory_gpu::host: 600.0 fps, 1.7 ms/frame, 35 draws/frame\n";
+        let menu_parsed = parse_run_log(menu_only);
+        assert_eq!(menu_parsed.performance.source, "none");
+        assert_eq!(menu_parsed.performance.avg_fps, None);
+
+        // PresentMon CSV with 200 startup menu frames (2ms / 500 FPS at t=5..35s),
+        // 100 in-world frames (75ms / 13.33 FPS at t=40..100s),
+        // and 100 exit/pause menu frames (3ms / 333 FPS at t=105..120s).
+        let mut csv = String::from("TimeInSeconds,MsBetweenPresents,MsGPUBusy,MsCPUBusy\n");
+        for i in 0..200 {
+            let t = 5.0 + i as f64 * 0.15;
+            csv.push_str(&format!("{t:.3},2.0,1.0,0.4\n"));
+        }
+        for i in 0..100 {
+            let t = 40.0 + i as f64 * 0.6;
+            csv.push_str(&format!("{t:.3},75.0,70.0,3.0\n"));
+        }
+        for i in 0..100 {
+            let t = 105.0 + i as f64 * 0.15;
+            csv.push_str(&format!("{t:.3},3.0,1.5,0.5\n"));
+        }
+
+        // 1. Timestamp-aligned window filter strips all startup & pause menu rows
+        let pm_win = parse_presentmon_csv_filtered(
+            &csv,
+            &PresentMonFilter {
+                in_world_window_secs: parsed.in_world_window_secs,
+                frame_gen_on: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(pm_win.valid_frames, 100);
+        assert_eq!(pm_win.avg_fps, Some(13.33));
+
+        // 2. Fallback without aligned timestamps (FG off -> drops <10ms / >100 FPS)
+        let pm_fb_off = parse_presentmon_csv_filtered(
+            &csv,
+            &PresentMonFilter {
+                in_world_window_secs: None,
+                frame_gen_on: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(pm_fb_off.valid_frames, 100);
+        assert_eq!(pm_fb_off.avg_fps, Some(13.33));
+
+        // 3. Fallback with FG on -> drops <4ms (>250 FPS) while keeping 6ms (~166 FPS FG) frames
+        let fg_csv = "TimeInSeconds,MsBetweenPresents\n1.0,2.0\n2.0,3.5\n3.0,6.0\n4.0,6.0\n";
+        let pm_fg_on = parse_presentmon_csv_filtered(
+            fg_csv,
+            &PresentMonFilter {
+                in_world_window_secs: None,
+                frame_gen_on: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(pm_fg_on.valid_frames, 2);
+        assert_eq!(pm_fg_on.avg_frametime_ms, Some(6.0));
+        let pm_fg_off = parse_presentmon_csv_filtered(
+            fg_csv,
+            &PresentMonFilter {
+                in_world_window_secs: None,
+                frame_gen_on: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(pm_fg_off.valid_frames, 0);
+        assert_eq!(pm_fg_off.avg_fps, None);
     }
 }

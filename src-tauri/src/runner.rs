@@ -95,11 +95,31 @@ impl PreloadProgressPayload {
     }
 }
 
+pub const MAX_AUTO_RESTARTS_PER_PLAY: u8 = 1;
+
+/// Returns `true` when `MiniVI.exe` exited with `VICTORY_RESTART_EXIT_CODE` (`75`) during an
+/// active Play session and has not yet used its single automatic silent restart for this Play click.
+pub fn should_auto_restart_play(
+    exit_code: Option<i32>,
+    killed_by_user: bool,
+    auto_restarts_done: u8,
+) -> bool {
+    !killed_by_user
+        && exit_code == Some(crate::config::SILENT_RESTART_EXIT_CODE)
+        && auto_restarts_done < MAX_AUTO_RESTARTS_PER_PLAY
+}
+
 #[derive(Debug, Clone)]
 pub struct ActivePlaySession {
     pub started_at: u64,
     pub hardware: crate::hardware::HardwareInfo,
     pub killed_by_user: bool,
+    pub launch_exe: std::path::PathBuf,
+    pub launch_args: Vec<String>,
+    pub launch_env: Vec<(String, String)>,
+    pub task_label: String,
+    pub presentmon_capture: Option<PendingPresentMonCapture>,
+    pub auto_restarts_done: u8,
 }
 
 #[derive(Debug, Clone)]
@@ -959,6 +979,14 @@ fn spawn_managed_process_inner(
         let _ = err_task.await;
 
         let auto_launch_next: Option<PendingPlayLaunch>;
+        let mut silent_restart_next: Option<(
+            std::path::PathBuf,
+            Vec<String>,
+            Vec<(String, String)>,
+            String,
+            Option<PendingPresentMonCapture>,
+            Option<crate::presentmon::ActivePresentMonSession>,
+        )> = None;
         let mut finished_lab_run: Option<(String, Option<i32>)> = None;
         let mut finished_play_session: Option<(ActivePlaySession, Option<i32>, String)> = None;
         let mut finished_presentmon: Option<crate::presentmon::ActivePresentMonSession> = None;
@@ -975,6 +1003,7 @@ fn spawn_managed_process_inner(
             }
 
             let succeeded = matches!(&wait_result, Ok(st) if st.success());
+            let raw_exit_code = wait_result.as_ref().ok().and_then(|st| st.code());
             let was_warm_used = guard
                 .pending_play
                 .as_ref()
@@ -998,7 +1027,45 @@ fn spawn_managed_process_inner(
                 auto_launch_next = None;
             }
 
-            if let Some(ref next_play) = auto_launch_next {
+            // Silent first-launch restart support (exit code 75): keep the Play session, Stop
+            // button, logs, Lab run, and PresentMon seamless (capped at 1 auto-restart per Play).
+            let will_silent_restart = auto_launch_next.is_none()
+                && guard.active_play_session.as_ref().is_some_and(|s| {
+                    should_auto_restart_play(raw_exit_code, s.killed_by_user, s.auto_restarts_done)
+                });
+
+            if will_silent_restart {
+                let old_pm = guard.active_presentmon_session.take();
+                if let Some(ref mut sess) = guard.active_play_session {
+                    sess.auto_restarts_done = sess.auto_restarts_done.saturating_add(1);
+                    let restart_msg =
+                        "Finishing first-launch setup — restarting automatically...".to_owned();
+                    let restart_line = ProcessLogLine {
+                        timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
+                        stream: "launcher".to_owned(),
+                        text: format!("[launcher] {restart_msg}"),
+                    };
+                    guard.session_logs.push(restart_line.clone());
+                    let _ = app.emit("process-log", &restart_line);
+
+                    guard.status = ProcessStatusPayload {
+                        phase: ProcessPhase::Running,
+                        task_label: sess.task_label.clone(),
+                        exit_code: None,
+                        message: restart_msg,
+                    };
+                    let _ = app.emit("process-status", &guard.status);
+
+                    silent_restart_next = Some((
+                        sess.launch_exe.clone(),
+                        sess.launch_args.clone(),
+                        sess.launch_env.clone(),
+                        sess.task_label.clone(),
+                        sess.presentmon_capture.clone(),
+                        old_pm,
+                    ));
+                }
+            } else if let Some(ref next_play) = auto_launch_next {
                 if !next_play.warm_used_after_preload && next_play.launch_game_after {
                     let done_line = ProcessLogLine {
                         timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
@@ -1071,6 +1138,38 @@ fn spawn_managed_process_inner(
             }
         }
 
+        if let Some((
+            restart_exe,
+            restart_args,
+            restart_env,
+            restart_label,
+            restart_pm_cap,
+            old_pm,
+        )) = silent_restart_next
+        {
+            if let Some(pm_sess) = old_pm {
+                let _ = crate::presentmon::wait_and_finalize_presentmon(pm_sess, 1000).await;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            let victory_home = crate::config::victory_home_dir();
+            if let Some(ref pm_cap) = restart_pm_cap {
+                start_presentmon_for_run(&app, &runner, &victory_home, pm_cap).await;
+            }
+            let _ = spawn_managed_process_inner(
+                app,
+                runner,
+                restart_exe,
+                restart_args,
+                restart_env,
+                ProcessPhase::Running,
+                restart_label,
+                false,
+                None,
+            )
+            .await;
+            return;
+        }
+
         // Brief pause so MiniVI.exe finishes flushing minivi-play-*.log before parsing.
         if finished_lab_run.is_some() || finished_play_session.is_some() {
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
@@ -1097,9 +1196,21 @@ fn spawn_managed_process_inner(
                 finalized_lab_record = rec;
             }
             if let Some(csv_path) = captured_presentmon_csv {
+                let pm_filter = crate::lab_runs::PresentMonFilter {
+                    in_world_window_secs: finalized_lab_record
+                        .as_ref()
+                        .and_then(|r| r.log_path.as_deref())
+                        .and_then(|lp| std::fs::read_to_string(lp).ok())
+                        .and_then(|log| crate::lab_runs::parse_run_log(&log).in_world_window_secs),
+                    frame_gen_on: finalized_lab_record
+                        .as_ref()
+                        .is_some_and(|r| r.settings.frame_gen != "off"),
+                };
                 let valid_frames = std::fs::read_to_string(&csv_path)
                     .ok()
-                    .and_then(|txt| crate::lab_runs::parse_presentmon_csv(&txt).ok())
+                    .and_then(|txt| {
+                        crate::lab_runs::parse_presentmon_csv_filtered(&txt, &pm_filter).ok()
+                    })
                     .map(|p| p.valid_frames)
                     .unwrap_or(0);
                 if valid_frames > 0 {
@@ -1109,6 +1220,10 @@ fn spawn_managed_process_inner(
                         &run_id,
                         &csv_path,
                     ) {
+                        let shown_frames = updated
+                            .attachments
+                            .presentmon_valid_frames
+                            .unwrap_or(valid_frames);
                         let fps_str = updated
                             .performance
                             .avg_fps
@@ -1123,7 +1238,7 @@ fn spawn_managed_process_inner(
                             timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
                             stream: "launcher".to_owned(),
                             text: format!(
-                                "[launcher] PresentMon CSV auto-attached ({valid_frames} frames: {fps_str}{p1_str})."
+                                "[launcher] PresentMon CSV auto-attached ({shown_frames} in-world frames: {fps_str}{p1_str})."
                             ),
                         };
                         {
@@ -1638,5 +1753,34 @@ mod tests {
         assert!(has_used_pipeline_list(&home, &env));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn exit_code_75_triggers_single_silent_auto_restart_and_prevents_loops() {
+        // First exit with code 75 (not killed by user) -> triggers silent restart
+        assert!(should_auto_restart_play(Some(75), false, 0));
+
+        // Second exit with code 75 in same Play click -> capped at 1 restart to prevent loops
+        assert!(!should_auto_restart_play(Some(75), false, 1));
+
+        // User-stopped process -> never auto-restarts even if exit code was 75
+        assert!(!should_auto_restart_play(Some(75), true, 0));
+
+        // Clean exit (0), crash (1), or unknown (None) -> never auto-restarts
+        assert!(!should_auto_restart_play(Some(0), false, 0));
+        assert!(!should_auto_restart_play(Some(1), false, 0));
+        assert!(!should_auto_restart_play(None, false, 0));
+
+        // Verify Play launch env includes VICTORY_NO_CONSOLE=1 and VICTORY_RESTART_EXIT_CODE=75
+        let env = crate::config::build_play_env(
+            Path::new(r"C:\Temp\victory"),
+            &crate::config::LaunchSettings::default(),
+        );
+        assert!(env
+            .iter()
+            .any(|(k, v)| k == "VICTORY_NO_CONSOLE" && v == "1"));
+        assert!(env
+            .iter()
+            .any(|(k, v)| k == "VICTORY_RESTART_EXIT_CODE" && v == "75"));
     }
 }

@@ -20,9 +20,9 @@ use tauri_plugin_opener::OpenerExt;
 use tokio::sync::Mutex;
 
 use crate::config::{
-    apply_launch_settings_to_config, build_play_args_with_prefix, build_storage_env,
-    config_file_path, default_cache_dir, default_data_dir, discover_save_folders,
-    effective_env_prefix, ensure_builtin_profiles, is_builtin_profile_id,
+    apply_launch_settings_to_config, build_play_args_with_prefix, build_play_env,
+    build_storage_env, config_file_path, default_cache_dir, default_data_dir,
+    discover_save_folders, effective_env_prefix, ensure_builtin_profiles, is_builtin_profile_id,
     is_minivi_or_launcher_exe_name, is_shader_cache_cold_for_build, load_config_from,
     normalize_perf_log_share_mode, sanitize_extra_vars, save_config_to, sync_victory_menu_file,
     update_custom_profile_in_config, victory_home_dir, LaunchProfile, LaunchSettings,
@@ -667,7 +667,7 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
     let prefix = effective_env_prefix(&cfg.launch_settings, &runtime_home);
 
     let play_args = build_play_args_with_prefix(&title_exe, &cfg.launch_settings, prefix);
-    let extra_env = build_storage_env(&runtime_home, &cfg.launch_settings);
+    let extra_env = build_play_env(&runtime_home, &cfg.launch_settings);
     let play_label = format!("MiniVI ({})", build.version);
 
     // Fire-and-forget opt-in anonymous presence/telemetry ping (never blocks launch).
@@ -717,15 +717,6 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
             &warmed_shas,
         );
 
-    let play_session = ActivePlaySession {
-        started_at: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0),
-        hardware: state.hardware.clone(),
-        killed_by_user: false,
-    };
-
     let presentmon_capture = if cfg.launch_settings.auto_capture_presentmon {
         lab_run_id.as_ref().map(|run_id| {
             let target_exe_name = build_exe
@@ -742,6 +733,21 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
         })
     } else {
         None
+    };
+
+    let play_session = ActivePlaySession {
+        started_at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+        hardware: state.hardware.clone(),
+        killed_by_user: false,
+        launch_exe: build_exe.clone(),
+        launch_args: play_args.clone(),
+        launch_env: extra_env.clone(),
+        task_label: play_label.clone(),
+        presentmon_capture: presentmon_capture.clone(),
+        auto_restarts_done: 0,
     };
 
     if should_auto_warm {
@@ -1368,8 +1374,15 @@ async fn share_performance_log(
             .unwrap_or(0);
         let dred = run.stability.dred_count as u64;
         let dev_rem = run.stability.device_removed_count as u64;
+        let fatal = run.stability.fatal_error_count as u64;
         let exit_status = classify_exit_status(run.stability.exit_code, false, dev_rem, dred);
-        let is_crash = exit_status == "crash" || exit_status == "device_removed";
+        let is_crash = crate::telemetry::is_session_crash(
+            run.stability.exit_code,
+            false,
+            dred,
+            dev_rem,
+            fatal,
+        );
         let (crash_kind, crash_sig) = if is_crash {
             let (k, s) = extract_crash_diagnostics(
                 None,

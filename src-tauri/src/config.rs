@@ -608,6 +608,23 @@ pub fn build_storage_env(runtime_home: &Path, settings: &LaunchSettings) -> Vec<
     env
 }
 
+/// Exit code `MiniVI.exe` returns when it needs a silent launcher-managed restart after
+/// finishing first-launch setup (avoiding spawning a visible black CMD console window).
+pub const SILENT_RESTART_EXIT_CODE: i32 = 75;
+
+/// Builds environment variables for launching `MiniVI.exe` during Play:
+/// includes storage routing (`VICTORY_DATA_DIR`, optional `VICTORY_CACHE_DIR`) plus
+/// `VICTORY_NO_CONSOLE=1` and `VICTORY_RESTART_EXIT_CODE=75` for silent first-launch restarts.
+pub fn build_play_env(runtime_home: &Path, settings: &LaunchSettings) -> Vec<(String, String)> {
+    let mut env = build_storage_env(runtime_home, settings);
+    env.push(("VICTORY_NO_CONSOLE".to_owned(), "1".to_owned()));
+    env.push((
+        "VICTORY_RESTART_EXIT_CODE".to_owned(),
+        SILENT_RESTART_EXIT_CODE.to_string(),
+    ));
+    env
+}
+
 fn inspect_folder_activity(root: &Path, depth: u8) -> (u64, usize) {
     let mut newest = std::fs::metadata(root)
         .ok()

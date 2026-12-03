@@ -493,6 +493,37 @@ fn round_opt_f64(v: Option<f64>) -> Option<f64> {
         .map(|n| (n * 100.0).round() / 100.0)
 }
 
+/// Returns `true` ONLY for genuine crashes/GPU resets — NEVER when stopped by the user or
+/// when the process exited cleanly (`exit_code == Some(0)`) with 0 DRED, 0 Device Removed,
+/// and 0 fatal errors.
+pub fn is_session_crash(
+    exit_code: Option<i32>,
+    killed_by_user: bool,
+    dred_count: u64,
+    device_removed_count: u64,
+    fatal_error_count: u64,
+) -> bool {
+    if killed_by_user {
+        return false;
+    }
+    if exit_code == Some(0)
+        && dred_count == 0
+        && device_removed_count == 0
+        && fatal_error_count == 0
+    {
+        return false;
+    }
+    true
+}
+
+fn log_indicates_clean_code_zero_exit(play_log: Option<&str>) -> bool {
+    play_log.is_some_and(|txt| {
+        let lower = txt.to_ascii_lowercase();
+        lower.contains("ending process with bounded driver teardown code=0")
+            || lower.contains("bounded driver teardown code=0")
+    })
+}
+
 /// Normalizes process exit status into `"clean" | "crash" | "device_removed" | "killed"`.
 pub fn classify_exit_status(
     exit_code: Option<i32>,
@@ -640,27 +671,40 @@ pub fn extract_crash_diagnostics(
         return ("dred".to_owned(), "dred:page_fault".to_owned());
     }
 
-    // 5. DirectStorage decompression / IO corruption
-    if lower.contains("dstorage") || lower.contains("directstorage") {
-        let is_dstorage_err = lower.contains("0x8007000d")
-            || lower.contains("0x8924")
-            || lower.contains("corrupt")
-            || lower.contains("decompress")
-            || lower.contains("failed")
-            || lower.contains("error");
-        if is_dstorage_err {
-            let sig = if let Some(c) = dstorage_hex_re.captures(&combined) {
-                format!("dstorage:{}", c[1].to_ascii_lowercase())
-            } else if lower.contains("0x8007000d") {
-                "dstorage:0x8007000d".to_owned()
-            } else {
-                "dstorage:io_error".to_owned()
-            };
-            return (
-                "dstorage_corrupt".to_owned(),
-                sanitize_crash_sig(&sig).unwrap_or_else(|| "dstorage:io_error".to_owned()),
-            );
+    // 5. DirectStorage decompression / IO corruption (must match on the SAME non-warning line so
+    //    harmless DirectStorage info/warning lines never falsely trigger `dstorage_corrupt`)
+    if let Some(ds_line) = combined.lines().find(|line| {
+        let l = line.to_ascii_lowercase();
+        let mentions_ds = l.contains("dstorage") || l.contains("directstorage");
+        if !mentions_ds {
+            return false;
         }
+        let is_warn_only = (l.contains(" warn ") || l.starts_with("warn"))
+            && !l.contains("0x8007000d")
+            && !l.contains("0x8924")
+            && !l.contains("corrupt");
+        if is_warn_only {
+            return false;
+        }
+        l.contains("0x8007000d")
+            || l.contains("0x8924")
+            || l.contains("corrupt")
+            || l.contains("decompress")
+            || l.contains("failed")
+            || l.contains("error")
+    }) {
+        let ds_lower = ds_line.to_ascii_lowercase();
+        let sig = if let Some(c) = dstorage_hex_re.captures(ds_line) {
+            format!("dstorage:{}", c[1].to_ascii_lowercase())
+        } else if ds_lower.contains("0x8007000d") {
+            "dstorage:0x8007000d".to_owned()
+        } else {
+            "dstorage:io_error".to_owned()
+        };
+        return (
+            "dstorage_corrupt".to_owned(),
+            sanitize_crash_sig(&sig).unwrap_or_else(|| "dstorage:io_error".to_owned()),
+        );
     }
 
     // 6. Out of Memory / Commit Exhaustion
@@ -779,6 +823,15 @@ pub fn collect_session_exit_metrics(
                 .and_then(|p| std::fs::read_to_string(p).ok())
         });
 
+    let effective_exit_code = if exit_code.is_none()
+        && !killed_by_user
+        && log_indicates_clean_code_zero_exit(play_log_content.as_deref())
+    {
+        Some(0)
+    } else {
+        exit_code
+    };
+
     let mut metrics = if let Some(rec) = lab_run {
         let perf_source = match rec.performance.source.as_str() {
             "presentmon" | "log" | "none" => rec.performance.source.clone(),
@@ -808,7 +861,12 @@ pub fn collect_session_exit_metrics(
             peak_shared_vram_mb: rec.memory.peak_shared_vram_mb,
             peak_ram_mb: rec.memory.peak_private_commit_mb,
             peak_ws_mb: rec.memory.peak_working_set_mb,
-            exit_status: Some(classify_exit_status(exit_code, killed_by_user, dev_rem, dred)),
+            exit_status: Some(classify_exit_status(
+                effective_exit_code,
+                killed_by_user,
+                dev_rem,
+                dred,
+            )),
             dred_count: Some(dred),
             device_removed_count: Some(dev_rem),
             fatal_error_count: Some(fatal),
@@ -839,7 +897,12 @@ pub fn collect_session_exit_metrics(
             peak_shared_vram_mb: parsed.memory.peak_shared_vram_mb,
             peak_ram_mb: parsed.memory.peak_private_commit_mb,
             peak_ws_mb: parsed.memory.peak_working_set_mb,
-            exit_status: Some(classify_exit_status(exit_code, killed_by_user, dev_rem, dred)),
+            exit_status: Some(classify_exit_status(
+                effective_exit_code,
+                killed_by_user,
+                dev_rem,
+                dred,
+            )),
             dred_count: Some(dred),
             device_removed_count: Some(dev_rem),
             fatal_error_count: Some(fatal),
@@ -850,7 +913,12 @@ pub fn collect_session_exit_metrics(
         SessionExitMetrics {
             perf_source: Some("none".to_owned()),
             duration_secs: Some(wall_secs),
-            exit_status: Some(classify_exit_status(exit_code, killed_by_user, 0, 0)),
+            exit_status: Some(classify_exit_status(
+                effective_exit_code,
+                killed_by_user,
+                0,
+                0,
+            )),
             dred_count: Some(0),
             device_removed_count: Some(0),
             fatal_error_count: Some(0),
@@ -861,10 +929,7 @@ pub fn collect_session_exit_metrics(
     let dred = metrics.dred_count.unwrap_or(0);
     let dev_rem = metrics.device_removed_count.unwrap_or(0);
     let fatal = metrics.fatal_error_count.unwrap_or(0);
-    let is_crash = (!killed_by_user && exit_code != Some(0))
-        || dred > 0
-        || dev_rem > 0
-        || fatal > 0;
+    let is_crash = is_session_crash(effective_exit_code, killed_by_user, dred, dev_rem, fatal);
 
     if is_crash {
         let session_crashes = find_latest_crashes_log(victory_home, data_dir)
@@ -876,7 +941,7 @@ pub fn collect_session_exit_metrics(
             session_crashes.as_deref(),
             play_log_content.as_deref(),
             stderr_tail,
-            exit_code,
+            effective_exit_code,
             dred,
             dev_rem,
         );
@@ -928,11 +993,14 @@ pub fn build_authorized_game_exit_payload(
     payload.device_removed_count = metrics.device_removed_count;
     payload.fatal_error_count = metrics.fatal_error_count;
 
-    // Only emit crash_kind & crash_sig when the session actually crashed (omitted on clean exits).
-    let is_crash = payload.exit_status.as_deref() != Some("clean")
-        || payload.dred_count.unwrap_or(0) > 0
-        || payload.device_removed_count.unwrap_or(0) > 0
-        || payload.fatal_error_count.unwrap_or(0) > 0;
+    // Only emit crash_kind & crash_sig when the session actually crashed (omitted on clean exits
+    // with 0 DRED / 0 Device Removed / 0 fatal errors, and omitted whenever stopped by the user).
+    let is_killed = payload.exit_status.as_deref() == Some("killed");
+    let is_clean_zero = payload.exit_status.as_deref() == Some("clean")
+        && payload.dred_count.unwrap_or(0) == 0
+        && payload.device_removed_count.unwrap_or(0) == 0
+        && payload.fatal_error_count.unwrap_or(0) == 0;
+    let is_crash = !is_killed && !is_clean_zero;
     if is_crash {
         payload.crash_kind = metrics
             .crash_kind
@@ -1866,5 +1934,83 @@ mod tests {
         ] {
             assert!(v.get(key).is_some(), "missing expected key {key}");
         }
+    }
+
+    #[test]
+    fn clean_exit_with_dstorage_warning_is_never_tagged_as_crash() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs_dir = dir.path().join("logs");
+        std::fs::create_dir_all(&logs_dir).unwrap();
+        let log_path = logs_dir.join("minivi-play-20261203.log");
+        let log_text = concat!(
+            "2026-12-03T18:00:00Z INFO victory_dstorage: DirectStorage initialized\n",
+            "2026-12-03T18:00:12Z WARN victory_dstorage: DirectStorage staging queue warning (non-fatal, retrying)\n",
+            "2026-12-03T18:01:00Z INFO victory_gpu::host: 13.3 fps, 75.2 ms/frame (3.0 preparing; 69.0 on the GPU), 2450 draws/frame\n",
+            "2026-12-03T18:08:00Z INFO victory: ending process with bounded driver teardown code=0\n",
+        );
+        std::fs::write(&log_path, log_text).unwrap();
+
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+
+        // 1. Clean exit (code=0, 0 DRED, 0 Device Removed, 0 fatal) -> clean, NO crash_kind/crash_sig
+        let metrics = collect_session_exit_metrics(
+            dir.path(),
+            None,
+            now.saturating_sub(480),
+            now,
+            Some(0),
+            false,
+            None,
+            None,
+        );
+        assert_eq!(metrics.exit_status.as_deref(), Some("clean"));
+        assert_eq!(metrics.dred_count, Some(0));
+        assert_eq!(metrics.device_removed_count, Some(0));
+        assert_eq!(metrics.fatal_error_count, Some(0));
+        assert_eq!(metrics.crash_kind, None);
+        assert_eq!(metrics.crash_sig, None);
+
+        // 2. Bounded driver teardown code=0 even when exit_code is None -> still clean, NO crash_kind
+        let metrics_none = collect_session_exit_metrics(
+            dir.path(),
+            None,
+            now.saturating_sub(480),
+            now,
+            None,
+            false,
+            None,
+            None,
+        );
+        assert_eq!(metrics_none.exit_status.as_deref(), Some("clean"));
+        assert_eq!(metrics_none.crash_kind, None);
+        assert_eq!(metrics_none.crash_sig, None);
+
+        // 3. User-stopped run (`killed_by_user = true`) -> killed, NEVER crash_kind/crash_sig
+        let metrics_killed = collect_session_exit_metrics(
+            dir.path(),
+            None,
+            now.saturating_sub(480),
+            now,
+            Some(1),
+            true,
+            None,
+            None,
+        );
+        assert_eq!(metrics_killed.exit_status.as_deref(), Some("killed"));
+        assert_eq!(metrics_killed.crash_kind, None);
+        assert_eq!(metrics_killed.crash_sig, None);
+
+        let hw = sample_hw();
+        let mut cfg = LauncherConfig::default();
+        ensure_telemetry_install_id(&mut cfg);
+        cfg.telemetry_opt_in = Some(true);
+        let payload =
+            build_authorized_game_exit_payload(&cfg, &hw, "0.1.35", &metrics_killed).unwrap();
+        assert_eq!(payload.exit_status.as_deref(), Some("killed"));
+        assert_eq!(payload.crash_kind, None);
+        assert_eq!(payload.crash_sig, None);
     }
 }
