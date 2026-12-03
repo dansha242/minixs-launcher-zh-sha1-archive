@@ -20,11 +20,13 @@ use tauri_plugin_opener::OpenerExt;
 use tokio::sync::Mutex;
 
 use crate::config::{
-    build_play_args_with_prefix, build_storage_env, config_file_path, default_cache_dir,
-    default_data_dir, discover_save_folders, effective_env_prefix, ensure_builtin_profiles,
+    apply_launch_settings_to_config, build_play_args_with_prefix, build_storage_env,
+    config_file_path, default_cache_dir, default_data_dir, discover_save_folders,
+    effective_env_prefix, ensure_builtin_profiles, is_builtin_profile_id,
     is_minivi_or_launcher_exe_name, is_shader_cache_cold_for_build, load_config_from,
     normalize_perf_log_share_mode, sanitize_extra_vars, save_config_to, sync_victory_menu_file,
-    victory_home_dir, LaunchProfile, LaunchSettings, LauncherConfig, SaveFolderInfo,
+    update_custom_profile_in_config, victory_home_dir, LaunchProfile, LaunchSettings,
+    LauncherConfig, SaveFolderInfo,
 };
 use crate::hardware::{
     classify_preset_slug, classify_rt_mode, detect_hardware, is_portwatch_lab_profile,
@@ -314,12 +316,7 @@ async fn save_launch_settings(
 ) -> Result<LauncherConfig, String> {
     settings.extra_vars = sanitize_extra_vars(&settings.extra_vars);
     let mut cfg = state.config.lock().await;
-    cfg.launch_settings = settings.clone();
-    cfg.auto_settings_applied = true;
-    let active_pid = cfg.active_profile_id.clone();
-    if let Some(p) = cfg.profiles.iter_mut().find(|p| p.id == active_pid) {
-        p.settings = settings;
-    }
+    apply_launch_settings_to_config(&mut cfg, settings);
     save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
     Ok(cfg.clone())
 }
@@ -367,16 +364,24 @@ async fn create_profile(
 }
 
 #[tauri::command]
+async fn update_profile(
+    profile_id: String,
+    name: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<LauncherConfig, String> {
+    let mut cfg = state.config.lock().await;
+    update_custom_profile_in_config(&mut cfg, &profile_id, name.as_deref())?;
+    save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+    Ok(cfg.clone())
+}
+
+#[tauri::command]
 async fn delete_profile(
     profile_id: String,
     state: State<'_, AppState>,
 ) -> Result<LauncherConfig, String> {
     let mut cfg = state.config.lock().await;
-    if cfg.profiles.len() <= 1
-        || profile_id == "default"
-        || profile_id == PORTWATCH_LAB_PROFILE_ID
-        || profile_id == PORTWATCH_LAB_RT_PROFILE_ID
-    {
+    if cfg.profiles.len() <= 1 || is_builtin_profile_id(&profile_id) {
         return Err("Cannot delete a built-in profile.".to_owned());
     }
     cfg.profiles.retain(|p| p.id != profile_id);
@@ -1860,6 +1865,7 @@ pub fn run() {
             save_launch_settings,
             select_profile,
             create_profile,
+            update_profile,
             delete_profile,
             reset_to_recommended,
             set_input_mode_preference,

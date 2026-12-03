@@ -56,6 +56,8 @@ export const api = {
     invoke<LauncherConfig>("select_profile", { profileId }),
   createProfile: (name: string, description: string) =>
     invoke<LauncherConfig>("create_profile", { name, description }),
+  updateProfile: (profileId: string, name?: string | null) =>
+    invoke<LauncherConfig>("update_profile", { profileId, name: name ?? null }),
   deleteProfile: (profileId: string) =>
     invoke<LauncherConfig>("delete_profile", { profileId }),
   resetToRecommended: () => invoke<LauncherConfig>("reset_to_recommended"),

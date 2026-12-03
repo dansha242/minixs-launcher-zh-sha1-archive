@@ -644,6 +644,17 @@ export default function App() {
     }
   };
 
+  const handleUpdateProfile = async (profileId: string, name?: string | null) => {
+    try {
+      const config = await api.updateProfile(profileId, name ?? null);
+      setState((prev) => (prev ? { ...prev, config } : prev));
+      const updated = config.profiles.find((p) => p.id === profileId);
+      showToast(`Updated profile "${updated?.name ?? "Custom"}".`);
+    } catch (e) {
+      showToast(`Could not update profile: ${e}`);
+    }
+  };
+
   const handleDeleteProfile = async (profileId: string) => {
     try {
       const config = await api.deleteProfile(profileId);
@@ -1217,6 +1228,7 @@ export default function App() {
               }}
               onSelectProfile={handleSelectProfile}
               onCreateProfile={handleCreateProfile}
+              onUpdateProfile={handleUpdateProfile}
               onDeleteProfile={handleDeleteProfile}
               onResetRecommended={handleResetRecommended}
               onCopyCommand={(cmd) => {

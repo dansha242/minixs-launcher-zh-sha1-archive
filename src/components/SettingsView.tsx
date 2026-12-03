@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ChevronDown, ChevronRight, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, Save, Trash2 } from "lucide-react";
 
 import type {
   EnvOverride,
@@ -47,6 +47,7 @@ interface SettingsViewProps {
   onRefreshSaveFolders: () => void;
   onSelectProfile: (profileId: string) => void;
   onCreateProfile: (name: string, description: string) => void;
+  onUpdateProfile: (profileId: string, name?: string | null) => void;
   onDeleteProfile: (profileId: string) => void;
   onResetRecommended: () => void;
   onCopyCommand: (cmd: string) => void;
@@ -110,6 +111,7 @@ export function SettingsView({
   onRefreshSaveFolders,
   onSelectProfile,
   onCreateProfile,
+  onUpdateProfile,
   onDeleteProfile,
   onResetRecommended,
   onCopyCommand,
@@ -126,6 +128,9 @@ export function SettingsView({
   const [newVal, setNewVal] = useState("1");
   const [addingProfile, setAddingProfile] = useState(false);
   const [profileName, setProfileName] = useState("");
+  const [editingProfile, setEditingProfile] = useState(false);
+  const [editProfileName, setEditProfileName] = useState("");
+  const [updateTargetId, setUpdateTargetId] = useState("");
   const [endpointDraft, setEndpointDraft] = useState(reportEndpointUrl ?? "");
   const [feedDraft, setFeedDraft] = useState(releaseFeedUrl ?? "");
   const [telemetryEndpointDraft, setTelemetryEndpointDraft] = useState(telemetryEndpointUrl ?? "");
@@ -207,6 +212,18 @@ export function SettingsView({
     return parts.join(" ");
   })();
 
+  const isBuiltinProfile = (id: string) =>
+    id === "default" || id === "portwatch-lab" || id === "portwatch-lab-rt";
+  const isCustomProfile = !isBuiltinProfile(activeProfileId);
+  const customProfiles = profiles.filter((p) => !isBuiltinProfile(p.id));
+  const activeProfile = profiles.find((p) => p.id === activeProfileId) ?? null;
+  const settingsDifferFromActiveProfile = activeProfile
+    ? JSON.stringify(activeProfile.settings) !== JSON.stringify(settings)
+    : false;
+  const effectiveUpdateTargetId = customProfiles.some((p) => p.id === updateTargetId)
+    ? updateTargetId
+    : customProfiles[0]?.id ?? "";
+
   const isPortWatchLab =
     activeProfileId === "portwatch-lab" || activeProfileId === "portwatch-lab-rt";
   const isPortWatchRt = activeProfileId === "portwatch-lab-rt";
@@ -229,12 +246,15 @@ export function SettingsView({
           <h1 className="view-title">Settings</h1>
           <p className="view-sub">{recommendation.headline}</p>
         </div>
-        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
           <select
             aria-label="Active profile"
             className="select"
             value={activeProfileId}
-            onChange={(e) => onSelectProfile(e.target.value)}
+            onChange={(e) => {
+              setEditingProfile(false);
+              onSelectProfile(e.target.value);
+            }}
           >
             {profiles.map((p) => (
               <option key={p.id} value={p.id}>
@@ -242,16 +262,39 @@ export function SettingsView({
               </option>
             ))}
           </select>
-          <button type="button" className="btn" onClick={() => setAddingProfile((v) => !v)}>
+          {isCustomProfile && (
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                setAddingProfile(false);
+                setEditProfileName(activeProfile?.name ?? "");
+                setEditingProfile((v) => !v);
+              }}
+              title="Changes auto-save to this custom profile — click to rename or save explicitly"
+            >
+              <Save size={13} />
+              <span>Update Profile</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn"
+            onClick={() => {
+              setEditingProfile(false);
+              setAddingProfile((v) => !v);
+            }}
+          >
             New Profile
           </button>
-          {activeProfileId !== "default" &&
-            activeProfileId !== "portwatch-lab" &&
-            activeProfileId !== "portwatch-lab-rt" && (
+          {isCustomProfile && (
             <button
               type="button"
               className="icon-btn"
-              onClick={() => onDeleteProfile(activeProfileId)}
+              onClick={() => {
+                setEditingProfile(false);
+                onDeleteProfile(activeProfileId);
+              }}
               title="Delete active profile"
             >
               <Trash2 size={14} />
@@ -262,6 +305,98 @@ export function SettingsView({
           </button>
         </div>
       </div>
+
+      {!isCustomProfile && settingsDifferFromActiveProfile && (
+        <div
+          className="notice-strip warn"
+          style={{ flexWrap: "wrap", justifyContent: "space-between", gap: 8 }}
+        >
+          <span style={{ fontSize: 12 }}>
+            Built-in profile <strong>{activeProfile?.name}</strong> cannot be overwritten — your
+            tweaks apply to this session only.
+          </span>
+          <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+            {customProfiles.length > 0 && (
+              <>
+                <select
+                  aria-label="Custom profile to update"
+                  className="select"
+                  style={{ height: 26, fontSize: 11.5 }}
+                  value={effectiveUpdateTargetId}
+                  onChange={(e) => setUpdateTargetId(e.target.value)}
+                >
+                  {customProfiles.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ height: 26, padding: "0 9px", fontSize: 11.5 }}
+                  onClick={() => {
+                    if (effectiveUpdateTargetId) {
+                      onUpdateProfile(effectiveUpdateTargetId, null);
+                    }
+                  }}
+                >
+                  <Save size={12} />
+                  <span>Update Profile</span>
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              className="btn"
+              style={{ height: 26, padding: "0 9px", fontSize: 11.5 }}
+              onClick={() => setAddingProfile(true)}
+            >
+              Save as New
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              style={{ height: 26, padding: "0 9px", fontSize: 11.5 }}
+              onClick={() => onSelectProfile(activeProfileId)}
+            >
+              Revert
+            </button>
+          </div>
+        </div>
+      )}
+
+      {editingProfile && isCustomProfile && (
+        <div className="notice-strip">
+          <input
+            type="text"
+            className="input"
+            style={{ flex: 1 }}
+            placeholder="Custom profile name..."
+            value={editProfileName}
+            onChange={(e) => setEditProfileName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && editProfileName.trim()) {
+                onUpdateProfile(activeProfileId, editProfileName.trim());
+                setEditingProfile(false);
+              }
+            }}
+          />
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => {
+              onUpdateProfile(activeProfileId, editProfileName.trim() || null);
+              setEditingProfile(false);
+            }}
+          >
+            Save Changes
+          </button>
+          <button type="button" className="btn btn-ghost" onClick={() => setEditingProfile(false)}>
+            Cancel
+          </button>
+        </div>
+      )}
 
       {isPortWatchLab && (
         <div
@@ -295,30 +430,62 @@ export function SettingsView({
       )}
 
       {addingProfile && (
-        <div className="notice-strip">
-          <input
-            type="text"
-            className="input"
-            style={{ flex: 1 }}
-            placeholder="Name for new profile (copies current settings)..."
-            value={profileName}
-            onChange={(e) => setProfileName(e.target.value)}
-          />
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => {
-              if (!profileName.trim()) return;
-              onCreateProfile(profileName.trim(), "");
-              setProfileName("");
-              setAddingProfile(false);
-            }}
-          >
-            Save
-          </button>
-          <button type="button" className="btn btn-ghost" onClick={() => setAddingProfile(false)}>
-            Cancel
-          </button>
+        <div className="notice-strip" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            <input
+              type="text"
+              className="input"
+              style={{ flex: 1 }}
+              placeholder="Name for new profile (copies current settings)..."
+              value={profileName}
+              onChange={(e) => setProfileName(e.target.value)}
+            />
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => {
+                if (!profileName.trim()) return;
+                onCreateProfile(profileName.trim(), "");
+                setProfileName("");
+                setAddingProfile(false);
+              }}
+            >
+              Save New
+            </button>
+            <button type="button" className="btn btn-ghost" onClick={() => setAddingProfile(false)}>
+              Cancel
+            </button>
+          </div>
+          {customProfiles.length > 0 && (
+            <div style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 12, color: "var(--text-secondary)" }}>
+              <span>Or update an existing custom profile:</span>
+              <select
+                aria-label="Existing custom profile to overwrite"
+                className="select"
+                style={{ height: 26, fontSize: 12 }}
+                value={effectiveUpdateTargetId}
+                onChange={(e) => setUpdateTargetId(e.target.value)}
+              >
+                {customProfiles.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="btn"
+                style={{ height: 26, padding: "0 10px", fontSize: 12 }}
+                onClick={() => {
+                  if (!effectiveUpdateTargetId) return;
+                  onUpdateProfile(effectiveUpdateTargetId, null);
+                  setAddingProfile(false);
+                }}
+              >
+                Update Existing
+              </button>
+            </div>
+          )}
         </div>
       )}
 

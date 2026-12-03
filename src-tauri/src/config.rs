@@ -357,6 +357,57 @@ impl LauncherConfig {
     }
 }
 
+/// Returns `true` if `profile_id` is a protected built-in profile (`default`, `portwatch-lab`,
+/// `portwatch-lab-rt`) whose saved preset must never be overwritten by user edits.
+pub fn is_builtin_profile_id(profile_id: &str) -> bool {
+    profile_id == "default"
+        || profile_id == "portwatch-lab"
+        || profile_id == "portwatch-lab-rt"
+}
+
+/// Applies new launch settings to `cfg`:
+/// - Always updates `cfg.launch_settings` so the active session uses the new settings.
+/// - If the active profile is a custom profile, automatically saves the settings into it.
+/// - Never overwrites protected built-in profiles (`default`, `portwatch-lab`, `portwatch-lab-rt`).
+pub fn apply_launch_settings_to_config(cfg: &mut LauncherConfig, settings: LaunchSettings) {
+    cfg.launch_settings = settings.clone();
+    cfg.auto_settings_applied = true;
+    let active_pid = cfg.active_profile_id.clone();
+    if !is_builtin_profile_id(&active_pid) {
+        if let Some(p) = cfg.profiles.iter_mut().find(|p| p.id == active_pid) {
+            p.settings = settings;
+        }
+    }
+}
+
+/// Overwrites an existing custom profile's saved settings with `cfg.launch_settings` (and
+/// optionally renames it). Rejects protected built-in profiles (`default`, `portwatch-lab`,
+/// `portwatch-lab-rt`).
+pub fn update_custom_profile_in_config(
+    cfg: &mut LauncherConfig,
+    profile_id: &str,
+    new_name: Option<&str>,
+) -> std::result::Result<String, String> {
+    if is_builtin_profile_id(profile_id) {
+        return Err(
+            "Built-in profiles (Default and PortWatch Lab) cannot be overwritten — update a custom profile or create a new one."
+                .to_owned(),
+        );
+    }
+    let cleaned_name = new_name.map(|n| n.trim()).filter(|n| !n.is_empty());
+    let next_settings = cfg.launch_settings.clone();
+    let Some(profile) = cfg.profiles.iter_mut().find(|p| p.id == profile_id) else {
+        return Err("Custom profile not found.".to_owned());
+    };
+    if let Some(n) = cleaned_name {
+        profile.name = n.to_owned();
+    }
+    profile.settings = next_settings;
+    let final_name = profile.name.clone();
+    cfg.active_profile_id = profile.id.clone();
+    Ok(final_name)
+}
+
 /// Ensures built-in profiles (such as `portwatch-lab`) exist in `cfg.profiles` for both fresh
 /// installs and existing users upgrading from older launcher versions, inheriting the user's
 /// current input/storage preferences (`mouse_keyboard`, `cache_dir`, `data_dir`).
@@ -1300,5 +1351,91 @@ mod tests {
         let args = build_play_args(Path::new(r"D:\Title\sample_title.exe"), &s);
         assert!(args.contains(&"VICTORY_WAVE_WIDE=0".to_owned()));
         assert!(!args.iter().any(|a| a.contains("VICTORY_WAVE_WIDE=0=1")));
+    }
+
+    #[test]
+    fn protects_builtin_profiles_and_allows_updating_custom_profiles() {
+        let mut cfg = LauncherConfig::default();
+        cfg.profiles.push(LaunchProfile {
+            id: "portwatch-lab".to_owned(),
+            name: "PortWatch Lab".to_owned(),
+            description: "Lab".to_owned(),
+            settings: LaunchSettings {
+                resolution: "4k".to_owned(),
+                ..LaunchSettings::default()
+            },
+        });
+        cfg.profiles.push(LaunchProfile {
+            id: "portwatch-lab-rt".to_owned(),
+            name: "PortWatch Lab (RT On)".to_owned(),
+            description: "Lab RT".to_owned(),
+            settings: LaunchSettings {
+                resolution: "4k".to_owned(),
+                ray_tracing: true,
+                ..LaunchSettings::default()
+            },
+        });
+        cfg.profiles.push(LaunchProfile {
+            id: "profile-custom-1".to_owned(),
+            name: "My 1440p".to_owned(),
+            description: String::new(),
+            settings: LaunchSettings::default(),
+        });
+
+        // 1. Editing settings while on built-in `default` or `portwatch-lab` must NOT overwrite them
+        cfg.active_profile_id = "default".to_owned();
+        let mut tweaked = LaunchSettings::default();
+        tweaked.fps_limit = 60;
+        tweaked.ray_tracing = true;
+        apply_launch_settings_to_config(&mut cfg, tweaked.clone());
+        assert_eq!(cfg.launch_settings.fps_limit, 60);
+        assert_eq!(
+            cfg.profiles.iter().find(|p| p.id == "default").unwrap().settings.fps_limit,
+            1000
+        );
+
+        cfg.active_profile_id = "portwatch-lab".to_owned();
+        apply_launch_settings_to_config(&mut cfg, tweaked.clone());
+        assert!(!cfg
+            .profiles
+            .iter()
+            .find(|p| p.id == "portwatch-lab")
+            .unwrap()
+            .settings
+            .ray_tracing);
+
+        // 2. Explicit update_custom_profile_in_config must reject all built-in profiles
+        assert!(update_custom_profile_in_config(&mut cfg, "default", None).is_err());
+        assert!(update_custom_profile_in_config(&mut cfg, "portwatch-lab", None).is_err());
+        assert!(update_custom_profile_in_config(&mut cfg, "portwatch-lab-rt", None).is_err());
+
+        // 3. Explicit update saves current tweaked settings into existing custom profile & renames
+        let updated_name =
+            update_custom_profile_in_config(&mut cfg, "profile-custom-1", Some("My 60fps RT"))
+                .unwrap();
+        assert_eq!(updated_name, "My 60fps RT");
+        assert_eq!(cfg.active_profile_id, "profile-custom-1");
+        let custom = cfg
+            .profiles
+            .iter()
+            .find(|p| p.id == "profile-custom-1")
+            .unwrap();
+        assert_eq!(custom.name, "My 60fps RT");
+        assert_eq!(custom.settings.fps_limit, 60);
+        assert!(custom.settings.ray_tracing);
+
+        // 4. Further edits while custom profile is active automatically persist into it
+        let mut tweaked2 = custom.settings.clone();
+        tweaked2.fps_limit = 120;
+        apply_launch_settings_to_config(&mut cfg, tweaked2);
+        assert_eq!(
+            cfg.profiles
+                .iter()
+                .find(|p| p.id == "profile-custom-1")
+                .unwrap()
+                .settings
+                .fps_limit,
+            120
+        );
     }
 }
