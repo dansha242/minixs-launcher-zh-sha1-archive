@@ -1062,83 +1062,159 @@ pub fn set_lab_run_presentmon_note(
     Ok(())
 }
 
-/// Formats a clean, title-neutral, zero-PII objective Markdown report ready to paste into PortWatch Lab.
-pub fn build_objective_report_markdown(run: &LabRunRecord) -> String {
-    let fmt_opt_f = |v: Option<f64>, unit: &str| {
-        v.map(|x| format!("{x:.2}{unit}"))
-            .unwrap_or_else(|| "N/A".to_owned())
-    };
-    let fmt_opt_u = |v: Option<u64>, unit: &str| {
-        v.map(|x| format!("{x}{unit}"))
-            .unwrap_or_else(|| "N/A".to_owned())
-    };
-    let preset_label = if run.preset == "portwatch-rt" {
-        "PortWatch Lab (RT On)"
+fn mb_to_gb_1dp(mb: Option<u64>) -> Option<f64> {
+    mb.map(|v| ((v as f64 / 1024.0) * 10.0).round() / 10.0)
+}
+
+fn portwatch_crashes_count(run: &LabRunRecord) -> u64 {
+    let explicit = run
+        .stability
+        .device_removed_count
+        .max(run.stability.fatal_error_count);
+    if explicit > 0 {
+        return explicit;
+    }
+    if run.stability.dred_count > 0
+        || run
+            .stability
+            .exit_code
+            .is_some_and(|code| code != 0)
+    {
+        1
     } else {
-        "PortWatch Lab (Normal)"
+        0
+    }
+}
+
+fn portwatch_vram_out(run: &LabRunRecord) -> bool {
+    let spilled = run.memory.peak_shared_vram_mb.unwrap_or(0) >= 1024;
+    let over_budget = match (
+        run.memory.peak_dedicated_vram_mb,
+        run.memory.min_dxgi_budget_mb,
+    ) {
+        (Some(used), Some(budget)) if budget > 0 => used >= budget,
+        _ => false,
     };
-    let duration_str = run
+    let near_physical = match (run.memory.peak_dedicated_vram_mb, run.hardware.vram_gb) {
+        (Some(used), gb) if gb > 0 => used >= gb.saturating_mul(960),
+        _ => false,
+    };
+    spilled || over_budget || near_physical
+}
+
+fn portwatch_ram_out(run: &LabRunRecord) -> bool {
+    if run.hardware.ram_gb == 0 {
+        return false;
+    }
+    let commit_high = run
+        .memory
+        .peak_private_commit_mb
+        .is_some_and(|pc| pc >= run.hardware.ram_gb.saturating_mul(950));
+    let ws_high = run
+        .memory
+        .peak_working_set_mb
+        .is_some_and(|ws| ws >= run.hardware.ram_gb.saturating_mul(900));
+    commit_high || ws_high
+}
+
+/// Formats a clean, title-neutral, zero-PII PortWatch Lab report aligned 1:1 with the exact
+/// sections, field names, and units on `https://portwatch-vi.xyz/lab/#report`.
+pub fn build_objective_report_markdown(run: &LabRunRecord) -> String {
+    let fmt_opt_f1 = |v: Option<f64>| {
+        v.map(|x| format!("{x:.1}"))
+            .unwrap_or_else(|| "N/A".to_owned())
+    };
+    let version: String = run
+        .settings_summary
+        .minivi_version
+        .trim()
+        .chars()
+        .take(60)
+        .collect();
+    let native_1440 =
+        run.settings.console_profile == "series-x" && run.settings.resolution == "4k";
+    let upscaler_slug = match run.settings.upscaler.as_str() {
+        "dlss" if run.settings.dlss_mode == "quality" => "dlss",
+        "fsr" => "fsr",
+        "dlss" => "dlss (non-Quality!)",
+        _ => "none (fails rule!)",
+    };
+    let frame_gen_slug = if run.settings.frame_gen == "off" && !run.settings.frame_gen_ready {
+        "none"
+    } else {
+        "enabled (fails rule!)"
+    };
+    let rt_slug = if run.settings.ray_tracing || run.preset == "portwatch-rt" {
+        "on"
+    } else {
+        "off"
+    };
+    let minutes = run
         .performance
         .session_duration_secs
-        .map(|s| format!("{:.0}s", s.round()))
-        .unwrap_or_else(|| "N/A".to_owned());
+        .map(|s| (s / 60.0).round().max(0.0) as u64);
+    let crashes = portwatch_crashes_count(run);
+    let fps_low = run.performance.p1_low_fps.or(run.performance.min_fps);
+    let vram_gb = mb_to_gb_1dp(run.memory.peak_dedicated_vram_mb);
+    let ram_gb = mb_to_gb_1dp(
+        run.memory
+            .peak_working_set_mb
+            .or(run.memory.peak_private_commit_mb),
+    );
+    let vram_out = portwatch_vram_out(run);
+    let ram_out = portwatch_ram_out(run);
+
+    let shots_4k = run
+        .attachments
+        .screenshots
+        .iter()
+        .filter(|s| s.is_4k_evidence)
+        .count();
 
     format!(
-        "## PortWatch Lab Objective Run Report\n\
-        - **Preset:** {preset_label}\n\
-        - **MiniVI Build:** `{minivi}` (Launcher `v{launcher}`)\n\
+        "## PortWatch Lab Report (portwatch-vi.xyz/lab/#report)\n\
         \n\
-        ### Hardware\n\
-        - **GPU:** {gpu} ({vram} GB VRAM)\n\
-        - **Driver:** {driver}\n\
-        - **CPU:** {cpu}\n\
-        - **RAM:** {ram} GB\n\
-        - **OS:** {os}\n\
+        ### 1. What you tested\n\
+        - **Build (`build`):** MiniVI\n\
+        - **Version (`version`):** `{version}`\n\
+        - **PC:** {gpu} ({hw_vram} GB) · {cpu} · {hw_ram} GB RAM · {os} · Driver {driver}\n\
         \n\
-        ### Settings\n\
-        - **Console Profile:** `{console}`\n\
-        - **Resolution:** {res}\n\
-        - **Upscaler:** {upscaler}\n\
-        - **Frame Generation:** {fg}\n\
-        - **Ray Tracing:** {rt}\n\
+        ### 2. Your settings (Rule Verification)\n\
+        - **1440p -> 4K (`native1440`):** `{native_1440}`\n\
+        - **Upscaler (`upscaler`):** `{upscaler_slug}` ({upscaler_label})\n\
+        - **Frame generation (`frameGen`):** `{frame_gen_slug}`\n\
+        - **Ray tracing (`rt`):** `{rt_slug}`\n\
         \n\
-        ### Performance ({perf_src})\n\
-        - **Session Duration:** {duration}\n\
-        - **FPS (Avg / 1% Low / Min / Max):** {avg_fps} / {p1_low} / {min_fps} / {max_fps}\n\
-        - **Avg Frametime:** {ft}\n\
-        - **GPU Busy:** {gpu_ms}\n\
-        - **CPU Submit:** {cpu_ms}\n\
-        - **Copy Back:** {copy_ms}\n\
-        - **Avg Draws / Frame:** {draws}\n\
+        ### 3. Playtime & stability\n\
+        - **Time played (`minutes`):** {minutes_str}\n\
+        - **Crashes (`crashes`):** {crashes}\n\
+        - **How far it got (`reached`):** *(select manually: none / loads / boots / menu / world / playable)*\n\
         \n\
-        ### Memory\n\
-        - **Peak Dedicated VRAM / Min DXGI Budget:** {peak_vram} / {min_budget}\n\
-        - **Peak Shared VRAM:** {peak_shared}\n\
-        - **Private Commit (First / Last / Peak):** {first_pc} / {last_pc} / {peak_pc}\n\
-        - **Peak Working Set:** {peak_ws}\n\
+        ### 4. Frame rate ({perf_src})\n\
+        - **Average (`fps.avg`):** {fps_avg} fps\n\
+        - **Lowest / 1% Low (`fps.low`):** {fps_low} fps\n\
+        - **Highest (`fps.max`):** {fps_max} fps\n\
+        - **Frame-time log (PresentMon CSV, 4x weight):** {pm_status}\n\
         \n\
-        ### Stability\n\
-        - **Exit Status:** {exit_status}\n\
-        - **DRED / Device Removed / Fatal Errors:** {dred} / {dev_rem} / {fatal}\n\
+        ### 5. Memory (GB)\n\
+        - **Video memory used (`vramUsed`):** {vram_used} GB\n\
+        - **Ran out of video memory (`vramOut`):** `{vram_out}`\n\
+        - **RAM used by the game (`ramUsed`):** {ram_used} GB\n\
+        - **RAM was full (`ramOut`):** `{ram_out}`\n\
         \n\
-        ### Evidence Readiness\n\
-        - **4K Evidence (3840x2160 +/-3%):** {ev_4k}\n\
-        - **PresentMon CSV (>=60s & >=300 frames):** {pm_ready}\n\
-        \n\
-        > Note: Subjective ratings (visual fidelity, audio quality, playability) are intentionally omitted for the tester to fill in manually.\n",
-        minivi = run.settings_summary.minivi_version,
-        launcher = run.launcher_version,
+        ### 6. Evidence & manual fields\n\
+        - **4K Evidence (`3840x2160` +/-3% for `#evidence`):** {ev_4k}\n\
+        - **Manual-only on PortWatch:** `reached`, `picture` (0-100% fidelity), `features`, and `note` (max 500 chars).\n",
         gpu = run.hardware.gpu,
-        vram = run.hardware.vram_gb,
-        driver = run.hardware.driver.as_deref().unwrap_or("Unknown"),
+        hw_vram = run.hardware.vram_gb,
         cpu = run.hardware.cpu,
-        ram = run.hardware.ram_gb,
+        hw_ram = run.hardware.ram_gb,
         os = run.hardware.os,
-        console = run.settings_summary.console,
-        res = run.settings_summary.resolution,
-        upscaler = run.settings_summary.upscaler,
-        fg = run.settings_summary.frame_gen,
-        rt = run.settings_summary.ray_tracing,
+        driver = run.hardware.driver.as_deref().unwrap_or("Unknown"),
+        upscaler_label = run.settings_summary.upscaler,
+        minutes_str = minutes
+            .map(|m| format!("{m} min"))
+            .unwrap_or_else(|| "N/A".to_owned()),
         perf_src = if run.performance.source == "presentmon" {
             "PresentMon CSV"
         } else if run.performance.source == "log" {
@@ -1146,40 +1222,24 @@ pub fn build_objective_report_markdown(run: &LabRunRecord) -> String {
         } else {
             "Unavailable"
         },
-        duration = duration_str,
-        avg_fps = fmt_opt_f(run.performance.avg_fps, ""),
-        p1_low = fmt_opt_f(run.performance.p1_low_fps, ""),
-        min_fps = fmt_opt_f(run.performance.min_fps, ""),
-        max_fps = fmt_opt_f(run.performance.max_fps, ""),
-        ft = fmt_opt_f(run.performance.avg_frametime_ms, " ms"),
-        gpu_ms = fmt_opt_f(run.performance.gpu_busy_ms, " ms"),
-        cpu_ms = fmt_opt_f(run.performance.cpu_submit_ms, " ms"),
-        copy_ms = fmt_opt_f(run.performance.copy_back_ms, " ms"),
-        draws = run
-            .performance
-            .avg_draws_per_frame
-            .map(|d| format!("{d:.0}"))
-            .unwrap_or_else(|| "N/A".to_owned()),
-        peak_vram = fmt_opt_u(run.memory.peak_dedicated_vram_mb, " MB"),
-        min_budget = fmt_opt_u(run.memory.min_dxgi_budget_mb, " MB"),
-        peak_shared = fmt_opt_u(run.memory.peak_shared_vram_mb, " MB"),
-        first_pc = fmt_opt_u(run.memory.first_private_commit_mb, " MB"),
-        last_pc = fmt_opt_u(run.memory.last_private_commit_mb, " MB"),
-        peak_pc = fmt_opt_u(run.memory.peak_private_commit_mb, " MB"),
-        peak_ws = fmt_opt_u(run.memory.peak_working_set_mb, " MB"),
-        exit_status = run.stability.exit_status,
-        dred = run.stability.dred_count,
-        dev_rem = run.stability.device_removed_count,
-        fatal = run.stability.fatal_error_count,
-        ev_4k = if run.attachments.has_4k_evidence {
-            "Ready"
+        fps_avg = fmt_opt_f1(run.performance.avg_fps),
+        fps_low = fmt_opt_f1(fps_low),
+        fps_max = fmt_opt_f1(run.performance.max_fps),
+        pm_status = if run.attachments.presentmon_ready {
+            format!(
+                "Ready ({:.1}s, {} frames — upload CSV file directly on PortWatch)",
+                run.attachments.presentmon_duration_secs.unwrap_or(0.0),
+                run.attachments.presentmon_valid_frames.unwrap_or(0)
+            )
         } else {
-            "Not detected"
+            "Not ready (<60s or not attached)".to_owned()
         },
-        pm_ready = if run.attachments.presentmon_ready {
-            "Ready"
+        vram_used = fmt_opt_f1(vram_gb),
+        ram_used = fmt_opt_f1(ram_gb),
+        ev_4k = if run.attachments.has_4k_evidence {
+            format!("3840x2160 OK ({shots_4k} shot(s))")
         } else {
-            "Not attached / <60s"
+            "Not 4K / not captured".to_owned()
         },
     )
 }
@@ -1272,5 +1332,107 @@ ERROR victory_gpu::host::dred: DRED auto-breadcrumb report captured after DXGI_E
         assert!(!is_4k_evidence_resolution(3600, 2160)); // >3% off -> rejected
         assert!(!is_4k_evidence_resolution(2560, 1440));
         assert!(!is_4k_evidence_resolution(1920, 1080));
+    }
+
+    #[test]
+    fn formats_portwatch_report_with_gb_minutes_crashes_and_rule_checks() {
+        let mut settings = LaunchSettings::default();
+        settings.console_profile = "series-x".to_owned();
+        settings.resolution = "4k".to_owned();
+        settings.upscaler = "dlss".to_owned();
+        settings.dlss_mode = "quality".to_owned();
+        settings.frame_gen = "off".to_owned();
+        settings.ray_tracing = true;
+
+        let run = LabRunRecord {
+            id: "lab-test".to_owned(),
+            started_at: 1000,
+            ended_at: Some(1498),
+            preset: "portwatch-rt".to_owned(),
+            launcher_version: "0.1.35".to_owned(),
+            minivi_version: "v2026.12.03.07".to_owned(),
+            settings,
+            log_path: None,
+            screenshot_dir: String::new(),
+            presentmon_csv_path: Some("presentmon.csv".to_owned()),
+            presentmon_note: None,
+            hardware: LabHardwareMetrics {
+                gpu: "NVIDIA GeForce RTX 4060 Ti".to_owned(),
+                vram_gb: 8,
+                cpu: "13th Gen Intel Core i7-13700F".to_owned(),
+                ram_gb: 32,
+                os: "Windows 11".to_owned(),
+                driver: Some("621.24.0".to_owned()),
+            },
+            settings_summary: LabSettingsSummary {
+                minivi_version: "v2026.12.03.07".to_owned(),
+                console: "series-x".to_owned(),
+                resolution: "4K (3840x2160)".to_owned(),
+                upscaler: "DLSS Quality".to_owned(),
+                frame_gen: "Off".to_owned(),
+                ray_tracing: "HW-RT".to_owned(),
+            },
+            performance: LabPerformanceMetrics {
+                source: "presentmon".to_owned(),
+                session_duration_secs: Some(497.7),
+                avg_fps: Some(7.43),
+                p1_low_fps: Some(1.2),
+                min_fps: Some(0.2),
+                max_fps: Some(60.0),
+                avg_frametime_ms: Some(134.6),
+                gpu_busy_ms: Some(131.1),
+                cpu_submit_ms: Some(0.4),
+                copy_back_ms: Some(18.7),
+                avg_draws_per_frame: Some(8444.0),
+                sample_count: 3697,
+            },
+            memory: LabMemoryMetrics {
+                peak_dedicated_vram_mb: Some(7571),
+                min_dxgi_budget_mb: Some(5607),
+                peak_shared_vram_mb: Some(6739),
+                first_private_commit_mb: Some(8634),
+                last_private_commit_mb: Some(26455),
+                peak_private_commit_mb: Some(27169),
+                peak_working_set_mb: Some(21144),
+            },
+            stability: LabStabilityMetrics {
+                exit_status: "Clean Exit (0)".to_owned(),
+                exit_code: Some(0),
+                dred_count: 0,
+                device_removed_count: 0,
+                fatal_error_count: 0,
+                total_error_lines: 0,
+            },
+            attachments: LabAttachments {
+                screenshots: vec![LabScreenshotItem {
+                    name: "shot.png".to_owned(),
+                    path: "shot.png".to_owned(),
+                    width: 3840,
+                    height: 2160,
+                    is_4k_evidence: true,
+                    modified_epoch_secs: 1200,
+                }],
+                has_4k_evidence: true,
+                presentmon_duration_secs: Some(497.7),
+                presentmon_valid_frames: Some(3697),
+                presentmon_ready: true,
+            },
+        };
+
+        let md = build_objective_report_markdown(&run);
+        assert!(md.contains("`v2026.12.03.07`"));
+        assert!(md.contains("`native1440`):** `true`"));
+        assert!(md.contains("`upscaler`):** `dlss`"));
+        assert!(md.contains("`frameGen`):** `none`"));
+        assert!(md.contains("`rt`):** `on`"));
+        assert!(md.contains("8 min"));
+        assert!(md.contains("`crashes`):** 0"));
+        assert!(md.contains("`fps.avg`):** 7.4 fps"));
+        assert!(md.contains("`fps.low`):** 1.2 fps"));
+        assert!(md.contains("`vramUsed`):** 7.4 GB"));
+        assert!(md.contains("`vramOut`):** `true`"));
+        assert!(md.contains("`ramUsed`):** 20.6 GB"));
+        assert!(md.contains("`ramOut`):** `false`"));
+        assert!(md.contains("3840x2160 OK"));
     }
 }

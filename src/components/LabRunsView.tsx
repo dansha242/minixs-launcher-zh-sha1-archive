@@ -1,7 +1,11 @@
 import { useEffect, useState } from "react";
 import {
+  AlertTriangle,
   Check,
+  ChevronDown,
+  ChevronRight,
   Copy,
+  ExternalLink,
   FileSpreadsheet,
   FolderOpen,
   RefreshCw,
@@ -9,6 +13,8 @@ import {
 } from "lucide-react";
 
 import type { LabRunRecord } from "../types/launcher";
+
+const PORTWATCH_REPORT_URL = "https://portwatch-vi.xyz/lab/#report";
 
 interface LabRunsViewProps {
   runs: LabRunRecord[];
@@ -18,6 +24,7 @@ interface LabRunsViewProps {
   onRevealPresentmon: (csvPath: string | null) => void;
   onCopyObjectiveReport: (runId: string) => Promise<void>;
   onOpenScreenshotsFolder: () => void;
+  onOpenExternalUrl: (url: string) => void;
   onDeleteRun: (runId: string) => void;
 }
 
@@ -31,22 +38,109 @@ function formatEpoch(secs: number): string {
   });
 }
 
-function formatDuration(secs: number | null): string {
-  if (secs == null || !Number.isFinite(secs)) return "N/A";
-  const s = Math.max(0, Math.round(secs));
-  const m = Math.floor(s / 60);
-  const rem = s % 60;
-  return m > 0 ? `${m}m ${rem}s` : `${rem}s`;
+function mbToGb1(mb: number | null): string | null {
+  if (mb == null || !Number.isFinite(mb)) return null;
+  return (mb / 1024).toFixed(1);
 }
 
-function fmtNum(v: number | null, suffix = "", digits = 1): string {
-  if (v == null || !Number.isFinite(v)) return "N/A";
-  return `${v.toFixed(digits)}${suffix}`;
+function fmt1(v: number | null): string | null {
+  if (v == null || !Number.isFinite(v)) return null;
+  return v.toFixed(1);
 }
 
 function fmtInt(v: number | null, suffix = ""): string {
   if (v == null || !Number.isFinite(v)) return "N/A";
   return `${Math.round(v)}${suffix}`;
+}
+
+function computePortWatchFields(run: LabRunRecord) {
+  const version = run.settings_summary.minivi_version.trim().slice(0, 60);
+  const native1440 =
+    run.settings.console_profile === "series-x" && run.settings.resolution === "4k";
+
+  const upscalerOk =
+    (run.settings.upscaler === "dlss" && run.settings.dlss_mode === "quality") ||
+    run.settings.upscaler === "fsr";
+  const upscalerSlug =
+    run.settings.upscaler === "dlss" && run.settings.dlss_mode === "quality"
+      ? "dlss"
+      : run.settings.upscaler === "fsr"
+      ? "fsr"
+      : "none";
+  const upscalerLabel =
+    upscalerSlug === "dlss"
+      ? "DLSS, on Quality"
+      : upscalerSlug === "fsr"
+      ? "FSR, on Quality"
+      : `${run.settings_summary.upscaler} (fails rule — must be Quality)`;
+
+  const frameGenOk = run.settings.frame_gen === "off" && !run.settings.frame_gen_ready;
+  const rtOn = run.settings.ray_tracing || run.preset === "portwatch-rt";
+
+  const minutes =
+    run.performance.session_duration_secs != null &&
+    Number.isFinite(run.performance.session_duration_secs)
+      ? Math.max(0, Math.round(run.performance.session_duration_secs / 60))
+      : null;
+
+  const explicitCrashes = Math.max(
+    run.stability.device_removed_count,
+    run.stability.fatal_error_count
+  );
+  const crashes =
+    explicitCrashes > 0
+      ? explicitCrashes
+      : run.stability.dred_count > 0 ||
+        (run.stability.exit_code != null && run.stability.exit_code !== 0)
+      ? 1
+      : 0;
+
+  const fpsAvg = fmt1(run.performance.avg_fps);
+  const fpsLow = fmt1(run.performance.p1_low_fps ?? run.performance.min_fps);
+  const fpsMax = fmt1(run.performance.max_fps);
+
+  const vramUsedGb = mbToGb1(run.memory.peak_dedicated_vram_mb);
+  const ramMb = run.memory.peak_working_set_mb ?? run.memory.peak_private_commit_mb;
+  const ramUsedGb = mbToGb1(ramMb);
+
+  const vramOut =
+    (run.memory.peak_shared_vram_mb ?? 0) >= 1024 ||
+    (run.memory.peak_dedicated_vram_mb != null &&
+      run.memory.min_dxgi_budget_mb != null &&
+      run.memory.min_dxgi_budget_mb > 0 &&
+      run.memory.peak_dedicated_vram_mb >= run.memory.min_dxgi_budget_mb) ||
+    (run.memory.peak_dedicated_vram_mb != null &&
+      run.hardware.vram_gb > 0 &&
+      run.memory.peak_dedicated_vram_mb >= run.hardware.vram_gb * 960);
+
+  const ramOut =
+    run.hardware.ram_gb > 0 &&
+    ((run.memory.peak_private_commit_mb != null &&
+      run.memory.peak_private_commit_mb >= run.hardware.ram_gb * 950) ||
+      (run.memory.peak_working_set_mb != null &&
+        run.memory.peak_working_set_mb >= run.hardware.ram_gb * 900));
+
+  const allRulesOk = native1440 && upscalerOk && frameGenOk;
+
+  return {
+    version,
+    native1440,
+    upscalerOk,
+    upscalerSlug,
+    upscalerLabel,
+    frameGenOk,
+    rtOn,
+    minutes,
+    crashes,
+    fpsAvg,
+    fpsLow,
+    fpsMax,
+    vramUsedGb,
+    ramUsedGb,
+    vramOut,
+    ramOut,
+    allRulesOk,
+  };
 }
 
 export function LabRunsView({
@@ -57,11 +151,13 @@ export function LabRunsView({
   onRevealPresentmon,
   onCopyObjectiveReport,
   onOpenScreenshotsFolder,
+  onOpenExternalUrl,
   onDeleteRun,
 }: LabRunsViewProps) {
   const [selectedId, setSelectedId] = useState<string>(() => runs[0]?.id ?? "");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [copiedReport, setCopiedReport] = useState(false);
+  const [rawDetailsOpen, setRawDetailsOpen] = useState(false);
 
   useEffect(() => {
     if (runs.length === 0) {
@@ -72,8 +168,9 @@ export function LabRunsView({
   }, [runs, selectedId]);
 
   const selected = runs.find((r) => r.id === selectedId) ?? runs[0] ?? null;
+  const pw = selected ? computePortWatchFields(selected) : null;
 
-  const copyField = async (key: string, value: string) => {
+  const copyRaw = async (key: string, value: string | null) => {
     if (!value || value === "N/A") return;
     try {
       await navigator.clipboard.writeText(value);
@@ -84,28 +181,51 @@ export function LabRunsView({
     }
   };
 
-  const renderField = (key: string, label: string, value: string, mono = false) => {
+  const renderField = (
+    key: string,
+    label: string,
+    displayValue: string,
+    opts?: {
+      copyValue?: string | null;
+      mono?: boolean;
+      badge?: { text: string; tone: "ok" | "warn" | "err" | "neutral" };
+    }
+  ) => {
     const isCopied = copiedKey === key;
-    const canCopy = value !== "N/A" && value.trim().length > 0;
+    const rawToCopy = opts?.copyValue !== undefined ? opts.copyValue : displayValue;
+    const canCopy = Boolean(rawToCopy && rawToCopy !== "N/A" && rawToCopy.trim().length > 0);
     return (
       <div key={key} className="lab-field-row">
         <span className="lab-field-label">{label}</span>
         <div className="lab-field-right">
-          <span className={`lab-field-value ${mono ? "mono" : ""}`}>{value}</span>
-          <button
-            type="button"
-            className="icon-btn lab-copy-btn"
-            disabled={!canCopy}
-            onClick={() => copyField(key, value)}
-            title={canCopy ? `Copy ${label}` : "No value to copy"}
-            aria-label={`Copy ${label}`}
-          >
-            {isCopied ? (
-              <Check size={13} strokeWidth={1.75} style={{ color: "var(--ok)" }} />
-            ) : (
-              <Copy size={13} strokeWidth={1.5} />
-            )}
-          </button>
+          {opts?.badge && (
+            <span
+              className={`lab-badge ${
+                opts.badge.tone === "neutral" ? "" : opts.badge.tone
+              }`}
+            >
+              {opts.badge.tone === "ok" && <Check size={11} strokeWidth={2} />}
+              {opts.badge.tone === "warn" && <AlertTriangle size={11} strokeWidth={2} />}
+              <span>{opts.badge.text}</span>
+            </span>
+          )}
+          <span className={`lab-field-value ${opts?.mono ? "mono" : ""}`}>{displayValue}</span>
+          {opts?.copyValue !== null && (
+            <button
+              type="button"
+              className="icon-btn lab-copy-btn"
+              disabled={!canCopy}
+              onClick={() => copyRaw(key, rawToCopy ?? null)}
+              title={canCopy ? `Copy "${rawToCopy}"` : "No value to copy"}
+              aria-label={`Copy ${label}`}
+            >
+              {isCopied ? (
+                <Check size={13} strokeWidth={1.75} style={{ color: "var(--ok)" }} />
+              ) : (
+                <Copy size={13} strokeWidth={1.5} />
+              )}
+            </button>
+          )}
         </div>
       </div>
     );
@@ -138,7 +258,7 @@ export function LabRunsView({
             <div style={{ padding: "18px 14px", fontSize: 12.5, color: "var(--text-secondary)" }}>
               No PortWatch Lab runs recorded yet. Select the{" "}
               <strong>PortWatch Lab Report</strong> (or <strong>RT On</strong>) profile on Play and
-              launch to automatically log objective telemetry here.
+              launch to automatically log PortWatch-ready values here.
             </div>
           ) : (
             runs.map((run) => {
@@ -158,14 +278,14 @@ export function LabRunsView({
                   <div className="lab-run-top">
                     <span className="mono lab-run-ver">{run.settings_summary.minivi_version}</span>
                     <span className={`lab-badge ${isRt ? "warn" : ""}`}>
-                      {isRt ? "RT On" : "Normal"}
+                      {isRt ? "RT On" : "RT Off"}
                     </span>
                   </div>
                   <div className="lab-run-meta mono">
                     <span>{formatEpoch(run.started_at)}</span>
                     <span>
                       {run.performance.avg_fps != null
-                        ? `${run.performance.avg_fps.toFixed(1)} FPS`
+                        ? `${run.performance.avg_fps.toFixed(1)} fps`
                         : run.ended_at == null
                         ? "Running"
                         : "No FPS"}
@@ -173,18 +293,18 @@ export function LabRunsView({
                   </div>
                   <div className="lab-run-badges">
                     {crashTotal > 0 && (
-                      <span className="lab-badge err mono">{crashTotal} crash/err</span>
-                    )}
-                    {run.attachments.has_4k_evidence && (
-                      <span className="lab-badge ok">
-                        <Check size={11} strokeWidth={1.75} />
-                        <span>4K Evidence Ready</span>
-                      </span>
+                      <span className="lab-badge err mono">{crashTotal} crash</span>
                     )}
                     {run.attachments.presentmon_ready && (
                       <span className="lab-badge ok">
                         <Check size={11} strokeWidth={1.75} />
-                        <span>PresentMon Ready</span>
+                        <span>PresentMon CSV</span>
+                      </span>
+                    )}
+                    {run.attachments.has_4k_evidence && (
+                      <span className="lab-badge ok">
+                        <Check size={11} strokeWidth={1.75} />
+                        <span>3840x2160 OK</span>
                       </span>
                     )}
                   </div>
@@ -195,15 +315,22 @@ export function LabRunsView({
         </div>
       </aside>
 
-      {/* Right Detail Column: Full Objective Report Sheet */}
+      {/* Right Detail Column: 1:1 PortWatch Lab Form Sheet */}
       <section className="lab-detail-pane">
-        {!selected ? (
+        {!selected || !pw ? (
           <div className="lab-empty-detail">
-            <h2 style={{ margin: 0, fontSize: 16 }}>PortWatch Lab Objective Reports</h2>
-            <p style={{ margin: "6px 0 0", maxWidth: 480, color: "var(--text-secondary)", fontSize: 13 }}>
-              Every launch using a PortWatch Lab preset (Normal or RT-On) automatically records
-              hardware specs, settings, performance timings, VRAM &amp; commit telemetry, stability
-              counters, and 4K evidence screenshots here for one-click submission.
+            <h2 style={{ margin: 0, fontSize: 16 }}>PortWatch Lab Report Sheet</h2>
+            <p
+              style={{
+                margin: "6px 0 0",
+                maxWidth: 500,
+                color: "var(--text-secondary)",
+                fontSize: 13,
+              }}
+            >
+              Every launch using a PortWatch Lab preset records fields aligned 1:1 with{" "}
+              <span className="mono">portwatch-vi.xyz/lab/#report</span> — including PresentMon
+              CSVs, 1% Low FPS, VRAM &amp; RAM in GB, and 4K evidence verification.
             </p>
           </div>
         ) : (
@@ -211,26 +338,39 @@ export function LabRunsView({
             <div className="view-head">
               <div>
                 <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                  <h2 className="view-title mono">{selected.settings_summary.minivi_version}</h2>
-                  <span className={`lab-badge ${selected.preset === "portwatch-rt" ? "warn" : ""}`}>
-                    {selected.preset === "portwatch-rt" ? "PortWatch RT On" : "PortWatch Normal"}
+                  <h2 className="view-title mono">{pw.version}</h2>
+                  <span className={`lab-badge ${pw.rtOn ? "warn" : ""}`}>
+                    {pw.rtOn ? "RT On (Series X)" : "RT Off"}
                   </span>
-                  {selected.attachments.has_4k_evidence && (
-                    <span className="lab-badge ok">
-                      <Check size={12} strokeWidth={1.75} />
-                      <span>4K Evidence Ready</span>
-                    </span>
-                  )}
+                  <span className={`lab-badge ${pw.allRulesOk ? "ok" : "err"}`}>
+                    {pw.allRulesOk ? (
+                      <>
+                        <Check size={12} strokeWidth={1.75} />
+                        <span>1440p-&gt;4K Rule OK</span>
+                      </>
+                    ) : (
+                      <>
+                        <AlertTriangle size={12} strokeWidth={1.75} />
+                        <span>Rule Check Failed</span>
+                      </>
+                    )}
+                  </span>
                   {selected.attachments.presentmon_ready && (
                     <span className="lab-badge ok">
                       <Check size={12} strokeWidth={1.75} />
-                      <span>PresentMon Ready</span>
+                      <span>PresentMon Ready (4x)</span>
+                    </span>
+                  )}
+                  {selected.attachments.has_4k_evidence && (
+                    <span className="lab-badge ok">
+                      <Check size={12} strokeWidth={1.75} />
+                      <span>3840x2160 OK</span>
                     </span>
                   )}
                 </div>
                 <p className="view-sub mono">
-                  Started {formatEpoch(selected.started_at)} · Duration{" "}
-                  {formatDuration(selected.performance.session_duration_secs)} · Launcher v
+                  Started {formatEpoch(selected.started_at)} ·{" "}
+                  {pw.minutes != null ? `${pw.minutes} min` : "N/A"} · Launcher v
                   {selected.launcher_version}
                 </p>
               </div>
@@ -239,6 +379,15 @@ export function LabRunsView({
                 <button
                   type="button"
                   className="btn btn-primary"
+                  onClick={() => onOpenExternalUrl(PORTWATCH_REPORT_URL)}
+                  title="Open portwatch-vi.xyz/lab/#report in your browser"
+                >
+                  <ExternalLink size={14} strokeWidth={1.75} />
+                  <span>Open PortWatch Lab</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn"
                   onClick={async () => {
                     await onCopyObjectiveReport(selected.id);
                     setCopiedReport(true);
@@ -250,32 +399,7 @@ export function LabRunsView({
                   ) : (
                     <Copy size={14} strokeWidth={1.5} />
                   )}
-                  <span>{copiedReport ? "Copied Report" : "Copy Objective Report"}</span>
-                </button>
-                {selected.presentmon_csv_path && (
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => onRevealPresentmon(selected.presentmon_csv_path)}
-                    title={`Reveal ${selected.presentmon_csv_path} in Windows Explorer`}
-                  >
-                    <FolderOpen size={14} strokeWidth={1.5} />
-                    <span>Show CSV in Folder</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => onAttachPresentmon(selected.id)}
-                >
-                  <FileSpreadsheet size={14} strokeWidth={1.5} />
-                  <span>
-                    {selected.presentmon_csv_path ? "Change PresentMon CSV" : "Attach PresentMon CSV"}
-                  </span>
-                </button>
-                <button type="button" className="btn" onClick={onOpenScreenshotsFolder}>
-                  <FolderOpen size={14} strokeWidth={1.5} />
-                  <span>Screenshots Folder</span>
+                  <span>{copiedReport ? "Copied Report" : "Copy Report"}</span>
                 </button>
                 <button
                   type="button"
@@ -298,14 +422,6 @@ export function LabRunsView({
               </div>
             </div>
 
-            <div className="notice-strip">
-              <span style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-                <strong>Objective metrics only:</strong> Subjective scores (visual fidelity, audio
-                quality, playability feel) are intentionally left blank for you to fill in manually
-                on PortWatch Lab.
-              </span>
-            </div>
-
             {selected.presentmon_note && !selected.presentmon_csv_path && (
               <div className="notice-strip" style={{ justifyContent: "space-between", gap: 10 }}>
                 <span style={{ fontSize: 12, color: "var(--text-secondary)" }}>
@@ -323,51 +439,108 @@ export function LabRunsView({
             )}
 
             <div className="lab-grid">
-              {/* Hardware */}
+              {/* 1. Build & Version */}
               <section className="section-block">
-                <h3 className="section-heading">Hardware</h3>
+                <h3 className="section-heading">1 · What You Tested</h3>
                 <div className="flat-list">
+                  {renderField("build", "Build", "MiniVI", { copyValue: "MiniVI" })}
+                  {renderField("version", "Version (max 60 chars)", pw.version, {
+                    copyValue: pw.version,
+                    mono: true,
+                  })}
                   {renderField(
-                    "gpu",
-                    "GPU",
-                    `${selected.hardware.gpu} (${selected.hardware.vram_gb} GB VRAM)`
+                    "pc",
+                    "PC (Rig reference)",
+                    `${selected.hardware.gpu} (${selected.hardware.vram_gb} GB) · ${selected.hardware.ram_gb} GB RAM`,
+                    { copyValue: null }
                   )}
-                  {renderField(
-                    "driver",
-                    "GPU Driver",
-                    selected.hardware.driver ?? "N/A",
-                    true
-                  )}
-                  {renderField("cpu", "CPU", selected.hardware.cpu)}
-                  {renderField("ram", "RAM", `${selected.hardware.ram_gb} GB`, true)}
-                  {renderField("os", "OS", selected.hardware.os)}
+                  {renderField("driver", "GPU Driver", selected.hardware.driver ?? "Unknown", {
+                    copyValue: selected.hardware.driver ?? null,
+                    mono: true,
+                  })}
                 </div>
               </section>
 
-              {/* Settings */}
+              {/* 2. Settings Rule Verification */}
               <section className="section-block">
-                <h3 className="section-heading">Settings</h3>
+                <h3 className="section-heading">2 · Settings Rule Verification</h3>
                 <div className="flat-list">
                   {renderField(
-                    "minivi_ver",
-                    "MiniVI Build",
-                    selected.settings_summary.minivi_version,
-                    true
+                    "native1440",
+                    "1440p -> 4K (native1440)",
+                    pw.native1440 ? "2560x1440 -> 3840x2160" : selected.settings_summary.resolution,
+                    {
+                      copyValue: null,
+                      mono: true,
+                      badge: pw.native1440
+                        ? { text: "true", tone: "ok" }
+                        : { text: "fails rule", tone: "err" },
+                    }
                   )}
-                  {renderField("console", "Console", selected.settings_summary.console, true)}
-                  {renderField("res", "Resolution", selected.settings_summary.resolution, true)}
-                  {renderField("upscaler", "Upscaler", selected.settings_summary.upscaler)}
-                  {renderField("fg", "Frame Generation", selected.settings_summary.frame_gen)}
-                  {renderField("rt", "Ray Tracing", selected.settings_summary.ray_tracing)}
+                  {renderField("upscaler", "Upscaler", pw.upscalerLabel, {
+                    copyValue: null,
+                    badge: pw.upscalerOk
+                      ? { text: pw.upscalerSlug, tone: "ok" }
+                      : { text: "none (fails)", tone: "err" },
+                  })}
+                  {renderField(
+                    "frameGen",
+                    "Frame Generation",
+                    pw.frameGenOk ? "Off" : selected.settings_summary.frame_gen,
+                    {
+                      copyValue: null,
+                      badge: pw.frameGenOk
+                        ? { text: "none", tone: "ok" }
+                        : { text: "fails rule", tone: "err" },
+                    }
+                  )}
+                  {renderField(
+                    "rt",
+                    "Ray Tracing (scored separately)",
+                    pw.rtOn ? "On (As on Series X)" : "Off",
+                    {
+                      copyValue: null,
+                      badge: { text: pw.rtOn ? "on" : "off", tone: pw.rtOn ? "warn" : "neutral" },
+                    }
+                  )}
                 </div>
               </section>
 
-              {/* Performance */}
+              {/* 3. Playtime & Stability */}
+              <section className="section-block">
+                <h3 className="section-heading">3 · Playtime &amp; Stability</h3>
+                <div className="flat-list">
+                  {renderField(
+                    "minutes",
+                    "Time played (minutes)",
+                    pw.minutes != null ? `${pw.minutes} min` : "N/A",
+                    {
+                      copyValue: pw.minutes != null ? String(pw.minutes) : null,
+                      mono: true,
+                    }
+                  )}
+                  {renderField("crashes", "Crashes", String(pw.crashes), {
+                    copyValue: String(pw.crashes),
+                    mono: true,
+                    badge:
+                      pw.crashes === 0
+                        ? { text: "Clean", tone: "ok" }
+                        : { text: selected.stability.exit_status, tone: "err" },
+                  })}
+                  {renderField(
+                    "reached",
+                    "How far it got (manual)",
+                    "Select on PortWatch (none / loads / boots / menu / world / playable)",
+                    { copyValue: null }
+                  )}
+                </div>
+              </section>
+
+              {/* 4. Frame Rate & PresentMon CSV */}
               <section className="section-block">
                 <div className="section-heading">
-                  <span>Performance</span>
+                  <span>4 · Frame Rate (PresentMon = 4x Weight)</span>
                   <span className="mono" style={{ fontWeight: 400 }}>
-                    Source:{" "}
                     {selected.performance.source === "presentmon"
                       ? `PresentMon (${selected.performance.sample_count} frames)`
                       : selected.performance.source === "log"
@@ -377,197 +550,263 @@ export function LabRunsView({
                 </div>
                 <div className="flat-list">
                   {renderField(
-                    "duration",
-                    "Session Duration",
-                    formatDuration(selected.performance.session_duration_secs),
-                    true
-                  )}
-                  {renderField("avg_fps", "Avg FPS", fmtNum(selected.performance.avg_fps), true)}
-                  {renderField(
-                    "p1_low_fps",
-                    "1% Low FPS",
-                    fmtNum(selected.performance.p1_low_fps),
-                    true
-                  )}
-                  {renderField("min_fps", "Min FPS", fmtNum(selected.performance.min_fps), true)}
-                  {renderField("max_fps", "Max FPS", fmtNum(selected.performance.max_fps), true)}
-                  {renderField(
-                    "avg_ft",
-                    "Avg Frametime",
-                    fmtNum(selected.performance.avg_frametime_ms, " ms", 2),
-                    true
+                    "fps_avg",
+                    "Average (fps.avg)",
+                    pw.fpsAvg ? `${pw.fpsAvg} fps` : "N/A",
+                    { copyValue: pw.fpsAvg, mono: true }
                   )}
                   {renderField(
-                    "gpu_busy",
-                    "GPU Busy",
-                    fmtNum(selected.performance.gpu_busy_ms, " ms", 2),
-                    true
+                    "fps_low",
+                    "Lowest / 1% Low (fps.low)",
+                    pw.fpsLow ? `${pw.fpsLow} fps` : "N/A",
+                    { copyValue: pw.fpsLow, mono: true }
                   )}
                   {renderField(
-                    "cpu_submit",
-                    "CPU Submit",
-                    fmtNum(selected.performance.cpu_submit_ms, " ms", 2),
-                    true
+                    "fps_max",
+                    "Highest (fps.max)",
+                    pw.fpsMax ? `${pw.fpsMax} fps` : "N/A",
+                    { copyValue: pw.fpsMax, mono: true }
                   )}
-                  {renderField(
-                    "copy_back",
-                    "Copy Back",
-                    fmtNum(selected.performance.copy_back_ms, " ms", 2),
-                    true
-                  )}
-                  {renderField(
-                    "avg_draws",
-                    "Avg Draws / Frame",
-                    fmtInt(selected.performance.avg_draws_per_frame),
-                    true
-                  )}
-                </div>
-              </section>
-
-              {/* Memory */}
-              <section className="section-block">
-                <h3 className="section-heading">Memory</h3>
-                <div className="flat-list">
-                  {renderField(
-                    "peak_vram",
-                    "Peak Dedicated VRAM",
-                    fmtInt(selected.memory.peak_dedicated_vram_mb, " MB"),
-                    true
-                  )}
-                  {renderField(
-                    "min_budget",
-                    "Min DXGI Budget",
-                    fmtInt(selected.memory.min_dxgi_budget_mb, " MB"),
-                    true
-                  )}
-                  {renderField(
-                    "peak_shared",
-                    "Peak Shared VRAM",
-                    fmtInt(selected.memory.peak_shared_vram_mb, " MB"),
-                    true
-                  )}
-                  {renderField(
-                    "first_commit",
-                    "First Private Commit",
-                    fmtInt(selected.memory.first_private_commit_mb, " MB"),
-                    true
-                  )}
-                  {renderField(
-                    "last_commit",
-                    "Last Private Commit",
-                    fmtInt(selected.memory.last_private_commit_mb, " MB"),
-                    true
-                  )}
-                  {renderField(
-                    "peak_commit",
-                    "Peak Private Commit",
-                    fmtInt(selected.memory.peak_private_commit_mb, " MB"),
-                    true
-                  )}
-                  {renderField(
-                    "peak_ws",
-                    "Peak Working Set",
-                    fmtInt(selected.memory.peak_working_set_mb, " MB"),
-                    true
-                  )}
-                </div>
-              </section>
-
-              {/* Stability */}
-              <section className="section-block">
-                <h3 className="section-heading">Stability</h3>
-                <div className="flat-list">
-                  {renderField("exit", "Exit Status", selected.stability.exit_status, true)}
-                  {renderField("dred", "DRED Events", String(selected.stability.dred_count), true)}
-                  {renderField(
-                    "dev_rem",
-                    "Device Removed / Hung",
-                    String(selected.stability.device_removed_count),
-                    true
-                  )}
-                  {renderField(
-                    "fatal",
-                    "Fatal / Crash Lines",
-                    String(selected.stability.fatal_error_count),
-                    true
-                  )}
-                </div>
-              </section>
-
-              {/* Attachments & Evidence Readiness */}
-              <section className="section-block">
-                <h3 className="section-heading">Attachments &amp; Lab Readiness</h3>
-                <div className="flat-list">
-                  {renderField(
-                    "ev_4k",
-                    "4K Evidence (3840x2160 +/-3%)",
-                    selected.attachments.has_4k_evidence
-                      ? `Ready (${
-                          selected.attachments.screenshots.filter((s) => s.is_4k_evidence).length
-                        } 4K shot(s))`
-                      : `Not detected (${selected.attachments.screenshots.length} shot(s) in window)`
-                  )}
-                  {renderField(
-                    "pm_status",
-                    "PresentMon CSV (>=60s & >=300 frames)",
-                    selected.attachments.presentmon_ready
-                      ? `Ready (${selected.attachments.presentmon_duration_secs?.toFixed(1)}s, ${
-                          selected.attachments.presentmon_valid_frames
-                        } frames)`
-                      : selected.presentmon_csv_path
-                      ? `Incomplete (${selected.attachments.presentmon_duration_secs?.toFixed(1) ?? 0}s, ${
-                          selected.attachments.presentmon_valid_frames ?? 0
-                        } frames)`
-                      : "Not attached"
-                  )}
-                  {selected.presentmon_csv_path && (
-                    <div className="lab-field-row">
-                      <span className="lab-field-label">PresentMon CSV File</span>
-                      <div className="lab-field-right">
-                        <span
-                          className="lab-field-value mono"
-                          title={selected.presentmon_csv_path}
-                          style={{ maxWidth: 320 }}
-                        >
-                          {selected.presentmon_csv_path}
-                        </span>
+                  <div className="lab-field-row" style={{ alignItems: "flex-start", gap: 8 }}>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+                      <span className="lab-field-label">Frame-time log (.csv)</span>
+                      <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                        {selected.attachments.presentmon_ready
+                          ? `Ready (${selected.attachments.presentmon_duration_secs?.toFixed(1)}s · ${selected.attachments.presentmon_valid_frames} frames)`
+                          : selected.presentmon_csv_path
+                          ? `Short/incomplete (${selected.attachments.presentmon_duration_secs?.toFixed(1) ?? 0}s · needs >=60s)`
+                          : "Not captured — upload a 60s+ PresentMon CSV for +2 evidence"}
+                      </span>
+                    </div>
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap", justifyContent: "flex-end" }}>
+                      <button
+                        type="button"
+                        className="btn"
+                        style={{ height: 26, padding: "0 9px", fontSize: 11.5 }}
+                        onClick={() => onRevealPresentmon(selected.presentmon_csv_path)}
+                        title={
+                          selected.presentmon_csv_path
+                            ? `Open folder & highlight ${selected.presentmon_csv_path}`
+                            : "Open lab_runs folder"
+                        }
+                      >
+                        <FolderOpen size={13} strokeWidth={1.5} />
+                        <span>Open CSV Folder</span>
+                      </button>
+                      {selected.presentmon_csv_path && (
                         <button
                           type="button"
-                          className="icon-btn lab-copy-btn"
-                          onClick={() => onRevealPresentmon(selected.presentmon_csv_path)}
-                          title="Show PresentMon CSV in Windows Explorer"
-                          aria-label="Show PresentMon CSV in Windows Explorer"
+                          className="btn"
+                          style={{ height: 26, padding: "0 9px", fontSize: 11.5 }}
+                          onClick={() => copyRaw("csv_path", selected.presentmon_csv_path)}
+                          title="Copy full path to paste into PortWatch's Browse file dialog"
                         >
-                          <FolderOpen size={13} strokeWidth={1.5} />
+                          {copiedKey === "csv_path" ? (
+                            <Check size={13} strokeWidth={1.75} style={{ color: "var(--ok)" }} />
+                          ) : (
+                            <Copy size={13} strokeWidth={1.5} />
+                          )}
+                          <span>{copiedKey === "csv_path" ? "Copied Path" : "Copy CSV Path"}</span>
                         </button>
-                      </div>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        style={{ height: 26, padding: "0 8px", fontSize: 11.5 }}
+                        onClick={() => onAttachPresentmon(selected.id)}
+                      >
+                        <FileSpreadsheet size={13} strokeWidth={1.5} />
+                        <span>{selected.presentmon_csv_path ? "Change" : "Attach"}</span>
+                      </button>
                     </div>
+                  </div>
+                </div>
+                <p style={{ margin: "6px 0 0", fontSize: 11, color: "var(--text-muted)" }}>
+                  PortWatch validates every frame and rejects duplicate CSVs or recordings under 60s / with flat frame times.
+                </p>
+              </section>
+
+              {/* 5. Memory (GB, 1 decimal place) */}
+              <section className="section-block">
+                <h3 className="section-heading">5 · Memory (GB, 1 Decimal)</h3>
+                <div className="flat-list">
+                  {renderField(
+                    "vram_used",
+                    "Video memory used (vramUsed)",
+                    pw.vramUsedGb ? `${pw.vramUsedGb} GB` : "N/A",
+                    { copyValue: pw.vramUsedGb, mono: true }
+                  )}
+                  {renderField(
+                    "vram_out",
+                    "Ran out of video memory (vramOut)",
+                    pw.vramOut ? "Yes — hit limit / spilled to shared VRAM" : "No",
+                    {
+                      copyValue: null,
+                      badge: pw.vramOut
+                        ? { text: "Check box", tone: "warn" }
+                        : { text: "Leave unchecked", tone: "ok" },
+                    }
+                  )}
+                  {renderField(
+                    "ram_used",
+                    "RAM used by the game (ramUsed)",
+                    pw.ramUsedGb ? `${pw.ramUsedGb} GB` : "N/A",
+                    { copyValue: pw.ramUsedGb, mono: true }
+                  )}
+                  {renderField(
+                    "ram_out",
+                    "RAM was full (ramOut)",
+                    pw.ramOut ? "Yes — near system RAM ceiling" : "No",
+                    {
+                      copyValue: null,
+                      badge: pw.ramOut
+                        ? { text: "Check box", tone: "warn" }
+                        : { text: "Leave unchecked", tone: "ok" },
+                    }
                   )}
                 </div>
-                {selected.attachments.screenshots.length > 0 && (
-                  <div className="flat-list" style={{ marginTop: 6 }}>
+              </section>
+
+              {/* 6. Evidence Screenshots (#evidence) */}
+              <section className="section-block">
+                <div className="section-heading">
+                  <span>6 · Evidence Screenshot (+1 Evidence)</span>
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    style={{ fontSize: 11, fontWeight: 500 }}
+                    onClick={onOpenScreenshotsFolder}
+                  >
+                    Open Screenshots Folder
+                  </button>
+                </div>
+                <p style={{ margin: "0 0 8px", fontSize: 11.5, color: "var(--text-secondary)" }}>
+                  Post a <strong>3840×2160</strong> screenshot (within ±3%) with the F3 overlay
+                  visible in <strong>#evidence</strong> on Fluxer, then copy the message link into
+                  PortWatch.
+                </p>
+                {selected.attachments.screenshots.length > 0 ? (
+                  <div className="flat-list">
                     {selected.attachments.screenshots.map((shot) => (
                       <div key={shot.path} className="flat-row">
                         <span className="mono" style={{ fontSize: 12 }}>
                           {shot.name}
                         </span>
                         <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                          <span className="mono" style={{ fontSize: 11.5, color: "var(--text-secondary)" }}>
+                          <span
+                            className="mono"
+                            style={{ fontSize: 11.5, color: "var(--text-secondary)" }}
+                          >
                             {shot.width}x{shot.height}
                           </span>
-                          {shot.is_4k_evidence && (
+                          {shot.is_4k_evidence ? (
                             <span className="lab-badge ok">
                               <Check size={11} strokeWidth={1.75} />
-                              <span>4K</span>
+                              <span>3840x2160 OK</span>
+                            </span>
+                          ) : (
+                            <span className="lab-badge warn">
+                              <AlertTriangle size={11} strokeWidth={1.75} />
+                              <span>Not 4K</span>
                             </span>
                           )}
                         </div>
                       </div>
                     ))}
                   </div>
+                ) : (
+                  <div className="flat-list">
+                    <div className="flat-row">
+                      <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                        No screenshots captured during this session yet (press F12 in-world).
+                      </span>
+                    </div>
+                  </div>
                 )}
               </section>
             </div>
+
+            {/* 7. Manual-Only Fields Reminder */}
+            <div className="notice-strip">
+              <span style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                <strong>7 · Fill in manually on PortWatch Lab:</strong>{" "}
+                <span className="mono">reached</span> (Doesn&apos;t start → Playable),{" "}
+                <span className="mono">picture</span> (0–100% fidelity vs Series X),{" "}
+                <span className="mono">features</span> (Lighting, Shadows, Textures, Characters,
+                Trees, Water, Sky, Reflections, RT, Vehicles, HUD), and{" "}
+                <span className="mono">note</span> (max 500 chars).
+              </span>
+            </div>
+
+            {/* Collapsible Raw Runtime Diagnostics (GPU/CPU timings, MB memory, DRED) */}
+            <section className="section-block">
+              <button
+                type="button"
+                className="btn-ghost"
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 6,
+                  padding: 0,
+                  fontSize: 12,
+                  color: "var(--text-secondary)",
+                }}
+                onClick={() => setRawDetailsOpen((v) => !v)}
+              >
+                {rawDetailsOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                <span>Detailed Runtime Telemetry (Frametime, Shared VRAM, Commit, DRED)</span>
+              </button>
+              {rawDetailsOpen && (
+                <div className="flat-list" style={{ marginTop: 8 }}>
+                  {renderField(
+                    "avg_ft",
+                    "Avg Frametime",
+                    selected.performance.avg_frametime_ms != null
+                      ? `${selected.performance.avg_frametime_ms.toFixed(2)} ms`
+                      : "N/A",
+                    { copyValue: null, mono: true }
+                  )}
+                  {renderField(
+                    "gpu_busy",
+                    "GPU Busy / CPU Submit / Copy Back",
+                    `${selected.performance.gpu_busy_ms?.toFixed(2) ?? "N/A"} ms · ${
+                      selected.performance.cpu_submit_ms?.toFixed(2) ?? "N/A"
+                    } ms · ${selected.performance.copy_back_ms?.toFixed(2) ?? "N/A"} ms`,
+                    { copyValue: null, mono: true }
+                  )}
+                  {renderField(
+                    "avg_draws",
+                    "Avg Draws / Frame",
+                    fmtInt(selected.performance.avg_draws_per_frame),
+                    { copyValue: null, mono: true }
+                  )}
+                  {renderField(
+                    "raw_vram",
+                    "Dedicated VRAM / DXGI Budget / Shared VRAM",
+                    `${fmtInt(selected.memory.peak_dedicated_vram_mb, " MB")} / ${fmtInt(
+                      selected.memory.min_dxgi_budget_mb,
+                      " MB"
+                    )} / ${fmtInt(selected.memory.peak_shared_vram_mb, " MB")}`,
+                    { copyValue: null, mono: true }
+                  )}
+                  {renderField(
+                    "raw_ram",
+                    "Working Set / Private Commit (Peak)",
+                    `${fmtInt(selected.memory.peak_working_set_mb, " MB")} / ${fmtInt(
+                      selected.memory.peak_private_commit_mb,
+                      " MB"
+                    )}`,
+                    { copyValue: null, mono: true }
+                  )}
+                  {renderField(
+                    "raw_dred",
+                    "DRED / Device Removed / Fatal Lines",
+                    `${selected.stability.dred_count} / ${selected.stability.device_removed_count} / ${selected.stability.fatal_error_count}`,
+                    { copyValue: null, mono: true }
+                  )}
+                </div>
+              )}
+            </section>
           </div>
         )}
       </section>

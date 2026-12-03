@@ -1267,6 +1267,7 @@ export default function App() {
                 }
               }}
               onOpenScreenshotsFolder={() => api.openScreenshotsFolder().catch(() => {})}
+              onOpenExternalUrl={(url) => api.openExternalUrl(url).catch(() => {})}
               onDeleteRun={async (runId) => {
                 try {
                   const next = await api.deleteLabRun(runId);

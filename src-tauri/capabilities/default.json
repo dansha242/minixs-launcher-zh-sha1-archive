@@ -13,6 +13,7 @@
       "identifier": "opener:allow-open-url",
       "allow": [
         { "url": "https://github.com/Androtim/*" },
+        { "url": "https://portwatch-vi.xyz/*" },
         { "url": "https://git-scm.com/*" },
         { "url": "https://rustup.rs/*" },
         { "url": "https://visualstudio.microsoft.com/*" }
