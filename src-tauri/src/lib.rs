@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::Mutex;
 
@@ -66,9 +66,10 @@ use crate::telemetry::{
 };
 use crate::updater::{
     check_build_toolchain, check_launcher_update, fetch_minivi_releases, fetch_recent_commits,
-    fetch_remote_advisories, install_launcher_update, install_minivi_release, register_local_build,
-    sync_and_build_from_source, BuildToolchainStatus, LauncherAdvisories, LauncherUpdateInfo,
-    MiniViReleaseInfo, SourceCommitInfo,
+    fetch_remote_advisories, install_launcher_update, install_minivi_release,
+    is_self_update_in_progress, register_local_build, sync_and_build_from_source,
+    BuildToolchainStatus, LauncherAdvisories, LauncherUpdateInfo, MiniViReleaseInfo,
+    SourceCommitInfo,
 };
 
 pub struct AppState {
@@ -95,6 +96,7 @@ pub struct BootstrapState {
     pub save_folders: Vec<SaveFolderInfo>,
     pub launcher_version: String,
     pub initial_tab: Option<String>,
+    pub relaunched_after_update: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -168,6 +170,7 @@ async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapStat
     }
     let save_folders =
         discover_save_folders(&runtime_home, cfg_out.launch_settings.data_dir.as_deref());
+    let relaunched_after_update = std::env::args().any(|a| a == "--updated");
     Ok(BootstrapState {
         hardware: state.hardware.clone(),
         recommendation: state.recommendation.clone(),
@@ -188,6 +191,7 @@ async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapStat
         save_folders,
         launcher_version: env!("CARGO_PKG_VERSION").to_owned(),
         initial_tab,
+        relaunched_after_update,
     })
 }
 
@@ -1224,6 +1228,80 @@ async fn grant_presentmon_etw_permission() -> Result<String, String> {
         .map_err(|e| format!("{e:#}"))
 }
 
+#[cfg(windows)]
+fn force_windows_foreground(hwnd: isize) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetForegroundWindow() -> isize;
+        fn GetWindowThreadProcessId(hwnd: isize, lpdw_process_id: *mut u32) -> u32;
+        fn AttachThreadInput(id_attach: u32, id_attach_to: u32, f_attach: i32) -> i32;
+        fn BringWindowToTop(hwnd: isize) -> i32;
+        fn SetForegroundWindow(hwnd: isize) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThreadId() -> u32;
+    }
+
+    if hwnd == 0 {
+        return;
+    }
+    unsafe {
+        let fg = GetForegroundWindow();
+        let cur_tid = GetCurrentThreadId();
+        let fg_tid = if fg != 0 {
+            GetWindowThreadProcessId(fg, std::ptr::null_mut())
+        } else {
+            0
+        };
+        let attached =
+            fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+        if attached {
+            let _ = AttachThreadInput(cur_tid, fg_tid, 0);
+        }
+    }
+}
+
+fn bring_window_to_foreground(win: &WebviewWindow, maximize: bool) {
+    let _ = win.unminimize();
+    let _ = win.show();
+    if maximize {
+        let _ = win.maximize();
+    }
+    let _ = win.set_always_on_top(true);
+    let _ = win.set_focus();
+
+    #[cfg(windows)]
+    if let Ok(hwnd) = win.hwnd() {
+        force_windows_foreground(hwnd.0 as isize);
+    }
+
+    let win_reset = win.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(140));
+        let _ = win_reset.set_always_on_top(false);
+    });
+}
+
+#[tauri::command]
+async fn finish_startup_updater(app: AppHandle) -> Result<(), String> {
+    if let Some(main_win) = app.get_webview_window("main") {
+        bring_window_to_foreground(&main_win, true);
+    }
+    if let Some(updater_win) = app.get_webview_window("updater") {
+        let _ = updater_win.close();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn dismiss_startup_updater(app: AppHandle) -> Result<(), String> {
+    app.exit(0);
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let hardware = detect_hardware();
@@ -1278,6 +1356,63 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(state)
         .setup(move |app| {
+            let relaunched_after_update = std::env::args().any(|a| a == "--updated");
+            let show_startup_updater =
+                startup_cfg.auto_update_launcher && !relaunched_after_update;
+
+            if show_startup_updater {
+                let updater_res = WebviewWindowBuilder::new(
+                    app,
+                    "updater",
+                    WebviewUrl::App("index.html?window=updater".into()),
+                )
+                .title("MiniVI Launcher Updater")
+                .inner_size(340.0, 380.0)
+                .resizable(false)
+                .decorations(false)
+                .center()
+                .visible(true)
+                .build();
+
+                match updater_res {
+                    Ok(updater_win) => {
+                        bring_window_to_foreground(&updater_win, false);
+                        // Safety fallback: if the updater webview ever stalls without starting
+                        // an update, reveal the main window so startup can never hang hidden.
+                        let fallback_handle = app.handle().clone();
+                        tauri::async_runtime::spawn(async move {
+                            tokio::time::sleep(std::time::Duration::from_secs(12)).await;
+                            if !is_self_update_in_progress() {
+                                if let Some(main_win) = fallback_handle.get_webview_window("main") {
+                                    if !main_win.is_visible().unwrap_or(false) {
+                                        bring_window_to_foreground(&main_win, true);
+                                    }
+                                }
+                                if let Some(u) = fallback_handle.get_webview_window("updater") {
+                                    let _ = u.close();
+                                }
+                            }
+                        });
+                    }
+                    Err(_) => {
+                        if let Some(main_win) = app.get_webview_window("main") {
+                            bring_window_to_foreground(&main_win, true);
+                        }
+                    }
+                }
+            } else if let Some(main_win) = app.get_webview_window("main") {
+                bring_window_to_foreground(&main_win, true);
+                if relaunched_after_update {
+                    // Second gentle foreground pulse once WebView2 completes initial paint so
+                    // Windows reliably raises the relaunched launcher above other windows.
+                    let main_retry = main_win.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(380));
+                        bring_window_to_foreground(&main_retry, true);
+                    });
+                }
+            }
+
             // Fire-and-forget app_open presence/telemetry ping (only if user opted in).
             let startup_hw_hb = startup_hw.clone();
             tauri::async_runtime::spawn(async move {
@@ -1365,6 +1500,8 @@ pub fn run() {
             get_presentmon_status,
             install_presentmon_binary,
             grant_presentmon_etw_permission,
+            finish_startup_updater,
+            dismiss_startup_updater,
         ])
         .run(tauri::generate_context!())
         .expect("error while running MiniVI Launcher");

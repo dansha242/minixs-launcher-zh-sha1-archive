@@ -1612,9 +1612,9 @@ pub fn build_apply_update_script(
         s.push_str("echo [%DATE% %TIME%] NSIS installer exited with code %ERRORLEVEL% >> \"%LOG%\"\r\n");
         s.push_str("\"%SystemRoot%\\System32\\ping.exe\" -n 2 127.0.0.1 >nul\r\n");
         s.push_str(&format!(
-            "echo [%DATE% %TIME%] Relaunching {exe} >> \"%LOG%\"\r\n"
+            "echo [%DATE% %TIME%] Relaunching {exe} --updated >> \"%LOG%\"\r\n"
         ));
-        s.push_str(&format!("start \"\" \"{exe}\"\r\n"));
+        s.push_str(&format!("start \"\" \"{exe}\" --updated\r\n"));
     } else {
         s.push_str("set \"CP_TRIES=0\"\r\n");
         s.push_str(":copy_loop\r\n");
@@ -1628,15 +1628,34 @@ pub fn build_apply_update_script(
         s.push_str("echo [%DATE% %TIME%] ERROR: Failed to replace portable executable after retries >> \"%LOG%\"\r\n");
         s.push_str(":launch\r\n");
         s.push_str(&format!(
-            "echo [%DATE% %TIME%] Relaunching {exe} >> \"%LOG%\"\r\n"
+            "echo [%DATE% %TIME%] Relaunching {exe} --updated >> \"%LOG%\"\r\n"
         ));
-        s.push_str(&format!("start \"\" \"{exe}\"\r\n"));
+        s.push_str(&format!("start \"\" \"{exe}\" --updated\r\n"));
     }
 
     s.push_str(&format!("del /F /Q \"{dl}\" >nul 2>&1\r\n"));
     s.push_str("echo [%DATE% %TIME%] Update helper complete >> \"%LOG%\"\r\n");
     s.push_str("del /F /Q \"%~f0\" >nul 2>&1\r\n");
     s
+}
+
+#[cfg(windows)]
+fn allow_any_foreground_window() {
+    const ASFW_ANY: u32 = 0xFFFF_FFFF;
+    #[link(name = "user32")]
+    extern "system" {
+        fn AllowSetForegroundWindow(dw_process_id: u32) -> i32;
+    }
+    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
+}
+
+#[cfg(not(windows))]
+fn allow_any_foreground_window() {}
+
+pub fn is_self_update_in_progress() -> bool {
+    SELF_UPDATE_IN_PROGRESS.load(Ordering::SeqCst)
 }
 
 struct UpdateInProgressGuard;
@@ -1788,9 +1807,11 @@ pub async fn install_launcher_update(
 
     emit(
         "installing",
-        95.0,
-        format!("Installing v{} and restarting...", update.latest_version),
+        96.0,
+        format!("Installing v{} — restarting launcher...", update.latest_version),
     );
+    // Hold briefly so the user clearly sees why the updater is closing & restarting.
+    tokio::time::sleep(std::time::Duration::from_millis(650)).await;
 
     let script_path = updates_dir.join("apply-update.cmd");
     let script = build_apply_update_script(
@@ -1802,6 +1823,9 @@ pub async fn install_launcher_update(
     );
     std::fs::write(&script_path, script)
         .with_context(|| format!("writing {}", script_path.display()))?;
+
+    // Grant Windows foreground activation permission to the relaunched launcher before exiting.
+    allow_any_foreground_window();
 
     let mut cmd = std::process::Command::new("cmd.exe");
     cmd.args(["/C", &script_path.to_string_lossy()])
@@ -1819,6 +1843,7 @@ pub async fn install_launcher_update(
 
     // Keep SELF_UPDATE_IN_PROGRESS locked while the app shuts down.
     std::mem::forget(guard);
+    allow_any_foreground_window();
 
     // Exit cleanly so the updater helper can finish NSIS/portable upgrade and relaunch.
     // Spawn a short safety-net timer in case WebView2 teardown stalls on Windows.
@@ -2587,6 +2612,7 @@ mod tests {
         assert!(portable_script.contains("findstr.exe"));
         assert!(!portable_script.contains("| find "));
         assert!(portable_script.contains("update.log"));
+        assert!(portable_script.contains("--updated"));
 
         std::fs::write(dir.path().join("uninstall.exe"), b"MZ").unwrap();
         assert_eq!(detect_launcher_install_mode(&exe), "installed");
@@ -2601,6 +2627,7 @@ mod tests {
         assert!(setup_script.contains("start \"\" /WAIT"));
         assert!(setup_script.contains("/S"));
         assert!(setup_script.contains("start \"\""));
+        assert!(setup_script.contains("--updated"));
         assert!(setup_script.contains("update.log"));
     }
 

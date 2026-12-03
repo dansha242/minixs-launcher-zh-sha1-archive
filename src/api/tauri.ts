@@ -41,6 +41,8 @@ export const api = {
     invoke<LauncherUpdateInfo | null>("check_self_update", { force }),
   installSelfUpdate: (update: LauncherUpdateInfo) =>
     invoke<void>("install_self_update", { update }),
+  finishStartupUpdater: () => invoke<void>("finish_startup_updater"),
+  dismissStartupUpdater: () => invoke<void>("dismiss_startup_updater"),
   refreshPreflight: () => invoke<PreflightReport>("refresh_preflight"),
   getToolchainStatus: () => invoke<BuildToolchainStatus>("get_toolchain_status"),
   setTitleDir: (dir: string) => invoke<ConfigAndPreflight>("set_title_dir", { dir }),

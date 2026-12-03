@@ -314,6 +314,7 @@ export interface BootstrapState {
   save_folders: SaveFolderInfo[];
   launcher_version: string;
   initial_tab: NavTab | null;
+  relaunched_after_update: boolean;
 }
 
 export interface ConfigAndPreflight {

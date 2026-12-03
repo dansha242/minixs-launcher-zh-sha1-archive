@@ -9,6 +9,7 @@ import { PlayView } from "./components/PlayView";
 import { SettingsView } from "./components/SettingsView";
 import { SetupView } from "./components/SetupView";
 import { Sidebar } from "./components/Sidebar";
+import { UpdaterSplashCard, mapProgressToSplashProps } from "./components/UpdaterSplash";
 import type {
   BootstrapState,
   LabRunRecord,
@@ -223,12 +224,14 @@ export default function App() {
 
     (async () => {
       let autoUpdateEnabled = false;
+      let relaunchedAfterUpdate = false;
       let isIdle = true;
       try {
         const boot = await api.getBootstrapState();
         if (!active) return;
         setState(boot);
         autoUpdateEnabled = boot.config.auto_update_launcher;
+        relaunchedAfterUpdate = boot.relaunched_after_update;
         isIdle =
           boot.process_status.phase !== "running" &&
           boot.process_status.phase !== "preloading" &&
@@ -240,11 +243,20 @@ export default function App() {
           "data-theme",
           boot.config.theme === "light" ? "light" : "dark"
         );
+        if (boot.relaunched_after_update) {
+          showToast(`Updated to MiniVI Launcher v${boot.launcher_version}.`);
+        }
       } catch (e) {
         if (active) setLoadError(String(e));
       }
 
-      silentCheckForUpdate(isIdle, autoUpdateEnabled, true);
+      // When auto-update is enabled, the compact startup updater window already checked & installed
+      // before revealing main; only refresh advisories here (and run normal checks when disabled).
+      if (autoUpdateEnabled || relaunchedAfterUpdate) {
+        refreshAdvisories(true);
+      } else {
+        silentCheckForUpdate(isIdle, false, true);
+      }
 
       unlisteners.push(
         await api.onProcessLog((line) => {
@@ -1457,6 +1469,16 @@ export default function App() {
             </p>
           </div>
         </div>
+      )}
+
+      {launcherUpdateProgress && (
+        <UpdaterSplashCard
+          {...mapProgressToSplashProps(
+            launcherUpdateProgress,
+            state.launcher_version,
+            launcherUpdate?.latest_version
+          )}
+        />
       )}
 
       {splashState !== "gone" && (
