@@ -1072,7 +1072,7 @@ fn portwatch_crashes_count(run: &LabRunRecord) -> u64 {
         .device_removed_count
         .max(run.stability.fatal_error_count);
     if explicit > 0 {
-        return explicit;
+        return explicit as u64;
     }
     if run.stability.dred_count > 0
         || run
