@@ -484,14 +484,23 @@ export function PlayView({
         </div>
       )}
 
-      {config.active_profile_id === "portwatch-lab" && (
+      {(config.active_profile_id === "portwatch-lab" ||
+        config.active_profile_id === "portwatch-lab-rt") && (
         <div style={{ padding: "10px 24px 0" }}>
           <div className="notice-strip" style={{ justifyContent: "space-between", gap: 12 }}>
             <span>
-              <strong>PortWatch Lab Report</strong> (1440p &rarr; 4K · Quality · Frame Gen Off · F3 FPS Overlay On) — press{" "}
-              <strong className="mono">F12</strong> in-world for a 3840&times;2160 screenshot for{" "}
-              <span className="mono">#evidence</span> (use NVIDIA DSR / AMD VSR + 3840&times;2160 Windows resolution on 1080p/1440p screens).
+              <strong>
+                {config.active_profile_id === "portwatch-lab-rt"
+                  ? "PortWatch Lab Report (RT On)"
+                  : "PortWatch Lab Report"}
+              </strong>{" "}
+              (1440p &rarr; 4K · Quality · Frame Gen Off · F3 FPS Overlay On) — launches are logged
+              automatically in <strong>Lab Runs</strong>. Press <strong className="mono">F12</strong>{" "}
+              in-world for a 3840&times;2160 capture.
             </span>
+            <button type="button" className="btn" onClick={() => onNavigate("lab")}>
+              View Lab Runs
+            </button>
           </div>
         </div>
       )}

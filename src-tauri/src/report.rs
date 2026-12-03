@@ -885,6 +885,8 @@ mod tests {
             os_build: 26100,
             is_windows_10: false,
             cpu_logical_cores: 16,
+            cpu_name: "Intel Core i7-13700F".to_owned(),
+            gpu_driver: Some("621.24".to_owned()),
         };
         let settings = LaunchSettings::default();
         let build = InstalledBuild {
@@ -985,6 +987,8 @@ mod tests {
             os_name: "Windows 11".to_owned(),
             os_build: 26100,
             is_windows_10: false,
+            cpu_name: "Intel Core i7-13700F".to_owned(),
+            gpu_driver: Some("621.24".to_owned()),
         };
         let settings = LaunchSettings::default();
         let preflight = run_preflight_with_home(None, None, None, &hw, &fake_home);
@@ -1055,6 +1059,8 @@ mod tests {
             os_name: "Windows 11".to_owned(),
             os_build: 26100,
             is_windows_10: false,
+            cpu_name: "Intel Core i7-13700F".to_owned(),
+            gpu_driver: Some("621.24".to_owned()),
         };
         let settings = LaunchSettings::default();
         let preflight = run_preflight_with_home(None, None, None, &hw, &fake_home);
@@ -1109,6 +1115,8 @@ mod tests {
             os_name: "Windows 11".to_owned(),
             os_build: 26100,
             is_windows_10: false,
+            cpu_name: "Intel Core i7-13700F".to_owned(),
+            gpu_driver: Some("621.24".to_owned()),
         };
         let settings = LaunchSettings::default();
         let preflight = run_preflight_with_home(None, None, None, &hw, &fake_home);

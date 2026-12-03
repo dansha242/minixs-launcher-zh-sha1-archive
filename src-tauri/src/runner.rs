@@ -81,6 +81,7 @@ pub struct PendingPlayLaunch {
     pub extra_env: Vec<(String, String)>,
     pub task_label: String,
     pub build_sha: Option<String>,
+    pub lab_run_id: Option<String>,
 }
 
 pub struct RunnerState {
@@ -91,6 +92,7 @@ pub struct RunnerState {
     pub pending_play: Option<PendingPlayLaunch>,
     pub skipping_warmup: bool,
     pub last_launch_epoch_secs: Option<u64>,
+    pub active_lab_run_id: Option<String>,
 }
 
 impl Default for RunnerState {
@@ -108,6 +110,7 @@ impl Default for RunnerState {
             pending_play: None,
             skipping_warmup: false,
             last_launch_epoch_secs: None,
+            active_lab_run_id: None,
         }
     }
 }
@@ -759,6 +762,7 @@ fn spawn_managed_process_inner(
         let _ = err_task.await;
 
         let auto_launch_next: Option<PendingPlayLaunch>;
+        let mut finished_lab_run: Option<(String, Option<i32>)> = None;
         {
             let mut guard = runner.lock().await;
             guard.active_pid = None;
@@ -812,6 +816,10 @@ fn spawn_managed_process_inner(
                     ),
                 };
 
+                if let Some(run_id) = guard.active_lab_run_id.take() {
+                    finished_lab_run = Some((run_id, exit_code));
+                }
+
                 let end_line = ProcessLogLine {
                     timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
                     stream: "launcher".to_owned(),
@@ -830,6 +838,16 @@ fn spawn_managed_process_inner(
             }
         }
 
+        if let Some((run_id, exit_code)) = finished_lab_run {
+            let _ = crate::lab_runs::finalize_lab_run(
+                &crate::lab_runs::lab_runs_file_path(),
+                &crate::config::victory_home_dir(),
+                &run_id,
+                exit_code,
+            );
+            let _ = app.emit("lab-runs-updated", ());
+        }
+
         if let Some(play) = auto_launch_next {
             if let Some(ref sha) = play.build_sha {
                 let cfg_path = crate::config::config_file_path();
@@ -837,6 +855,9 @@ fn spawn_managed_process_inner(
                 if crate::config::record_warmed_build_sha(&mut disk_cfg, sha) {
                     let _ = crate::config::save_config_to(&cfg_path, &disk_cfg);
                 }
+            }
+            if play.lab_run_id.is_some() {
+                runner.lock().await.active_lab_run_id = play.lab_run_id;
             }
             let _ = spawn_managed_process_inner(
                 app,
@@ -893,6 +914,9 @@ pub async fn skip_warmup_and_launch(app: AppHandle, runner: SharedRunner) -> Res
         let mut guard = runner.lock().await;
         guard.active_pid = None;
         guard.skipping_warmup = false;
+        if pending.lab_run_id.is_some() {
+            guard.active_lab_run_id = pending.lab_run_id;
+        }
         let skip_line = ProcessLogLine {
             timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
             stream: "launcher".to_owned(),

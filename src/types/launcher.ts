@@ -24,6 +24,8 @@ export interface HardwareInfo {
   os_build: number;
   is_windows_10: boolean;
   cpu_logical_cores: number;
+  cpu_name: string;
+  gpu_driver: string | null;
 }
 
 export interface EnvOverride {
@@ -108,6 +110,11 @@ export interface LauncherConfig {
   release_feed_url: string | null;
   warmed_build_shas: string[];
   custom_redactions: string[];
+  presence_opt_in: boolean | null;
+  telemetry_opt_in: boolean | null;
+  telemetry_consent_version: string | null;
+  telemetry_install_id: string;
+  telemetry_endpoint_url: string | null;
 }
 
 export type CheckStatus = "ok" | "warning" | "missing" | "corrupt" | "optional";
@@ -340,4 +347,99 @@ export interface ReportBundleResult {
   github_issue_url: string;
 }
 
-export type NavTab = "play" | "setup" | "settings" | "logs";
+export interface TelemetryPreview {
+  needs_consent: boolean;
+  endpoint_configured: boolean;
+  effective_endpoint: string | null;
+  presence_payload_json: string;
+  telemetry_payload_json: string;
+}
+
+export interface LabHardwareMetrics {
+  gpu: string;
+  vram_gb: number;
+  cpu: string;
+  ram_gb: number;
+  os: string;
+  driver: string | null;
+}
+
+export interface LabSettingsSummary {
+  minivi_version: string;
+  console: string;
+  resolution: string;
+  upscaler: string;
+  frame_gen: string;
+  ray_tracing: string;
+}
+
+export interface LabPerformanceMetrics {
+  source: "presentmon" | "log" | "none" | string;
+  session_duration_secs: number | null;
+  avg_fps: number | null;
+  min_fps: number | null;
+  max_fps: number | null;
+  avg_frametime_ms: number | null;
+  gpu_busy_ms: number | null;
+  cpu_submit_ms: number | null;
+  copy_back_ms: number | null;
+  avg_draws_per_frame: number | null;
+  sample_count: number;
+}
+
+export interface LabMemoryMetrics {
+  peak_dedicated_vram_mb: number | null;
+  min_dxgi_budget_mb: number | null;
+  peak_shared_vram_mb: number | null;
+  first_private_commit_mb: number | null;
+  last_private_commit_mb: number | null;
+  peak_private_commit_mb: number | null;
+  peak_working_set_mb: number | null;
+}
+
+export interface LabStabilityMetrics {
+  exit_status: string;
+  exit_code: number | null;
+  dred_count: number;
+  device_removed_count: number;
+  fatal_error_count: number;
+  total_error_lines: number;
+}
+
+export interface LabScreenshotItem {
+  name: string;
+  path: string;
+  width: number;
+  height: number;
+  is_4k_evidence: boolean;
+  modified_epoch_secs: number;
+}
+
+export interface LabAttachments {
+  screenshots: LabScreenshotItem[];
+  has_4k_evidence: boolean;
+  presentmon_duration_secs: number | null;
+  presentmon_valid_frames: number | null;
+  presentmon_ready: boolean;
+}
+
+export interface LabRunRecord {
+  id: string;
+  started_at: number;
+  ended_at: number | null;
+  preset: "portwatch-normal" | "portwatch-rt" | string;
+  launcher_version: string;
+  minivi_version: string;
+  settings: LaunchSettings;
+  log_path: string | null;
+  screenshot_dir: string;
+  presentmon_csv_path: string | null;
+  hardware: LabHardwareMetrics;
+  settings_summary: LabSettingsSummary;
+  performance: LabPerformanceMetrics;
+  memory: LabMemoryMetrics;
+  stability: LabStabilityMetrics;
+  attachments: LabAttachments;
+}
+
+export type NavTab = "play" | "setup" | "settings" | "lab" | "logs";

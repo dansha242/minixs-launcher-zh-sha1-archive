@@ -1,6 +1,7 @@
 import {
   Download,
   FileText,
+  FlaskConical,
   Moon,
   Play,
   RefreshCw,
@@ -23,6 +24,7 @@ interface SidebarProps {
   onToggleTheme: () => void;
   preflight: PreflightReport;
   processStatus: ProcessStatusPayload;
+  labRunsCount: number;
   launcherVersion: string;
   launcherUpdate: LauncherUpdateInfo | null;
   launcherUpdateProgress: LauncherUpdateProgress | null;
@@ -38,6 +40,7 @@ export function Sidebar({
   onToggleTheme,
   preflight,
   processStatus,
+  labRunsCount,
   launcherVersion,
   launcherUpdate,
   launcherUpdateProgress,
@@ -66,6 +69,13 @@ export function Sidebar({
       isErr: !preflight.ready_to_play,
     },
     { id: "settings", label: "Settings", icon: SlidersHorizontal },
+    {
+      id: "lab",
+      label: "Lab Runs",
+      icon: FlaskConical,
+      count: labRunsCount > 0 ? String(labRunsCount) : undefined,
+      isErr: false,
+    },
     {
       id: "logs",
       label: "Console & Logs",

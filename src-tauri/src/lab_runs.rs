@@ -1,0 +1,1240 @@
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+
+use crate::config::{launcher_data_dir, LaunchSettings};
+use crate::hardware::{classify_preset_slug, classify_rt_mode, HardwareInfo};
+use crate::logs::MIN_IN_WORLD_DRAWS;
+use crate::screenshots::{read_png_dimensions, screenshots_dir};
+
+const MAX_STORED_LAB_RUNS: usize = 100;
+const PRESENTMON_MIN_DURATION_SECS: f64 = 60.0;
+const PRESENTMON_MIN_VALID_FRAMES: usize = 300;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LabHardwareMetrics {
+    pub gpu: String,
+    pub vram_gb: u64,
+    pub cpu: String,
+    pub ram_gb: u64,
+    pub os: String,
+    pub driver: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LabSettingsSummary {
+    pub minivi_version: String,
+    pub console: String,
+    pub resolution: String,
+    pub upscaler: String,
+    pub frame_gen: String,
+    pub ray_tracing: String, // "Off" | "HW-RT" | "SW-RT"
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LabPerformanceMetrics {
+    pub source: String, // "presentmon" | "log" | "none"
+    pub session_duration_secs: Option<f64>,
+    pub avg_fps: Option<f64>,
+    pub min_fps: Option<f64>,
+    pub max_fps: Option<f64>,
+    pub avg_frametime_ms: Option<f64>,
+    pub gpu_busy_ms: Option<f64>,
+    pub cpu_submit_ms: Option<f64>,
+    pub copy_back_ms: Option<f64>,
+    pub avg_draws_per_frame: Option<f64>,
+    pub sample_count: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LabMemoryMetrics {
+    pub peak_dedicated_vram_mb: Option<u64>,
+    pub min_dxgi_budget_mb: Option<u64>,
+    pub peak_shared_vram_mb: Option<u64>,
+    pub first_private_commit_mb: Option<u64>,
+    pub last_private_commit_mb: Option<u64>,
+    pub peak_private_commit_mb: Option<u64>,
+    pub peak_working_set_mb: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LabStabilityMetrics {
+    pub exit_status: String,
+    pub exit_code: Option<i32>,
+    pub dred_count: usize,
+    pub device_removed_count: usize,
+    pub fatal_error_count: usize,
+    pub total_error_lines: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LabScreenshotItem {
+    pub name: String,
+    pub path: String,
+    pub width: u32,
+    pub height: u32,
+    pub is_4k_evidence: bool,
+    pub modified_epoch_secs: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LabAttachments {
+    pub screenshots: Vec<LabScreenshotItem>,
+    pub has_4k_evidence: bool,
+    pub presentmon_duration_secs: Option<f64>,
+    pub presentmon_valid_frames: Option<usize>,
+    pub presentmon_ready: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LabRunRecord {
+    pub id: String,
+    pub started_at: u64,
+    pub ended_at: Option<u64>,
+    pub preset: String, // "portwatch-normal" | "portwatch-rt"
+    pub launcher_version: String,
+    pub minivi_version: String,
+    pub settings: LaunchSettings,
+    pub log_path: Option<String>,
+    pub screenshot_dir: String,
+    pub presentmon_csv_path: Option<String>,
+    pub hardware: LabHardwareMetrics,
+    pub settings_summary: LabSettingsSummary,
+    pub performance: LabPerformanceMetrics,
+    pub memory: LabMemoryMetrics,
+    pub stability: LabStabilityMetrics,
+    pub attachments: LabAttachments,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ParsedLogHeader {
+    pub version: Option<String>,
+    pub console: Option<String>,
+    pub build_kind: Option<String>,
+    pub switches: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ParsedPresentMon {
+    pub duration_secs: f64,
+    pub valid_frames: usize,
+    pub ready: bool,
+    pub avg_fps: Option<f64>,
+    pub min_fps: Option<f64>,
+    pub max_fps: Option<f64>,
+    pub avg_frametime_ms: Option<f64>,
+    pub gpu_busy_ms: Option<f64>,
+    pub cpu_submit_ms: Option<f64>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ParsedRunLog {
+    pub header: ParsedLogHeader,
+    pub driver_from_log: Option<String>,
+    pub performance: LabPerformanceMetrics,
+    pub memory: LabMemoryMetrics,
+    pub stability: LabStabilityMetrics,
+}
+
+pub fn lab_runs_file_path() -> PathBuf {
+    launcher_data_dir().join("lab_runs.json")
+}
+
+pub fn load_lab_runs_from(path: &Path) -> Vec<LabRunRecord> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Vec<LabRunRecord>>(&raw).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_lab_runs_to(path: &Path, runs: &[LabRunRecord]) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
+    }
+    let trimmed = if runs.len() > MAX_STORED_LAB_RUNS {
+        &runs[..MAX_STORED_LAB_RUNS]
+    } else {
+        runs
+    };
+    let json = serde_json::to_string_pretty(trimmed)?;
+    std::fs::write(path, json).with_context(|| format!("writing {}", path.display()))?;
+    Ok(())
+}
+
+/// Checks whether `(width, height)` is 3840x2160 within +/-3% tolerance (`3725..=3955` x `2095..=2225`).
+pub fn is_4k_evidence_resolution(width: u32, height: u32) -> bool {
+    const TARGET_W: f64 = 3840.0;
+    const TARGET_H: f64 = 2160.0;
+    const TOL: f64 = 0.03;
+    let w_ok = ((width as f64) - TARGET_W).abs() <= TARGET_W * TOL;
+    let h_ok = ((height as f64) - TARGET_H).abs() <= TARGET_H * TOL;
+    w_ok && h_ok
+}
+
+/// Parses line 1 of `minivi-play-*.log`, supporting BOTH:
+/// - `# version=<VER> console=<C> build=release switches: ...`
+/// - legacy `# console=<C> build=release switches: ...`
+pub fn parse_run_log_header(first_line: &str) -> ParsedLogHeader {
+    static VER_RE: OnceLock<Regex> = OnceLock::new();
+    static CONSOLE_RE: OnceLock<Regex> = OnceLock::new();
+    static BUILD_RE: OnceLock<Regex> = OnceLock::new();
+
+    let trimmed = first_line.trim();
+    if !trimmed.starts_with('#') {
+        return ParsedLogHeader::default();
+    }
+
+    let (meta_part, switches_part) = match trimmed.split_once("switches:") {
+        Some((m, s)) => (m, s.trim().to_owned()),
+        None => (trimmed, String::new()),
+    };
+
+    let ver_re =
+        VER_RE.get_or_init(|| Regex::new(r"(?i)\bversion=([^\s]+)").expect("valid version regex"));
+    let console_re = CONSOLE_RE
+        .get_or_init(|| Regex::new(r"(?i)\bconsole=([^\s]+)").expect("valid console regex"));
+    let build_re =
+        BUILD_RE.get_or_init(|| Regex::new(r"(?i)\bbuild=([^\s]+)").expect("valid build regex"));
+
+    ParsedLogHeader {
+        version: ver_re.captures(meta_part).map(|c| c[1].trim().to_owned()),
+        console: console_re
+            .captures(meta_part)
+            .map(|c| c[1].trim().to_owned()),
+        build_kind: build_re.captures(meta_part).map(|c| c[1].trim().to_owned()),
+        switches: switches_part,
+    }
+}
+
+fn extract_driver_from_log_line(line: &str) -> Option<String> {
+    static SL_DRIVER_RE: OnceLock<Regex> = OnceLock::new();
+    static GEN_DRIVER_RE: OnceLock<Regex> = OnceLock::new();
+
+    let lower = line.to_ascii_lowercase();
+    if !lower.contains("driver") && !lower.contains("streamline") {
+        return None;
+    }
+
+    let sl_re = SL_DRIVER_RE.get_or_init(|| {
+        Regex::new(r"(?i)\bstreamline\b[^\n]*?\bdriver(?:_version|\s+version)?\s*[:=]?\s*v?(\d{2,3}\.\d{2}(?:\.\d+)?)")
+            .expect("valid streamline driver regex")
+    });
+    if let Some(c) = sl_re.captures(line) {
+        return Some(c[1].to_owned());
+    }
+
+    let gen_re = GEN_DRIVER_RE.get_or_init(|| {
+        Regex::new(r"(?i)\bdriver(?:_version|\s+version)?\s*[:= ]\s*v?(\d{3}\.\d{2}(?:\.\d+)?)\b")
+            .expect("valid generic driver regex")
+    });
+    gen_re.captures(line).map(|c| c[1].to_owned())
+}
+
+fn extract_u64_kv(line: &str, re: &Regex) -> Option<u64> {
+    re.captures(line).and_then(|c| c[1].parse::<u64>().ok())
+}
+
+/// Parses an entire `minivi-play-*.log` into objective performance, memory, stability, header,
+/// and GPU driver metrics.
+pub fn parse_run_log(log_text: &str) -> ParsedRunLog {
+    static FPS_RE: OnceLock<Regex> = OnceLock::new();
+    static FT_RE: OnceLock<Regex> = OnceLock::new();
+    static PREP_RE: OnceLock<Regex> = OnceLock::new();
+    static GPU_RE: OnceLock<Regex> = OnceLock::new();
+    static COPY_RE: OnceLock<Regex> = OnceLock::new();
+    static DRAWS_RE: OnceLock<Regex> = OnceLock::new();
+    static DEDICATED_RE: OnceLock<Regex> = OnceLock::new();
+    static BUDGET_RE: OnceLock<Regex> = OnceLock::new();
+    static SHARED_RE: OnceLock<Regex> = OnceLock::new();
+    static PRIVATE_COMMIT_RE: OnceLock<Regex> = OnceLock::new();
+    static WORKING_SET_RE: OnceLock<Regex> = OnceLock::new();
+    static CARD_CENSUS_RE: OnceLock<Regex> = OnceLock::new();
+
+    let fps_re = FPS_RE.get_or_init(|| {
+        Regex::new(r"(?i)\b(\d{1,3}(?:\.\d{1,2})?)\s*fps,").expect("valid fps regex")
+    });
+    let ft_re = FT_RE.get_or_init(|| {
+        Regex::new(r"(?i)\b(\d+(?:\.\d+)?)\s*ms/frame\b").expect("valid frametime regex")
+    });
+    let prep_re = PREP_RE.get_or_init(|| {
+        Regex::new(r"(?i)(?:\bpreparing\s*[:=]?\s*(\d+(?:\.\d+)?)\s*ms\b|\b(\d+(?:\.\d+)?)\s*(?:ms\s+)?preparing\b)")
+            .expect("valid preparing regex")
+    });
+    let gpu_re = GPU_RE.get_or_init(|| {
+        Regex::new(r"(?i)(?:\bgpu\s*[:=]?\s*(\d+(?:\.\d+)?)\s*ms\b|\b(\d+(?:\.\d+)?)\s*(?:ms\s+)?on\s+the\s+gpu\b)")
+            .expect("valid gpu ms regex")
+    });
+    let copy_re = COPY_RE.get_or_init(|| {
+        Regex::new(r"(?i)(?:\bcopy(?:ing)?[\-_ ]?back\s*[:=]?\s*(\d+(?:\.\d+)?)\s*ms\b|\b(\d+(?:\.\d+)?)\s*(?:ms\s+)?copy(?:ing)?[\-_ ]?back\b)")
+            .expect("valid copyback regex")
+    });
+    let draws_re = DRAWS_RE.get_or_init(|| {
+        Regex::new(r"(?i)(?:\b(\d+)\s+draws(?:/frame)?\b|\bdraws\s*[:=]\s*(\d+)\b)")
+            .expect("valid draws regex")
+    });
+    let dedicated_re = DEDICATED_RE.get_or_init(|| {
+        Regex::new(r"(?i)\bdedicated_mb\s*=\s*(\d+)\b").expect("valid dedicated_mb regex")
+    });
+    let budget_re = BUDGET_RE
+        .get_or_init(|| Regex::new(r"(?i)\bbudget_mb\s*=\s*(\d+)\b").expect("valid budget_mb regex"));
+    let shared_re = SHARED_RE
+        .get_or_init(|| Regex::new(r"(?i)\bshared_mb\s*=\s*(\d+)\b").expect("valid shared_mb regex"));
+    let private_commit_re = PRIVATE_COMMIT_RE.get_or_init(|| {
+        Regex::new(r"(?i)\bprivate_commit_mb\s*=\s*(\d+)\b").expect("valid private_commit_mb regex")
+    });
+    let working_set_re = WORKING_SET_RE.get_or_init(|| {
+        Regex::new(r"(?i)\bworking_set_mb\s*=\s*(\d+)\b").expect("valid working_set_mb regex")
+    });
+    let card_census_re = CARD_CENSUS_RE.get_or_init(|| {
+        Regex::new(r"(?i)\bthe card(?::|\s+has)\s+(\d+)\s*m(?:i)?b\s+in\s+use\s+of\s+a\s+budget\s+of\s+(\d+)\s*m(?:i)?b\b")
+            .expect("valid card census regex")
+    });
+
+    let mut parsed = ParsedRunLog::default();
+    let mut lines_iter = log_text.lines();
+    if let Some(first_line) = lines_iter.next() {
+        parsed.header = parse_run_log_header(first_line);
+    }
+
+    struct HostSample {
+        fps: f64,
+        frametime_ms: f64,
+        prep_ms: Option<f64>,
+        gpu_ms: Option<f64>,
+        copy_ms: Option<f64>,
+        draws: Option<u64>,
+    }
+
+    let mut in_world_samples: Vec<HostSample> = Vec::new();
+    let mut all_samples: Vec<HostSample> = Vec::new();
+
+    for line in log_text.lines() {
+        if parsed.driver_from_log.is_none() {
+            parsed.driver_from_log = extract_driver_from_log_line(line);
+        }
+
+        // Performance lines (`victory_gpu::host:` or any structured fps window)
+        if let Some(fps_cap) = fps_re.captures(line) {
+            if let Ok(fps) = fps_cap[1].parse::<f64>() {
+                if fps > 0.0 && fps <= 1000.0 {
+                    let ft = ft_re
+                        .captures(line)
+                        .and_then(|c| c[1].parse::<f64>().ok())
+                        .filter(|v| *v > 0.0)
+                        .unwrap_or_else(|| 1000.0 / fps);
+                    let prep = prep_re.captures(line).and_then(|c| {
+                        c.get(1)
+                            .or_else(|| c.get(2))
+                            .and_then(|m| m.as_str().parse::<f64>().ok())
+                    });
+                    let gpu = gpu_re.captures(line).and_then(|c| {
+                        c.get(1)
+                            .or_else(|| c.get(2))
+                            .and_then(|m| m.as_str().parse::<f64>().ok())
+                    });
+                    let copy = copy_re.captures(line).and_then(|c| {
+                        c.get(1)
+                            .or_else(|| c.get(2))
+                            .and_then(|m| m.as_str().parse::<f64>().ok())
+                    });
+                    let draws = draws_re.captures(line).and_then(|c| {
+                        c.get(1)
+                            .or_else(|| c.get(2))
+                            .and_then(|m| m.as_str().parse::<u64>().ok())
+                    });
+
+                    let is_in_world = draws.is_none_or(|d| d >= MIN_IN_WORLD_DRAWS);
+                    if is_in_world {
+                        in_world_samples.push(HostSample {
+                            fps,
+                            frametime_ms: ft,
+                            prep_ms: prep,
+                            gpu_ms: gpu,
+                            copy_ms: copy,
+                            draws,
+                        });
+                    }
+                    all_samples.push(HostSample {
+                        fps,
+                        frametime_ms: ft,
+                        prep_ms: prep,
+                        gpu_ms: gpu,
+                        copy_ms: copy,
+                        draws,
+                    });
+                }
+            }
+        }
+
+        // Memory telemetry lines
+        if let Some(ded) = extract_u64_kv(line, dedicated_re) {
+            if (64..=262_144).contains(&ded) {
+                parsed.memory.peak_dedicated_vram_mb = Some(
+                    parsed
+                        .memory
+                        .peak_dedicated_vram_mb
+                        .map_or(ded, |cur| cur.max(ded)),
+                );
+            }
+        }
+        if let Some(bud) = extract_u64_kv(line, budget_re) {
+            if (512..=262_144).contains(&bud) {
+                parsed.memory.min_dxgi_budget_mb = Some(
+                    parsed
+                        .memory
+                        .min_dxgi_budget_mb
+                        .map_or(bud, |cur| cur.min(bud)),
+                );
+            }
+        }
+        if let Some(cap) = card_census_re.captures(line) {
+            if let (Ok(used), Ok(bud)) = (cap[1].parse::<u64>(), cap[2].parse::<u64>()) {
+                if (64..=262_144).contains(&used) && (512..=262_144).contains(&bud) {
+                    parsed.memory.peak_dedicated_vram_mb = Some(
+                        parsed
+                            .memory
+                            .peak_dedicated_vram_mb
+                            .map_or(used, |cur| cur.max(used)),
+                    );
+                    parsed.memory.min_dxgi_budget_mb = Some(
+                        parsed
+                            .memory
+                            .min_dxgi_budget_mb
+                            .map_or(bud, |cur| cur.min(bud)),
+                    );
+                }
+            }
+        }
+        if let Some(sh) = extract_u64_kv(line, shared_re) {
+            parsed.memory.peak_shared_vram_mb = Some(
+                parsed
+                    .memory
+                    .peak_shared_vram_mb
+                    .map_or(sh, |cur| cur.max(sh)),
+            );
+        }
+        if let Some(pc) = extract_u64_kv(line, private_commit_re) {
+            if parsed.memory.first_private_commit_mb.is_none() {
+                parsed.memory.first_private_commit_mb = Some(pc);
+            }
+            parsed.memory.last_private_commit_mb = Some(pc);
+            parsed.memory.peak_private_commit_mb = Some(
+                parsed
+                    .memory
+                    .peak_private_commit_mb
+                    .map_or(pc, |cur| cur.max(pc)),
+            );
+        }
+        if let Some(ws) = extract_u64_kv(line, working_set_re) {
+            parsed.memory.peak_working_set_mb = Some(
+                parsed
+                    .memory
+                    .peak_working_set_mb
+                    .map_or(ws, |cur| cur.max(ws)),
+            );
+        }
+
+        // Stability counters
+        let lower = line.to_ascii_lowercase();
+        if lower.contains("dred") && (lower.contains("breadcrumb") || lower.contains("page fault") || lower.contains("error") || lower.contains("auto-breadcrumb")) {
+            parsed.stability.dred_count += 1;
+        }
+        if lower.contains("dxgi_error_device_removed")
+            || lower.contains("dxgi_error_device_hung")
+            || lower.contains("device_removed")
+            || lower.contains("device_hung")
+            || lower.contains("0x887a0005")
+            || lower.contains("0x887a0006")
+            || lower.contains("0x887a0007")
+        {
+            parsed.stability.device_removed_count += 1;
+        }
+        if lower.contains("fatal")
+            || lower.contains("panicked at")
+            || lower.contains("exception_access_violation")
+            || lower.contains("0xc0000005")
+            || lower.contains("e_outofmemory")
+            || lower.contains("out of video memory")
+        {
+            parsed.stability.fatal_error_count += 1;
+        }
+        if lower.contains(" error ") || lower.starts_with("error") {
+            parsed.stability.total_error_lines += 1;
+        }
+    }
+
+    let samples = if !in_world_samples.is_empty() {
+        &in_world_samples
+    } else {
+        &all_samples
+    };
+
+    if !samples.is_empty() {
+        let count = samples.len();
+        let avg_fps = samples.iter().map(|s| s.fps).sum::<f64>() / count as f64;
+        let min_fps = samples
+            .iter()
+            .map(|s| s.fps)
+            .fold(f64::INFINITY, f64::min);
+        let max_fps = samples
+            .iter()
+            .map(|s| s.fps)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let avg_ft = samples.iter().map(|s| s.frametime_ms).sum::<f64>() / count as f64;
+
+        let mean_opt = |vals: Vec<f64>| -> Option<f64> {
+            if vals.is_empty() {
+                None
+            } else {
+                Some(vals.iter().sum::<f64>() / vals.len() as f64)
+            }
+        };
+
+        parsed.performance = LabPerformanceMetrics {
+            source: "log".to_owned(),
+            session_duration_secs: None,
+            avg_fps: Some(round2(avg_fps)),
+            min_fps: Some(round2(min_fps)),
+            max_fps: Some(round2(max_fps)),
+            avg_frametime_ms: Some(round2(avg_ft)),
+            gpu_busy_ms: mean_opt(samples.iter().filter_map(|s| s.gpu_ms).collect()).map(round2),
+            cpu_submit_ms: mean_opt(samples.iter().filter_map(|s| s.prep_ms).collect()).map(round2),
+            copy_back_ms: mean_opt(samples.iter().filter_map(|s| s.copy_ms).collect()).map(round2),
+            avg_draws_per_frame: mean_opt(
+                samples
+                    .iter()
+                    .filter_map(|s| s.draws.map(|d| d as f64))
+                    .collect(),
+            )
+            .map(|v| v.round()),
+            sample_count: count,
+        };
+    } else {
+        parsed.performance.source = "none".to_owned();
+    }
+
+    parsed
+}
+
+fn round2(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}
+
+/// Parses a PresentMon CSV (supports both PresentMon v1 & v2 header schemas) and validates
+/// PortWatch Lab readiness (`duration >= 60s` and `valid_frames >= 300`).
+pub fn parse_presentmon_csv(csv_text: &str) -> Result<ParsedPresentMon> {
+    let mut lines = csv_text.lines().filter(|l| !l.trim().is_empty());
+    let header_line = lines
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("PresentMon CSV is empty"))?;
+    let headers: Vec<String> = header_line
+        .split(',')
+        .map(|h| h.trim().trim_matches('"').to_ascii_lowercase())
+        .collect();
+
+    let find_col = |names: &[&str]| -> Option<usize> {
+        headers
+            .iter()
+            .position(|h| names.iter().any(|n| h == n))
+    };
+
+    let time_col = find_col(&["timeinseconds", "cpustarttime", "cpustarttimeinseconds"]);
+    let ft_col = find_col(&[
+        "msbetweenpresents",
+        "frametime",
+        "msbetweenappstart",
+        "msbetweendisplaychange",
+    ])
+    .ok_or_else(|| {
+        anyhow::anyhow!(
+            "PresentMon CSV missing frametime column (expected MsBetweenPresents or FrameTime)"
+        )
+    })?;
+    let gpu_busy_col = find_col(&["msgpubusy", "gpubusy", "msgputime", "gputime"]);
+    let cpu_busy_col = find_col(&[
+        "mscpubusy",
+        "cpubusy",
+        "msuntilrendercomplete",
+        "msinpresentapi",
+    ]);
+
+    let mut first_ts: Option<f64> = None;
+    let mut last_ts: Option<f64> = None;
+    let mut frametimes: Vec<f64> = Vec::new();
+    let mut gpu_busys: Vec<f64> = Vec::new();
+    let mut cpu_busys: Vec<f64> = Vec::new();
+
+    for line in lines {
+        let cols: Vec<&str> = line.split(',').collect();
+        let Some(ft_raw) = cols.get(ft_col) else {
+            continue;
+        };
+        let Ok(ft) = ft_raw.trim().trim_matches('"').parse::<f64>() else {
+            continue;
+        };
+        if !ft.is_finite() || ft <= 0.0 || ft >= 10_000.0 {
+            continue;
+        }
+        frametimes.push(ft);
+
+        if let Some(ti) = time_col {
+            if let Some(ts) = cols
+                .get(ti)
+                .and_then(|s| s.trim().trim_matches('"').parse::<f64>().ok())
+                .filter(|v| v.is_finite())
+            {
+                if first_ts.is_none() {
+                    first_ts = Some(ts);
+                }
+                last_ts = Some(ts);
+            }
+        }
+        if let Some(gi) = gpu_busy_col {
+            if let Some(g) = cols
+                .get(gi)
+                .and_then(|s| s.trim().trim_matches('"').parse::<f64>().ok())
+                .filter(|v| v.is_finite() && *v >= 0.0 && *v < 10_000.0)
+            {
+                gpu_busys.push(g);
+            }
+        }
+        if let Some(ci) = cpu_busy_col {
+            if let Some(c) = cols
+                .get(ci)
+                .and_then(|s| s.trim().trim_matches('"').parse::<f64>().ok())
+                .filter(|v| v.is_finite() && *v >= 0.0 && *v < 10_000.0)
+            {
+                cpu_busys.push(c);
+            }
+        }
+    }
+
+    let valid_frames = frametimes.len();
+    let duration_secs = match (first_ts, last_ts) {
+        (Some(a), Some(b)) if b > a => b - a,
+        _ => frametimes.iter().sum::<f64>() / 1000.0,
+    };
+
+    let (avg_fps, min_fps, max_fps, avg_ft) = if valid_frames > 0 {
+        let sum_ft: f64 = frametimes.iter().sum();
+        let mean_ft = sum_ft / valid_frames as f64;
+        let max_ft = frametimes.iter().copied().fold(0.0_f64, f64::max);
+        let min_ft = frametimes.iter().copied().fold(f64::INFINITY, f64::min);
+        (
+            Some(round2(1000.0 / mean_ft)),
+            Some(round2(1000.0 / max_ft)),
+            Some(round2(1000.0 / min_ft)),
+            Some(round2(mean_ft)),
+        )
+    } else {
+        (None, None, None, None)
+    };
+
+    let gpu_busy_ms = if !gpu_busys.is_empty() {
+        Some(round2(gpu_busys.iter().sum::<f64>() / gpu_busys.len() as f64))
+    } else {
+        None
+    };
+    let cpu_submit_ms = if !cpu_busys.is_empty() {
+        Some(round2(cpu_busys.iter().sum::<f64>() / cpu_busys.len() as f64))
+    } else {
+        None
+    };
+
+    let ready =
+        duration_secs >= PRESENTMON_MIN_DURATION_SECS && valid_frames >= PRESENTMON_MIN_VALID_FRAMES;
+
+    Ok(ParsedPresentMon {
+        duration_secs: round2(duration_secs),
+        valid_frames,
+        ready,
+        avg_fps,
+        min_fps,
+        max_fps,
+        avg_frametime_ms: avg_ft,
+        gpu_busy_ms,
+        cpu_submit_ms,
+    })
+}
+
+/// Scans `shot_dir` for PNG screenshots saved during `[started_at, ended_at]` (with small flush buffer)
+/// and checks whether at least one matches 3840x2160 (±3%).
+pub fn scan_run_screenshots(
+    shot_dir: &Path,
+    started_at: u64,
+    ended_at: Option<u64>,
+) -> Vec<LabScreenshotItem> {
+    let Ok(entries) = std::fs::read_dir(shot_dir) else {
+        return Vec::new();
+    };
+    let min_ts = started_at.saturating_sub(2);
+    let max_ts = ended_at.map(|e| e.saturating_add(15));
+    let mut shots = Vec::new();
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let is_png = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("png"));
+        if !is_png {
+            continue;
+        }
+        let modified = entry
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        if modified < min_ts {
+            continue;
+        }
+        if let Some(upper) = max_ts {
+            if modified > upper {
+                continue;
+            }
+        }
+        let Some((w, h)) = read_png_dimensions(&path) else {
+            continue;
+        };
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        shots.push(LabScreenshotItem {
+            name,
+            path: path.to_string_lossy().into_owned(),
+            width: w,
+            height: h,
+            is_4k_evidence: is_4k_evidence_resolution(w, h),
+            modified_epoch_secs: modified,
+        });
+    }
+
+    shots.sort_by(|a, b| b.modified_epoch_secs.cmp(&a.modified_epoch_secs));
+    shots
+}
+
+fn find_session_play_log(victory_home: &Path, started_at: u64, ended_at: Option<u64>) -> Option<PathBuf> {
+    let min_ts = started_at.saturating_sub(5);
+    let max_ts = ended_at.map(|e| e.saturating_add(30));
+    let mut candidates: Vec<(u64, PathBuf)> = Vec::new();
+
+    for dir in [victory_home.join("logs"), victory_home.to_path_buf()] {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let lower = name.to_ascii_lowercase();
+            if !(lower.starts_with("minivi-play-") || lower.starts_with("victory-play-"))
+                || !lower.ends_with(".log")
+            {
+                continue;
+            }
+            let modified = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            if modified < min_ts {
+                continue;
+            }
+            if let Some(upper) = max_ts {
+                if modified > upper {
+                    continue;
+                }
+            }
+            candidates.push((modified, path));
+        }
+    }
+
+    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    candidates.into_iter().next().map(|(_, p)| p)
+}
+
+fn format_resolution_label(settings: &LaunchSettings) -> String {
+    if settings.console_profile == "series-s" {
+        format!("{}p (Series S)", settings.series_s_res)
+    } else {
+        match settings.resolution.as_str() {
+            "4k" => "4K (3840x2160)".to_owned(),
+            "1080to1440" => "1080to1440".to_owned(),
+            _ => "1440p (2560x1440)".to_owned(),
+        }
+    }
+}
+
+fn format_upscaler_label(settings: &LaunchSettings) -> String {
+    match settings.upscaler.as_str() {
+        "dlss" => {
+            let mode = match settings.dlss_mode.as_str() {
+                "dlaa" => "DLAA",
+                "balanced" => "Balanced",
+                "performance" => "Performance",
+                _ => "Quality",
+            };
+            format!("DLSS {mode}")
+        }
+        "fsr" => "FSR Quality".to_owned(),
+        _ => "Off".to_owned(),
+    }
+}
+
+fn format_rt_label(settings: &LaunchSettings) -> String {
+    match classify_rt_mode(settings) {
+        "hw" => "HW-RT".to_owned(),
+        "sw" => "SW-RT".to_owned(),
+        _ => "Off".to_owned(),
+    }
+}
+
+fn format_fg_label(settings: &LaunchSettings) -> String {
+    if settings.frame_gen == "off" {
+        "Off".to_owned()
+    } else {
+        format!(
+            "{} ({})",
+            settings.frame_gen.to_ascii_uppercase(),
+            settings.frame_gen_type.to_ascii_uppercase()
+        )
+    }
+}
+
+/// Starts a new PortWatch Lab run record and persists it to `lab_runs.json`.
+pub fn start_lab_run(
+    runs_path: &Path,
+    victory_home: &Path,
+    hw: &HardwareInfo,
+    active_profile_id: &str,
+    settings: &LaunchSettings,
+    launcher_version: &str,
+    minivi_version: &str,
+) -> Result<LabRunRecord> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let id = format!("lab-{now}-{:06x}", nanos & 0xFF_FFFF);
+    let preset = classify_preset_slug(active_profile_id, settings).to_owned();
+    let vram_gb = ((hw.gpu.vram_mb as f64) / 1024.0).round() as u64;
+    let ram_gb = ((hw.system_ram_mb as f64) / 1024.0).round() as u64;
+
+    let record = LabRunRecord {
+        id,
+        started_at: now,
+        ended_at: None,
+        preset,
+        launcher_version: launcher_version.to_owned(),
+        minivi_version: minivi_version.to_owned(),
+        settings: settings.clone(),
+        log_path: None,
+        screenshot_dir: screenshots_dir(victory_home).to_string_lossy().into_owned(),
+        presentmon_csv_path: None,
+        hardware: LabHardwareMetrics {
+            gpu: hw.gpu.name.clone(),
+            vram_gb,
+            cpu: if hw.cpu_name.trim().is_empty() {
+                "Unknown CPU".to_owned()
+            } else {
+                hw.cpu_name.clone()
+            },
+            ram_gb,
+            os: hw.os_name.clone(),
+            driver: hw.gpu_driver.clone(),
+        },
+        settings_summary: LabSettingsSummary {
+            minivi_version: minivi_version.to_owned(),
+            console: settings.console_profile.clone(),
+            resolution: format_resolution_label(settings),
+            upscaler: format_upscaler_label(settings),
+            frame_gen: format_fg_label(settings),
+            ray_tracing: format_rt_label(settings),
+        },
+        performance: LabPerformanceMetrics {
+            source: "none".to_owned(),
+            ..Default::default()
+        },
+        memory: LabMemoryMetrics::default(),
+        stability: LabStabilityMetrics {
+            exit_status: "Running".to_owned(),
+            ..Default::default()
+        },
+        attachments: LabAttachments::default(),
+    };
+
+    let mut runs = load_lab_runs_from(runs_path);
+    runs.insert(0, record.clone());
+    save_lab_runs_to(runs_path, &runs)?;
+    Ok(record)
+}
+
+/// Re-parses a run's log, PresentMon CSV (if attached), and session screenshots, updating
+/// all objective metrics and badges in place.
+pub fn refresh_lab_run_metrics(record: &mut LabRunRecord, victory_home: &Path) {
+    // 1. Locate session log if missing
+    if record.log_path.is_none() {
+        if let Some(found) = find_session_play_log(victory_home, record.started_at, record.ended_at)
+        {
+            record.log_path = Some(found.to_string_lossy().into_owned());
+        }
+    }
+
+    let wall_duration = record
+        .ended_at
+        .filter(|&e| e >= record.started_at)
+        .map(|e| (e - record.started_at) as f64);
+
+    // 2. Parse run log if available
+    if let Some(log_path) = record.log_path.as_deref() {
+        if let Ok(content) = std::fs::read_to_string(log_path) {
+            let parsed = parse_run_log(&content);
+            if let Some(ver) = parsed.header.version {
+                if !ver.is_empty() {
+                    record.minivi_version = ver.clone();
+                    record.settings_summary.minivi_version = ver;
+                }
+            }
+            if let Some(con) = parsed.header.console {
+                if !con.is_empty() {
+                    record.settings_summary.console = con;
+                }
+            }
+            if let Some(drv) = parsed.driver_from_log {
+                record.hardware.driver = Some(drv);
+            }
+            record.performance = parsed.performance;
+            record.performance.session_duration_secs = wall_duration;
+            record.memory = parsed.memory;
+            record.stability.dred_count = parsed.stability.dred_count;
+            record.stability.device_removed_count = parsed.stability.device_removed_count;
+            record.stability.fatal_error_count = parsed.stability.fatal_error_count;
+            record.stability.total_error_lines = parsed.stability.total_error_lines;
+        }
+    } else {
+        record.performance.session_duration_secs = wall_duration;
+    }
+
+    // 3. Apply PresentMon CSV metrics if attached (supersedes log FPS/frametime/GPU/CPU metrics)
+    if let Some(csv_path) = record.presentmon_csv_path.as_deref() {
+        if let Ok(csv_text) = std::fs::read_to_string(csv_path) {
+            if let Ok(pm) = parse_presentmon_csv(&csv_text) {
+                record.attachments.presentmon_duration_secs = Some(pm.duration_secs);
+                record.attachments.presentmon_valid_frames = Some(pm.valid_frames);
+                record.attachments.presentmon_ready = pm.ready;
+                if pm.valid_frames > 0 {
+                    record.performance.source = "presentmon".to_owned();
+                    record.performance.session_duration_secs = Some(pm.duration_secs);
+                    record.performance.avg_fps = pm.avg_fps;
+                    record.performance.min_fps = pm.min_fps;
+                    record.performance.max_fps = pm.max_fps;
+                    record.performance.avg_frametime_ms = pm.avg_frametime_ms;
+                    if pm.gpu_busy_ms.is_some() {
+                        record.performance.gpu_busy_ms = pm.gpu_busy_ms;
+                    }
+                    if pm.cpu_submit_ms.is_some() {
+                        record.performance.cpu_submit_ms = pm.cpu_submit_ms;
+                    }
+                    record.performance.sample_count = pm.valid_frames;
+                }
+            }
+        }
+    } else {
+        record.attachments.presentmon_duration_secs = None;
+        record.attachments.presentmon_valid_frames = None;
+        record.attachments.presentmon_ready = false;
+    }
+
+    // 4. Scan session screenshots for 4K evidence
+    let shots = scan_run_screenshots(
+        Path::new(&record.screenshot_dir),
+        record.started_at,
+        record.ended_at,
+    );
+    record.attachments.has_4k_evidence = shots.iter().any(|s| s.is_4k_evidence);
+    record.attachments.screenshots = shots;
+}
+
+/// Finalizes a PortWatch Lab run when `MiniVI.exe` exits.
+pub fn finalize_lab_run(
+    runs_path: &Path,
+    victory_home: &Path,
+    run_id: &str,
+    exit_code: Option<i32>,
+) -> Result<Option<LabRunRecord>> {
+    let mut runs = load_lab_runs_from(runs_path);
+    let Some(record) = runs.iter_mut().find(|r| r.id == run_id) else {
+        return Ok(None);
+    };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(record.started_at);
+    record.ended_at = Some(now.max(record.started_at));
+    record.stability.exit_code = exit_code;
+    record.stability.exit_status = match exit_code {
+        Some(0) => "Clean Exit (0)".to_owned(),
+        Some(c) => format!("Exited with Error ({c})"),
+        None => "Stopped / Unknown".to_owned(),
+    };
+
+    refresh_lab_run_metrics(record, victory_home);
+    let updated = record.clone();
+    save_lab_runs_to(runs_path, &runs)?;
+    Ok(Some(updated))
+}
+
+/// Attaches a PresentMon CSV file to a recorded Lab run and recomputes its objective metrics.
+pub fn attach_presentmon_to_run(
+    runs_path: &Path,
+    victory_home: &Path,
+    run_id: &str,
+    csv_path: &Path,
+) -> Result<LabRunRecord> {
+    let csv_text = std::fs::read_to_string(csv_path)
+        .with_context(|| format!("reading {}", csv_path.display()))?;
+    // Validate CSV format before saving
+    let _ = parse_presentmon_csv(&csv_text)?;
+
+    let mut runs = load_lab_runs_from(runs_path);
+    let record = runs
+        .iter_mut()
+        .find(|r| r.id == run_id)
+        .ok_or_else(|| anyhow::anyhow!("Lab run '{run_id}' not found"))?;
+    record.presentmon_csv_path = Some(csv_path.to_string_lossy().into_owned());
+    refresh_lab_run_metrics(record, victory_home);
+    let updated = record.clone();
+    save_lab_runs_to(runs_path, &runs)?;
+    Ok(updated)
+}
+
+/// Formats a clean, title-neutral, zero-PII objective Markdown report ready to paste into PortWatch Lab.
+pub fn build_objective_report_markdown(run: &LabRunRecord) -> String {
+    let fmt_opt_f = |v: Option<f64>, unit: &str| {
+        v.map(|x| format!("{x:.2}{unit}"))
+            .unwrap_or_else(|| "N/A".to_owned())
+    };
+    let fmt_opt_u = |v: Option<u64>, unit: &str| {
+        v.map(|x| format!("{x}{unit}"))
+            .unwrap_or_else(|| "N/A".to_owned())
+    };
+    let preset_label = if run.preset == "portwatch-rt" {
+        "PortWatch Lab (RT On)"
+    } else {
+        "PortWatch Lab (Normal)"
+    };
+    let duration_str = run
+        .performance
+        .session_duration_secs
+        .map(|s| format!("{:.0}s", s.round()))
+        .unwrap_or_else(|| "N/A".to_owned());
+
+    format!(
+        "## PortWatch Lab Objective Run Report\n\
+        - **Preset:** {preset_label}\n\
+        - **MiniVI Build:** `{minivi}` (Launcher `v{launcher}`)\n\
+        \n\
+        ### Hardware\n\
+        - **GPU:** {gpu} ({vram} GB VRAM)\n\
+        - **Driver:** {driver}\n\
+        - **CPU:** {cpu}\n\
+        - **RAM:** {ram} GB\n\
+        - **OS:** {os}\n\
+        \n\
+        ### Settings\n\
+        - **Console Profile:** `{console}`\n\
+        - **Resolution:** {res}\n\
+        - **Upscaler:** {upscaler}\n\
+        - **Frame Generation:** {fg}\n\
+        - **Ray Tracing:** {rt}\n\
+        \n\
+        ### Performance ({perf_src})\n\
+        - **Session Duration:** {duration}\n\
+        - **FPS (Avg / Min / Max):** {avg_fps} / {min_fps} / {max_fps}\n\
+        - **Avg Frametime:** {ft}\n\
+        - **GPU Busy:** {gpu_ms}\n\
+        - **CPU Submit:** {cpu_ms}\n\
+        - **Copy Back:** {copy_ms}\n\
+        - **Avg Draws / Frame:** {draws}\n\
+        \n\
+        ### Memory\n\
+        - **Peak Dedicated VRAM / Min DXGI Budget:** {peak_vram} / {min_budget}\n\
+        - **Peak Shared VRAM:** {peak_shared}\n\
+        - **Private Commit (First / Last / Peak):** {first_pc} / {last_pc} / {peak_pc}\n\
+        - **Peak Working Set:** {peak_ws}\n\
+        \n\
+        ### Stability\n\
+        - **Exit Status:** {exit_status}\n\
+        - **DRED / Device Removed / Fatal Errors:** {dred} / {dev_rem} / {fatal}\n\
+        \n\
+        ### Evidence Readiness\n\
+        - **4K Evidence (3840x2160 +/-3%):** {ev_4k}\n\
+        - **PresentMon CSV (>=60s & >=300 frames):** {pm_ready}\n\
+        \n\
+        > Note: Subjective ratings (visual fidelity, audio quality, playability) are intentionally omitted for the tester to fill in manually.\n",
+        minivi = run.settings_summary.minivi_version,
+        launcher = run.launcher_version,
+        gpu = run.hardware.gpu,
+        vram = run.hardware.vram_gb,
+        driver = run.hardware.driver.as_deref().unwrap_or("Unknown"),
+        cpu = run.hardware.cpu,
+        ram = run.hardware.ram_gb,
+        os = run.hardware.os,
+        console = run.settings_summary.console,
+        res = run.settings_summary.resolution,
+        upscaler = run.settings_summary.upscaler,
+        fg = run.settings_summary.frame_gen,
+        rt = run.settings_summary.ray_tracing,
+        perf_src = if run.performance.source == "presentmon" {
+            "PresentMon CSV"
+        } else if run.performance.source == "log" {
+            "Run Log"
+        } else {
+            "Unavailable"
+        },
+        duration = duration_str,
+        avg_fps = fmt_opt_f(run.performance.avg_fps, ""),
+        min_fps = fmt_opt_f(run.performance.min_fps, ""),
+        max_fps = fmt_opt_f(run.performance.max_fps, ""),
+        ft = fmt_opt_f(run.performance.avg_frametime_ms, " ms"),
+        gpu_ms = fmt_opt_f(run.performance.gpu_busy_ms, " ms"),
+        cpu_ms = fmt_opt_f(run.performance.cpu_submit_ms, " ms"),
+        copy_ms = fmt_opt_f(run.performance.copy_back_ms, " ms"),
+        draws = run
+            .performance
+            .avg_draws_per_frame
+            .map(|d| format!("{d:.0}"))
+            .unwrap_or_else(|| "N/A".to_owned()),
+        peak_vram = fmt_opt_u(run.memory.peak_dedicated_vram_mb, " MB"),
+        min_budget = fmt_opt_u(run.memory.min_dxgi_budget_mb, " MB"),
+        peak_shared = fmt_opt_u(run.memory.peak_shared_vram_mb, " MB"),
+        first_pc = fmt_opt_u(run.memory.first_private_commit_mb, " MB"),
+        last_pc = fmt_opt_u(run.memory.last_private_commit_mb, " MB"),
+        peak_pc = fmt_opt_u(run.memory.peak_private_commit_mb, " MB"),
+        peak_ws = fmt_opt_u(run.memory.peak_working_set_mb, " MB"),
+        exit_status = run.stability.exit_status,
+        dred = run.stability.dred_count,
+        dev_rem = run.stability.device_removed_count,
+        fatal = run.stability.fatal_error_count,
+        ev_4k = if run.attachments.has_4k_evidence {
+            "Ready"
+        } else {
+            "Not detected"
+        },
+        pm_ready = if run.attachments.presentmon_ready {
+            "Ready"
+        } else {
+            "Not attached / <60s"
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_versioned_and_legacy_log_headers_plus_objective_metrics() {
+        let versioned_log = "\
+# version=v2026.12.03.04 console=series-x build=release switches: VICTORY_RES=4k VICTORY_DLSS=quality
+INFO victory_gpu::streamline: Streamline initialized; driver 621.24 detected
+INFO victory_gpu::host: 120.0 fps, 8.3 ms/frame (1.0 preparing; 4.0 on the GPU; 0.2 copying back), 80 draws/frame
+INFO victory_gpu::host: 44.0 fps, 22.7 ms/frame (3.2 preparing; 17.5 on the GPU; 0.8 copying back), 1720 draws/frame
+INFO victory_gpu::host: 48.0 fps, 20.8 ms/frame (2.8 preparing; 15.9 on the GPU; 0.6 copying back), 1840 draws/frame
+INFO victory_gpu::host::telemetry: dedicated_mb=6120 budget_mb=7420 shared_mb=310 working_set_mb=7900 private_commit_mb=9800 commit_left_mb=19200
+INFO victory_gpu::host::telemetry: dedicated_mb=6540 budget_mb=7180 shared_mb=490 working_set_mb=8450 private_commit_mb=10420 commit_left_mb=18500
+INFO victory_gpu::host::telemetry: dedicated_mb=6300 budget_mb=7260 shared_mb=420 working_set_mb=8200 private_commit_mb=10150 commit_left_mb=18900
+ERROR victory_gpu::host::dred: DRED auto-breadcrumb report captured after DXGI_ERROR_DEVICE_REMOVED
+";
+        let p = parse_run_log(versioned_log);
+        assert_eq!(p.header.version.as_deref(), Some("v2026.12.03.04"));
+        assert_eq!(p.header.console.as_deref(), Some("series-x"));
+        assert_eq!(p.header.build_kind.as_deref(), Some("release"));
+        assert_eq!(p.driver_from_log.as_deref(), Some("621.24"));
+
+        // Loading screen (80 draws) skipped; only 44.0 & 48.0 in-world windows averaged
+        assert_eq!(p.performance.source, "log");
+        assert_eq!(p.performance.sample_count, 2);
+        assert_eq!(p.performance.avg_fps, Some(46.0));
+        assert_eq!(p.performance.min_fps, Some(44.0));
+        assert_eq!(p.performance.max_fps, Some(48.0));
+        assert_eq!(p.performance.cpu_submit_ms, Some(3.0));
+        assert_eq!(p.performance.gpu_busy_ms, Some(16.7));
+        assert_eq!(p.performance.copy_back_ms, Some(0.7));
+        assert_eq!(p.performance.avg_draws_per_frame, Some(1780.0));
+
+        assert_eq!(p.memory.peak_dedicated_vram_mb, Some(6540));
+        assert_eq!(p.memory.min_dxgi_budget_mb, Some(7180));
+        assert_eq!(p.memory.peak_shared_vram_mb, Some(490));
+        assert_eq!(p.memory.first_private_commit_mb, Some(9800));
+        assert_eq!(p.memory.last_private_commit_mb, Some(10150));
+        assert_eq!(p.memory.peak_private_commit_mb, Some(10420));
+        assert_eq!(p.memory.peak_working_set_mb, Some(8450));
+
+        assert_eq!(p.stability.dred_count, 1);
+        assert_eq!(p.stability.device_removed_count, 1);
+
+        // Legacy header without version=
+        let legacy = "# console=series-s build=release switches: VICTORY_SERIES_S=1\n";
+        let leg = parse_run_log_header(legacy);
+        assert_eq!(leg.version, None);
+        assert_eq!(leg.console.as_deref(), Some("series-s"));
+        assert_eq!(leg.build_kind.as_deref(), Some("release"));
+        assert!(leg.switches.contains("VICTORY_SERIES_S=1"));
+    }
+
+    #[test]
+    fn validates_presentmon_csv_duration_and_frame_thresholds() {
+        // 320 valid frames spanning 64 seconds (~5 Hz synthetic or 200ms/frame -> wait use 20ms & 3200 frames, or explicit timestamps spanning 65s)
+        let mut valid_csv = String::from("TimeInSeconds,MsBetweenPresents,MsGPUBusy,MsCPUBusy\n");
+        for i in 0..320 {
+            let t = i as f64 * 0.21; // 67.0s total
+            let ft = if i % 2 == 0 { 20.0 } else { 25.0 };
+            valid_csv.push_str(&format!("{t:.3},{ft:.2},15.0,4.5\n"));
+        }
+        let parsed = parse_presentmon_csv(&valid_csv).unwrap();
+        assert!(parsed.ready);
+        assert_eq!(parsed.valid_frames, 320);
+        assert!(parsed.duration_secs >= 60.0);
+        assert_eq!(parsed.avg_frametime_ms, Some(22.5));
+        assert_eq!(parsed.gpu_busy_ms, Some(15.0));
+        assert_eq!(parsed.cpu_submit_ms, Some(4.5));
+
+        // Short capture (< 60s and < 300 frames) must fail readiness gate
+        let short_csv = "CPUStartTime,FrameTime,GPUBusy,CPUBusy\n0.0,16.6,12.0,3.0\n0.5,16.7,12.1,3.1\n";
+        let short = parse_presentmon_csv(short_csv).unwrap();
+        assert!(!short.ready);
+        assert_eq!(short.valid_frames, 2);
+    }
+
+    #[test]
+    fn validates_4k_evidence_screenshot_dimensions_within_three_percent() {
+        assert!(is_4k_evidence_resolution(3840, 2160));
+        assert!(is_4k_evidence_resolution(3840, 2100)); // ~2.78% off -> allowed
+        assert!(is_4k_evidence_resolution(3730, 2160)); // ~2.86% off -> allowed
+        assert!(!is_4k_evidence_resolution(3600, 2160)); // >3% off -> rejected
+        assert!(!is_4k_evidence_resolution(2560, 1440));
+        assert!(!is_4k_evidence_resolution(1920, 1080));
+    }
+}

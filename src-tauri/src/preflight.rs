@@ -460,6 +460,8 @@ mod tests {
             os_build: if win10 { 19045 } else { 26100 },
             is_windows_10: win10,
             cpu_logical_cores: 16,
+            cpu_name: "Intel Core i7-13700F".to_owned(),
+            gpu_driver: Some("621.24".to_owned()),
         }
     }
 

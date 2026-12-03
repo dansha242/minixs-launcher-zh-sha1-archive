@@ -142,6 +142,16 @@ pub struct LauncherConfig {
     pub release_feed_url: Option<String>,
     pub warmed_build_shas: Vec<String>,
     pub custom_redactions: Vec<String>,
+    /// Opt-in active-user presence ping (online/active count ONLY: install_id, event, launcher_version).
+    pub presence_opt_in: Option<bool>,
+    /// Opt-in anonymous hardware/build/settings telemetry (zero PII).
+    pub telemetry_opt_in: Option<bool>,
+    /// Launcher version string for which the user last confirmed or declined telemetry consent.
+    pub telemetry_consent_version: Option<String>,
+    /// Randomly generated UUID v4 anonymous installation identifier (resettable in Settings).
+    pub telemetry_install_id: String,
+    /// Optional Settings override for the anonymous telemetry/presence Worker endpoint URL.
+    pub telemetry_endpoint_url: Option<String>,
 }
 
 impl Default for LauncherConfig {
@@ -168,6 +178,11 @@ impl Default for LauncherConfig {
             release_feed_url: None,
             warmed_build_shas: Vec::new(),
             custom_redactions: Vec::new(),
+            presence_opt_in: None,
+            telemetry_opt_in: None,
+            telemetry_consent_version: None,
+            telemetry_install_id: String::new(),
+            telemetry_endpoint_url: None,
         }
     }
 }

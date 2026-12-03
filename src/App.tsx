@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Gamepad2, Keyboard } from "lucide-react";
+import { ChevronDown, ChevronRight, Gamepad2, Keyboard } from "lucide-react";
 
 import { api } from "./api/tauri";
+import { LabRunsView } from "./components/LabRunsView";
 import { LogsReportView } from "./components/LogsReportView";
 import { PlayView } from "./components/PlayView";
 import { SettingsView } from "./components/SettingsView";
@@ -9,6 +10,7 @@ import { SetupView } from "./components/SetupView";
 import { Sidebar } from "./components/Sidebar";
 import type {
   BootstrapState,
+  LabRunRecord,
   LauncherAdvisories,
   LauncherUpdateInfo,
   LauncherUpdateProgress,
@@ -20,6 +22,7 @@ import type {
   ScreenshotInfo,
   SourceBuildProgress,
   SourceCommitInfo,
+  TelemetryPreview,
 } from "./types/launcher";
 
 export default function App() {
@@ -72,11 +75,37 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [savingInputMode, setSavingInputMode] = useState(false);
 
+  const [labRuns, setLabRuns] = useState<LabRunRecord[]>([]);
+  const [telemetryPreview, setTelemetryPreview] = useState<TelemetryPreview | null>(null);
+  const [consentPresence, setConsentPresence] = useState(true);
+  const [consentTelemetry, setConsentTelemetry] = useState(false);
+  const [consentPreviewOpen, setConsentPreviewOpen] = useState(false);
+  const [savingConsent, setSavingConsent] = useState(false);
+  const consentInitializedRef = useRef(false);
+
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => {
       setToast((prev) => (prev === msg ? null : prev));
     }, 4200);
+  }, []);
+
+  const refreshLabRuns = useCallback(async () => {
+    try {
+      const list = await api.listLabRuns();
+      setLabRuns(list);
+    } catch {
+      // Non-fatal
+    }
+  }, []);
+
+  const refreshTelemetryPreview = useCallback(async () => {
+    try {
+      const preview = await api.getTelemetryPreview();
+      setTelemetryPreview(preview);
+    } catch {
+      // Non-fatal
+    }
   }, []);
 
   const refreshReleases = useCallback(async (force = false) => {
@@ -273,10 +302,18 @@ export default function App() {
             .catch(() => {});
         })
       );
+
+      unlisteners.push(
+        await api.onLabRunsUpdated(() => {
+          refreshLabRuns();
+        })
+      );
     })();
 
     refreshReleases();
     refreshCommits();
+    refreshLabRuns();
+    refreshTelemetryPreview();
     api
       .listSessionScreenshots()
       .then(setScreenshots)
@@ -287,7 +324,8 @@ export default function App() {
       if (e.key === "1") setActiveTab("play");
       else if (e.key === "2") setActiveTab("setup");
       else if (e.key === "3") setActiveTab("settings");
-      else if (e.key === "4") setActiveTab("logs");
+      else if (e.key === "4") setActiveTab("lab");
+      else if (e.key === "5") setActiveTab("logs");
     };
     window.addEventListener("keydown", onKeyDown);
 
@@ -310,7 +348,26 @@ export default function App() {
       window.clearInterval(updatePollId);
       unlisteners.forEach((u) => u());
     };
-  }, [refreshReleases, refreshCommits, showToast]);
+  }, [refreshReleases, refreshCommits, refreshLabRuns, refreshTelemetryPreview, showToast]);
+
+  useEffect(() => {
+    if (!state || consentInitializedRef.current) return;
+    consentInitializedRef.current = true;
+    setConsentPresence(state.config.presence_opt_in ?? true);
+    setConsentTelemetry(state.config.telemetry_opt_in ?? false);
+  }, [state]);
+
+  useEffect(() => {
+    if (!state) return;
+    refreshTelemetryPreview();
+  }, [
+    state?.config.active_build_id,
+    state?.config.active_profile_id,
+    state?.config.launch_settings,
+    state?.config.telemetry_install_id,
+    state?.config.telemetry_endpoint_url,
+    refreshTelemetryPreview,
+  ]);
 
   useEffect(() => {
     if (!state || activeTab !== "logs") return;
@@ -704,6 +761,43 @@ export default function App() {
   );
   const isSourceBuild = activeBuild?.source === "source";
 
+  const showConsentBanner =
+    splashState === "gone" &&
+    state.config.input_mode_chosen &&
+    state.config.telemetry_consent_version !== state.launcher_version;
+
+  const handleSaveConsent = async (presence: boolean, telemetry: boolean) => {
+    setSavingConsent(true);
+    try {
+      const config = await api.saveTelemetryConsent(presence, telemetry);
+      setState((prev) => (prev ? { ...prev, config } : prev));
+      setConsentPresence(Boolean(config.presence_opt_in));
+      setConsentTelemetry(Boolean(config.telemetry_opt_in));
+      refreshTelemetryPreview();
+      if (telemetry) {
+        showToast("Saved: anonymous telemetry & active-user count enabled for this version.");
+      } else if (presence) {
+        showToast("Saved: active-user presence enabled (no hardware/settings sent).");
+      } else {
+        showToast("Saved: active-user presence and telemetry disabled for this version.");
+      }
+    } catch (e) {
+      showToast(`Could not save privacy choice: ${e}`);
+    } finally {
+      setSavingConsent(false);
+    }
+  };
+
+  const consentPreviewJson = (() => {
+    if (!consentPresence && !consentTelemetry) {
+      return "// Both options disabled — nothing will be sent.";
+    }
+    if (!telemetryPreview) return "// Loading payload preview...";
+    return consentTelemetry
+      ? telemetryPreview.telemetry_payload_json
+      : telemetryPreview.presence_payload_json;
+  })();
+
   return (
     <div className="desktop-shell">
       <div className="desktop-body">
@@ -714,6 +808,7 @@ export default function App() {
           onToggleTheme={handleToggleTheme}
           preflight={state.preflight}
           processStatus={state.process_status}
+          labRunsCount={labRuns.length}
           launcherVersion={state.launcher_version}
           launcherUpdate={launcherUpdate}
           launcherUpdateProgress={launcherUpdateProgress}
@@ -723,6 +818,93 @@ export default function App() {
         />
 
         <main className="viewport">
+          {showConsentBanner && (
+            <section
+              className="consent-banner"
+              aria-label="Anonymous Usage and Active-User Consent"
+            >
+              <div className="consent-banner-top">
+                <div className="consent-banner-copy">
+                  <div className="consent-banner-title">
+                    Optional for v{state.launcher_version}: Active-User Count &amp; Anonymous Telemetry
+                  </div>
+                  <div className="consent-banner-sub">
+                    Re-confirmed on each launcher update. Zero IP storage, zero usernames, zero file
+                    paths. Toggle each option independently or decline both.
+                  </div>
+                </div>
+                <div className="consent-actions">
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={savingConsent}
+                    onClick={() => handleSaveConsent(consentPresence, consentTelemetry)}
+                  >
+                    {!consentPresence && !consentTelemetry
+                      ? "Confirm (Send Nothing)"
+                      : consentTelemetry
+                        ? "Allow Selected"
+                        : "Allow Presence Only"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={savingConsent}
+                    onClick={() => handleSaveConsent(false, false)}
+                  >
+                    Decline
+                  </button>
+                </div>
+              </div>
+
+              <div className="consent-toggles">
+                <label className="consent-check">
+                  <input
+                    type="checkbox"
+                    checked={consentPresence}
+                    onChange={(e) => setConsentPresence(e.target.checked)}
+                  />
+                  <span>
+                    <strong>Active-User Presence (Online Count)</strong> — sends only a random
+                    resettable install ID and launcher version.
+                  </span>
+                </label>
+
+                <label className="consent-check">
+                  <input
+                    type="checkbox"
+                    checked={consentTelemetry}
+                    onChange={(e) => setConsentTelemetry(e.target.checked)}
+                  />
+                  <span>
+                    <strong>Anonymous Build &amp; Hardware Telemetry</strong> — also shares MiniVI
+                    build tag, GPU/VRAM, CPU, RAM, OS/driver, preset, and render settings.
+                  </span>
+                </label>
+              </div>
+
+              <div className="consent-preview-row">
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  onClick={() => setConsentPreviewOpen((v) => !v)}
+                >
+                  {consentPreviewOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                  <span>Preview exact JSON</span>
+                </button>
+                {telemetryPreview && !telemetryPreview.endpoint_configured && (
+                  <span className="consent-endpoint-note">
+                    No endpoint configured yet (configure in Settings to transmit).
+                  </span>
+                )}
+              </div>
+
+              {consentPreviewOpen && (
+                <pre className="consent-preview-json mono">{consentPreviewJson}</pre>
+              )}
+            </section>
+          )}
+
           {activeTab === "play" && (
             <PlayView
               hardware={state.hardware}
@@ -821,6 +1003,37 @@ export default function App() {
                 showToast(url ? "Fallback release feed saved." : "Fallback release feed cleared.");
                 refreshReleases();
               }}
+              presenceOptIn={Boolean(state.config.presence_opt_in)}
+              telemetryOptIn={Boolean(state.config.telemetry_opt_in)}
+              telemetryInstallId={state.config.telemetry_install_id}
+              telemetryEndpointUrl={state.config.telemetry_endpoint_url}
+              telemetryPreview={telemetryPreview}
+              onUpdateTelemetryPreferences={async (presence, telemetry, endpointUrl) => {
+                try {
+                  const config = await api.setTelemetryPreferences(
+                    presence,
+                    telemetry,
+                    endpointUrl
+                  );
+                  setState((prev) => (prev ? { ...prev, config } : prev));
+                  setConsentPresence(Boolean(config.presence_opt_in));
+                  setConsentTelemetry(Boolean(config.telemetry_opt_in));
+                  refreshTelemetryPreview();
+                  showToast("Presence & telemetry settings saved.");
+                } catch (e) {
+                  showToast(`Could not save telemetry preferences: ${e}`);
+                }
+              }}
+              onResetTelemetryId={async () => {
+                try {
+                  const config = await api.resetTelemetryInstallId();
+                  setState((prev) => (prev ? { ...prev, config } : prev));
+                  refreshTelemetryPreview();
+                  showToast("Generated a new random anonymous install ID.");
+                } catch (e) {
+                  showToast(`Could not reset install ID: ${e}`);
+                }
+              }}
               onUpdateSettings={async (next) => {
                 await handleUpdateSettings(next);
                 const save_folders = await api.listSaveFolders().catch(() => null);
@@ -866,6 +1079,63 @@ export default function App() {
               onCopyCommand={(cmd) => {
                 navigator.clipboard.writeText(cmd).catch(() => {});
                 showToast("CLI command copied.");
+              }}
+            />
+          )}
+
+          {activeTab === "lab" && (
+            <LabRunsView
+              runs={labRuns}
+              onRefreshRuns={() => {
+                refreshLabRuns();
+                showToast("Lab runs refreshed.");
+              }}
+              onRefreshRun={async (runId) => {
+                try {
+                  const updated = await api.refreshLabRun(runId);
+                  setLabRuns((prev) =>
+                    prev.map((r) => (r.id === updated.id ? updated : r))
+                  );
+                  showToast("Re-parsed run log and screenshots.");
+                } catch (e) {
+                  showToast(`Refresh failed: ${e}`);
+                }
+              }}
+              onAttachPresentmon={async (runId) => {
+                try {
+                  const csv = await api.pickPresentmonCsv();
+                  if (!csv) return;
+                  const updated = await api.attachPresentmonCsv(runId, csv);
+                  setLabRuns((prev) =>
+                    prev.map((r) => (r.id === updated.id ? updated : r))
+                  );
+                  showToast(
+                    updated.attachments.presentmon_ready
+                      ? "PresentMon CSV attached (Ready)."
+                      : "PresentMon CSV attached."
+                  );
+                } catch (e) {
+                  showToast(`Attach PresentMon failed: ${e}`);
+                }
+              }}
+              onCopyObjectiveReport={async (runId) => {
+                try {
+                  const md = await api.getLabRunMarkdown(runId);
+                  await navigator.clipboard.writeText(md);
+                  showToast("Objective PortWatch Lab report copied.");
+                } catch (e) {
+                  showToast(`Copy report failed: ${e}`);
+                }
+              }}
+              onOpenScreenshotsFolder={() => api.openScreenshotsFolder().catch(() => {})}
+              onDeleteRun={async (runId) => {
+                try {
+                  const next = await api.deleteLabRun(runId);
+                  setLabRuns(next);
+                  showToast("Lab run removed.");
+                } catch (e) {
+                  showToast(`Delete failed: ${e}`);
+                }
               }}
             />
           )}

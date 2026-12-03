@@ -2,8 +2,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{LaunchProfile, LaunchSettings};
 
-/// Reserved profile ID for the built-in PortWatch Lab benchmark & evidence report preset.
+/// Reserved profile ID for the built-in PortWatch Lab benchmark & evidence report preset (Normal / RT Off).
 pub const PORTWATCH_LAB_PROFILE_ID: &str = "portwatch-lab";
+/// Reserved profile ID for the built-in PortWatch Lab preset with Hardware Ray Tracing enabled.
+pub const PORTWATCH_LAB_RT_PROFILE_ID: &str = "portwatch-lab-rt";
 
 /// Matches `victory play`'s low-VRAM threshold (9216 MiB = 9 GiB, catching 8 GB cards).
 pub const LOW_VRAM_THRESHOLD_MB: u64 = 9216;
@@ -92,6 +94,10 @@ pub struct HardwareInfo {
     pub os_build: u32,
     pub is_windows_10: bool,
     pub cpu_logical_cores: usize,
+    #[serde(default)]
+    pub cpu_name: String,
+    #[serde(default)]
+    pub gpu_driver: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -341,12 +347,126 @@ pub fn portwatch_lab_profile(hw: &HardwareInfo) -> LaunchProfile {
     }
 }
 
+/// Builds the PortWatch Lab **RT-On** specification (same 1440p -> 4K Quality / FG Off / F3 Overlay specs,
+/// with Hardware Ray Tracing enabled).
+pub fn portwatch_lab_rt_settings(hw: &HardwareInfo) -> LaunchSettings {
+    let mut settings = portwatch_lab_settings(hw);
+    settings.ray_tracing = true;
+    settings
+}
+
+/// Returns the built-in **PortWatch Lab Report (RT On)** launch profile.
+pub fn portwatch_lab_rt_profile(hw: &HardwareInfo) -> LaunchProfile {
+    let upscaler_label = if hw.gpu.supports_dlss {
+        "DLSS Quality"
+    } else {
+        "FSR Quality (67%)"
+    };
+    LaunchProfile {
+        id: PORTWATCH_LAB_RT_PROFILE_ID.to_owned(),
+        name: "PortWatch Lab Report (RT On)".to_owned(),
+        description: format!(
+            "Exact PortWatch Lab RT test specs: 1440p -> 4K (3840x2160), {upscaler_label}, Ray Tracing On, Frame Gen Off, Fullscreen, F3 FPS Overlay On, DRED Off."
+        ),
+        settings: portwatch_lab_rt_settings(hw),
+    }
+}
+
+/// Returns `true` when `profile_id` is one of the built-in PortWatch Lab presets.
+pub fn is_portwatch_lab_profile(profile_id: &str) -> bool {
+    matches!(
+        profile_id,
+        PORTWATCH_LAB_PROFILE_ID | PORTWATCH_LAB_RT_PROFILE_ID
+    )
+}
+
+/// Classifies the active ray-tracing mode (`"off"`, `"hw"`, or `"sw"`) from launch settings.
+pub fn classify_rt_mode(settings: &LaunchSettings) -> &'static str {
+    let sw_override = settings.extra_vars.iter().any(|ov| {
+        if !ov.enabled {
+            return false;
+        }
+        let k = ov.key.trim().to_ascii_uppercase();
+        let v = ov.value.trim().to_ascii_lowercase();
+        ((k == "VICTORY_SW_RT" || k == "MINIVI_SW_RT") && v == "1")
+            || ((k == "VICTORY_RT_MODE" || k == "MINIVI_RT_MODE") && v == "sw")
+    });
+    if sw_override {
+        return "sw";
+    }
+    let hw_override = settings.extra_vars.iter().any(|ov| {
+        if !ov.enabled {
+            return false;
+        }
+        let k = ov.key.trim().to_ascii_uppercase();
+        let v = ov.value.trim().to_ascii_lowercase();
+        ((k == "VICTORY_RAYS" || k == "MINIVI_RAYS" || k == "VICTORY_BVH_BUILDER") && v == "1")
+            || ((k == "VICTORY_RT_MODE" || k == "MINIVI_RT_MODE") && v == "hw")
+    });
+    if settings.ray_tracing || hw_override {
+        "hw"
+    } else {
+        "off"
+    }
+}
+
+/// Maps active profile + RT setting to canonical preset slug (`"portwatch-normal"`, `"portwatch-rt"`, or `"custom"`).
+pub fn classify_preset_slug(active_profile_id: &str, settings: &LaunchSettings) -> &'static str {
+    if active_profile_id == PORTWATCH_LAB_RT_PROFILE_ID {
+        "portwatch-rt"
+    } else if active_profile_id == PORTWATCH_LAB_PROFILE_ID {
+        if classify_rt_mode(settings) != "off" {
+            "portwatch-rt"
+        } else {
+            "portwatch-normal"
+        }
+    } else {
+        "custom"
+    }
+}
+
+/// Formats an NVIDIA UMD driver `LARGE_INTEGER` (packed 4×u16 `a.b.c.d`, e.g. `32.0.16.2124`)
+/// into the standard display version (`"621.24"`), or `a.b.c.d` for non-NVIDIA adapters.
+pub fn format_umd_driver_version(vendor: GpuVendor, raw: i64) -> Option<String> {
+    if raw <= 0 {
+        return None;
+    }
+    let u = raw as u64;
+    let a = (u >> 48) & 0xFFFF;
+    let b = (u >> 32) & 0xFFFF;
+    let c = (u >> 16) & 0xFFFF;
+    let d = u & 0xFFFF;
+    if vendor == GpuVendor::Nvidia && c >= 10 {
+        let major = (c % 10) * 100 + (d / 100);
+        let minor = d % 100;
+        if major >= 300 {
+            return Some(format!("{major}.{minor:02}"));
+        }
+    }
+    Some(format!("{a}.{b}.{c}.{d}"))
+}
+
+/// Cleans a raw Windows CPU brand string (removes trademark glyphs and extra spaces).
+pub fn clean_cpu_brand_string(raw: &str) -> String {
+    let cleaned = raw
+        .replace("(R)", "")
+        .replace("(TM)", "")
+        .replace("(r)", "")
+        .replace("(tm)", "");
+    let trimmed = cleaned.split('@').next().unwrap_or(&cleaned);
+    trimmed
+        .split_whitespace()
+        .filter(|tok| !tok.eq_ignore_ascii_case("CPU"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[cfg(windows)]
 pub fn detect_hardware() -> HardwareInfo {
-    let all_gpus = enumerate_dxgi_gpus();
-    let gpu = all_gpus
+    let all_with_drivers = enumerate_dxgi_gpus_with_drivers();
+    let best = all_with_drivers
         .iter()
-        .max_by_key(|g| {
+        .max_by_key(|(g, _)| {
             // Prefer discrete NVIDIA/AMD/Intel over unknown, and highest dedicated VRAM.
             let vendor_rank = match g.vendor {
                 GpuVendor::Nvidia | GpuVendor::Amd => 2u64,
@@ -355,8 +475,14 @@ pub fn detect_hardware() -> HardwareInfo {
             };
             (g.vram_mb, vendor_rank)
         })
-        .cloned()
-        .unwrap_or_else(|| make_gpu_info("Unknown Direct3D 12 GPU".to_owned(), 0, 0, 0, 0));
+        .cloned();
+    let (gpu, gpu_driver) = best.unwrap_or_else(|| {
+        (
+            make_gpu_info("Unknown Direct3D 12 GPU".to_owned(), 0, 0, 0, 0),
+            None,
+        )
+    });
+    let all_gpus = all_with_drivers.into_iter().map(|(g, _)| g).collect();
 
     let system_ram_mb = detect_system_ram_mb();
     let (os_name, os_build) = detect_windows_version();
@@ -364,6 +490,7 @@ pub fn detect_hardware() -> HardwareInfo {
     let cpu_logical_cores = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4);
+    let cpu_name = detect_cpu_name();
 
     HardwareInfo {
         gpu,
@@ -374,6 +501,8 @@ pub fn detect_hardware() -> HardwareInfo {
         os_build,
         is_windows_10,
         cpu_logical_cores,
+        cpu_name,
+        gpu_driver,
     }
 }
 
@@ -389,13 +518,16 @@ pub fn detect_hardware() -> HardwareInfo {
         os_build: 0,
         is_windows_10: false,
         cpu_logical_cores: 4,
+        cpu_name: "Unknown CPU".to_owned(),
+        gpu_driver: None,
     }
 }
 
 #[cfg(windows)]
-fn enumerate_dxgi_gpus() -> Vec<GpuAdapterInfo> {
+fn enumerate_dxgi_gpus_with_drivers() -> Vec<(GpuAdapterInfo, Option<String>)> {
+    use windows::core::Interface;
     use windows::Win32::Graphics::Dxgi::{
-        CreateDXGIFactory1, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE,
+        CreateDXGIFactory1, IDXGIDevice, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE,
     };
 
     let mut adapters = Vec::new();
@@ -423,15 +555,69 @@ fn enumerate_dxgi_gpus() -> Vec<GpuAdapterInfo> {
             .to_owned();
         let vram_mb = (desc.DedicatedVideoMemory as u64) / (1024 * 1024);
         let shared_mb = (desc.SharedSystemMemory as u64) / (1024 * 1024);
-        adapters.push(make_gpu_info(
+        let info = make_gpu_info(
             name,
             desc.VendorId,
             desc.DeviceId,
             vram_mb,
             shared_mb,
-        ));
+        );
+        let driver = unsafe { adapter.CheckInterfaceSupport(&IDXGIDevice::IID) }
+            .ok()
+            .and_then(|raw| format_umd_driver_version(info.vendor, raw));
+        adapters.push((info, driver));
     }
     adapters
+}
+
+#[cfg(windows)]
+fn detect_cpu_name() -> String {
+    const HKEY_LOCAL_MACHINE: isize = -2147483646; // 0x80000002
+    const RRF_RT_REG_SZ: u32 = 0x0000_0002;
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn RegGetValueW(
+            hkey: isize,
+            sub_key: *const u16,
+            value: *const u16,
+            flags: u32,
+            pdw_type: *mut u32,
+            pv_data: *mut core::ffi::c_void,
+            pcb_data: *mut u32,
+        ) -> i32;
+    }
+
+    let sub_key: Vec<u16> = "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0\0"
+        .encode_utf16()
+        .collect();
+    let val_name: Vec<u16> = "ProcessorNameString\0".encode_utf16().collect();
+    let mut buf = [0u16; 256];
+    let mut byte_len = (buf.len() * 2) as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            sub_key.as_ptr(),
+            val_name.as_ptr(),
+            RRF_RT_REG_SZ,
+            core::ptr::null_mut(),
+            buf.as_mut_ptr().cast(),
+            &mut byte_len,
+        )
+    };
+    if status == 0 && byte_len >= 2 {
+        let len_u16 = ((byte_len as usize) / 2).min(buf.len());
+        let nul = buf[..len_u16]
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(len_u16);
+        let raw = String::from_utf16_lossy(&buf[..nul]);
+        let cleaned = clean_cpu_brand_string(&raw);
+        if !cleaned.is_empty() {
+            return cleaned;
+        }
+    }
+    "Unknown CPU".to_owned()
 }
 
 #[cfg(windows)]
@@ -504,6 +690,8 @@ mod tests {
             os_build,
             is_windows_10: os_build < 22000,
             cpu_logical_cores: 16,
+            cpu_name: "Intel Core i7-13700F".to_owned(),
+            gpu_driver: Some("621.24".to_owned()),
         }
     }
 

@@ -8,6 +8,7 @@ import type {
   LaunchProfile,
   LaunchSettings,
   SaveFolderInfo,
+  TelemetryPreview,
 } from "../types/launcher";
 
 interface SettingsViewProps {
@@ -26,6 +27,17 @@ interface SettingsViewProps {
   onUpdateReportPreferences: (autoSend: boolean, endpointUrl: string | null) => void;
   releaseFeedUrl: string | null;
   onUpdateReleaseFeedUrl: (url: string | null) => void;
+  presenceOptIn: boolean;
+  telemetryOptIn: boolean;
+  telemetryInstallId: string;
+  telemetryEndpointUrl: string | null;
+  telemetryPreview: TelemetryPreview | null;
+  onUpdateTelemetryPreferences: (
+    presenceOptIn: boolean,
+    telemetryOptIn: boolean,
+    telemetryEndpointUrl: string | null
+  ) => void;
+  onResetTelemetryId: () => void;
   onUpdateSettings: (next: LaunchSettings) => void;
   onPickCacheDir: () => void;
   onPickDataDir: () => void;
@@ -74,6 +86,13 @@ export function SettingsView({
   onUpdateReportPreferences,
   releaseFeedUrl,
   onUpdateReleaseFeedUrl,
+  presenceOptIn,
+  telemetryOptIn,
+  telemetryInstallId,
+  telemetryEndpointUrl,
+  telemetryPreview,
+  onUpdateTelemetryPreferences,
+  onResetTelemetryId,
   onUpdateSettings,
   onPickCacheDir,
   onPickDataDir,
@@ -85,12 +104,14 @@ export function SettingsView({
   onCopyCommand,
 }: SettingsViewProps) {
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [telemetryPreviewOpen, setTelemetryPreviewOpen] = useState(false);
   const [newKey, setNewKey] = useState("VICTORY_");
   const [newVal, setNewVal] = useState("1");
   const [addingProfile, setAddingProfile] = useState(false);
   const [profileName, setProfileName] = useState("");
   const [endpointDraft, setEndpointDraft] = useState(reportEndpointUrl ?? "");
   const [feedDraft, setFeedDraft] = useState(releaseFeedUrl ?? "");
+  const [telemetryEndpointDraft, setTelemetryEndpointDraft] = useState(telemetryEndpointUrl ?? "");
 
   const patch = (partial: Partial<LaunchSettings>) => {
     onUpdateSettings({ ...settings, ...partial });
@@ -169,7 +190,9 @@ export function SettingsView({
     return parts.join(" ");
   })();
 
-  const isPortWatchLab = activeProfileId === "portwatch-lab";
+  const isPortWatchLab =
+    activeProfileId === "portwatch-lab" || activeProfileId === "portwatch-lab-rt";
+  const isPortWatchRt = activeProfileId === "portwatch-lab-rt";
   const isPortWatchCompliant =
     settings.console_profile === "series-x" &&
     settings.resolution === "4k" &&
@@ -179,7 +202,8 @@ export function SettingsView({
     !settings.frame_gen_ready &&
     settings.fullscreen &&
     settings.stats_overlay &&
-    settings.dred_mode === "off";
+    settings.dred_mode === "off" &&
+    (!isPortWatchRt || settings.ray_tracing);
 
   return (
     <div className="view-pad">
@@ -204,7 +228,9 @@ export function SettingsView({
           <button type="button" className="btn" onClick={() => setAddingProfile((v) => !v)}>
             New Profile
           </button>
-          {activeProfileId !== "default" && activeProfileId !== "portwatch-lab" && (
+          {activeProfileId !== "default" &&
+            activeProfileId !== "portwatch-lab" &&
+            activeProfileId !== "portwatch-lab-rt" && (
             <button
               type="button"
               className="icon-btn"
@@ -832,6 +858,160 @@ export function SettingsView({
                   onClick={() => {
                     setFeedDraft("");
                     onUpdateReleaseFeedUrl(null);
+                  }}
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Privacy: Separate Active-User Presence & Anonymous Telemetry Toggles */}
+      <section className="section-block">
+        <div className="section-heading">
+          <span>Active-User Presence &amp; Anonymous Telemetry (Opt-In)</span>
+          <span className="mono" style={{ fontWeight: 400 }}>
+            Zero IP · Zero PII · Re-prompted on update
+          </span>
+        </div>
+        <div className="flat-list">
+          <div className="flat-row">
+            <div className="flat-row-main">
+              <span className="flat-row-title">Active User Presence (Online Count Only)</span>
+              <span className="flat-row-sub">
+                Counts this install as active without sending hardware specs, MiniVI version, or
+                settings (sends only random install_id, event, and launcher_version).
+              </span>
+            </div>
+            <label className="switch">
+              <input
+                type="checkbox"
+                checked={presenceOptIn}
+                onChange={(e) =>
+                  onUpdateTelemetryPreferences(
+                    e.target.checked,
+                    telemetryOptIn,
+                    telemetryEndpointUrl
+                  )
+                }
+              />
+              <span className="switch-track"><span className="switch-thumb" /></span>
+            </label>
+          </div>
+
+          <div className="flat-row">
+            <div className="flat-row-main">
+              <span className="flat-row-title">Anonymous Build &amp; Hardware Telemetry</span>
+              <span className="flat-row-sub">
+                Shares zero-PII GPU, VRAM, CPU, RAM, OS, driver, MiniVI build version, and preset
+                on startup and launch. Never includes IPs, usernames, file paths, or CLI arguments.
+              </span>
+            </div>
+            <label className="switch">
+              <input
+                type="checkbox"
+                checked={telemetryOptIn}
+                onChange={(e) =>
+                  onUpdateTelemetryPreferences(
+                    presenceOptIn,
+                    e.target.checked,
+                    telemetryEndpointUrl
+                  )
+                }
+              />
+              <span className="switch-track"><span className="switch-thumb" /></span>
+            </label>
+          </div>
+
+          <div className="flat-row" style={{ alignItems: "flex-start" }}>
+            <div className="flat-row-main">
+              <span className="flat-row-title">Anonymous Install ID</span>
+              <span className="flat-row-sub mono">{telemetryInstallId || "Not generated"}</span>
+            </div>
+            <div style={{ display: "flex", gap: 6, alignItems: "center", flexShrink: 0 }}>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setTelemetryPreviewOpen((v) => !v)}
+              >
+                {telemetryPreviewOpen ? "Hide JSON Preview" : "Preview Payload"}
+              </button>
+              <button type="button" className="btn" onClick={onResetTelemetryId}>
+                Reset Anonymous ID
+              </button>
+            </div>
+          </div>
+
+          {telemetryPreviewOpen && telemetryPreview && (
+            <div style={{ padding: "10px 0", borderBottom: "1px solid var(--border)" }}>
+              <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginBottom: 6 }}>
+                {telemetryOptIn
+                  ? "Exact JSON sent when Anonymous Build & Hardware Telemetry is enabled:"
+                  : presenceOptIn
+                  ? "Exact JSON sent when Active User Presence (only) is enabled:"
+                  : "Both toggles are currently off — nothing is sent. Below is the exact JSON if enabled:"}
+              </div>
+              <pre
+                className="mono"
+                style={{
+                  margin: 0,
+                  padding: "10px 12px",
+                  fontSize: 11.5,
+                  borderRadius: 5,
+                  background: "var(--bg-console)",
+                  color: "#cbd5e1",
+                  border: "1px solid var(--border)",
+                  overflowX: "auto",
+                  userSelect: "text",
+                }}
+              >
+                {telemetryOptIn
+                  ? telemetryPreview.telemetry_payload_json
+                  : telemetryPreview.presence_payload_json}
+              </pre>
+            </div>
+          )}
+
+          <div className="flat-row" style={{ alignItems: "flex-start" }}>
+            <div className="flat-row-main">
+              <span className="flat-row-title">Telemetry Endpoint URL (Optional Override)</span>
+              <span className="flat-row-sub">
+                Cloudflare Worker base URL (e.g.{" "}
+                <span className="mono">https://telemetry.example.workers.dev</span>). Leave empty to
+                use compiled-in default (or stay disabled if unset).
+              </span>
+            </div>
+            <div style={{ display: "flex", gap: 6, alignItems: "center", flexShrink: 0 }}>
+              <input
+                type="url"
+                className="input mono"
+                style={{ width: 260 }}
+                placeholder="https://telemetry.example.workers.dev"
+                value={telemetryEndpointDraft}
+                onChange={(e) => setTelemetryEndpointDraft(e.target.value)}
+              />
+              <button
+                type="button"
+                className="btn"
+                onClick={() =>
+                  onUpdateTelemetryPreferences(
+                    presenceOptIn,
+                    telemetryOptIn,
+                    telemetryEndpointDraft.trim() || null
+                  )
+                }
+              >
+                Save
+              </button>
+              {telemetryEndpointUrl && (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    setTelemetryEndpointDraft("");
+                    onUpdateTelemetryPreferences(presenceOptIn, telemetryOptIn, null);
                   }}
                 >
                   Clear

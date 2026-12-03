@@ -6,6 +6,7 @@ import type {
   BootstrapState,
   BuildToolchainStatus,
   ConfigAndPreflight,
+  LabRunRecord,
   LauncherAdvisories,
   LauncherConfig,
   LauncherUpdateInfo,
@@ -26,6 +27,7 @@ import type {
   SendReportResult,
   SourceBuildProgress,
   SourceCommitInfo,
+  TelemetryPreview,
 } from "../types/launcher";
 
 export const api = {
@@ -101,6 +103,41 @@ export const api = {
     invoke<void>("copy_screenshot_to_clipboard", { path }),
   openScreenshotsFolder: () => invoke<void>("open_screenshots_folder"),
 
+  getTelemetryPreview: () => invoke<TelemetryPreview>("get_telemetry_preview"),
+  saveTelemetryConsent: (presenceOptIn: boolean, telemetryOptIn: boolean) =>
+    invoke<LauncherConfig>("save_telemetry_consent", {
+      presenceOptIn,
+      telemetryOptIn,
+    }),
+  setTelemetryPreferences: (
+    presenceOptIn: boolean,
+    telemetryOptIn: boolean,
+    telemetryEndpointUrl: string | null
+  ) =>
+    invoke<LauncherConfig>("set_telemetry_preferences", {
+      presenceOptIn,
+      telemetryOptIn,
+      telemetryEndpointUrl,
+    }),
+  resetTelemetryInstallId: () => invoke<LauncherConfig>("reset_telemetry_install_id"),
+
+  listLabRuns: () => invoke<LabRunRecord[]>("list_lab_runs"),
+  refreshLabRun: (runId: string) => invoke<LabRunRecord>("refresh_lab_run", { runId }),
+  attachPresentmonCsv: (runId: string, csvPath: string) =>
+    invoke<LabRunRecord>("attach_presentmon_csv", { runId, csvPath }),
+  deleteLabRun: (runId: string) => invoke<LabRunRecord[]>("delete_lab_run", { runId }),
+  getLabRunMarkdown: (runId: string) => invoke<string>("get_lab_run_markdown", { runId }),
+
+  pickPresentmonCsv: async (): Promise<string | null> => {
+    const selected = await openDialog({
+      directory: false,
+      multiple: false,
+      title: "Select PresentMon CSV capture",
+      filters: [{ name: "CSV File", extensions: ["csv"] }],
+    });
+    return typeof selected === "string" ? selected : null;
+  },
+
   pickFolder: async (title: string): Promise<string | null> => {
     const selected = await openDialog({ directory: true, multiple: false, title });
     return typeof selected === "string" ? selected : null;
@@ -145,4 +182,7 @@ export const api = {
 
   onScreenshotCaptured: (cb: (shot: ScreenshotInfo) => void): Promise<UnlistenFn> =>
     listen<ScreenshotInfo>("screenshot-captured", (e) => cb(e.payload)),
+
+  onLabRunsUpdated: (cb: () => void): Promise<UnlistenFn> =>
+    listen<void>("lab-runs-updated", () => cb()),
 };

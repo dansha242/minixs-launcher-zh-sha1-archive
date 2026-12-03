@@ -1,18 +1,20 @@
 pub mod config;
 pub mod hardware;
+pub mod lab_runs;
 pub mod logs;
 pub mod preflight;
 pub mod report;
 pub mod runner;
 pub mod sanitizer;
 pub mod screenshots;
+pub mod telemetry;
 pub mod updater;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::Mutex;
 
@@ -24,8 +26,13 @@ use crate::config::{
     LaunchSettings, LauncherConfig, SaveFolderInfo,
 };
 use crate::hardware::{
-    detect_hardware, portwatch_lab_profile, portwatch_lab_settings, recommend_settings,
-    HardwareInfo, HardwareRecommendation, PORTWATCH_LAB_PROFILE_ID,
+    detect_hardware, is_portwatch_lab_profile, portwatch_lab_profile, portwatch_lab_rt_profile,
+    portwatch_lab_rt_settings, portwatch_lab_settings, recommend_settings, HardwareInfo,
+    HardwareRecommendation, PORTWATCH_LAB_PROFILE_ID, PORTWATCH_LAB_RT_PROFILE_ID,
+};
+use crate::lab_runs::{
+    attach_presentmon_to_run, build_objective_report_markdown, lab_runs_file_path,
+    load_lab_runs_from, refresh_lab_run_metrics, save_lab_runs_to, start_lab_run, LabRunRecord,
 };
 use crate::logs::{
     analyze_log, list_victory_logs, read_log_for_analysis, read_log_tail, LogAnalysis,
@@ -46,6 +53,10 @@ use crate::sanitizer::SanitizeContext;
 use crate::screenshots::{
     capture_or_detect_screenshot, copy_png_to_clipboard, list_screenshots_in, screenshots_dir,
     ScreenshotInfo,
+};
+use crate::telemetry::{
+    build_telemetry_preview, dispatch_telemetry_ping, ensure_telemetry_install_id,
+    generate_uuid_v4, TelemetryEventKind, TelemetryPreview,
 };
 use crate::updater::{
     check_build_toolchain, check_launcher_update, fetch_minivi_releases, fetch_recent_commits,
@@ -140,7 +151,7 @@ async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapStat
     let initial_tab = std::env::args()
         .skip_while(|a| a != "--tab")
         .nth(1)
-        .filter(|t| matches!(t.as_str(), "play" | "setup" | "settings" | "logs"));
+        .filter(|t| matches!(t.as_str(), "play" | "setup" | "settings" | "lab" | "logs"));
     let theme_override = std::env::args()
         .skip_while(|a| a != "--theme")
         .nth(1)
@@ -350,6 +361,7 @@ async fn delete_profile(
     if cfg.profiles.len() <= 1
         || profile_id == "default"
         || profile_id == PORTWATCH_LAB_PROFILE_ID
+        || profile_id == PORTWATCH_LAB_RT_PROFILE_ID
     {
         return Err("Cannot delete a built-in profile.".to_owned());
     }
@@ -371,7 +383,9 @@ async fn reset_to_recommended(state: State<'_, AppState>) -> Result<LauncherConf
     let prev_cache = cfg.launch_settings.cache_dir.clone();
     let prev_data = cfg.launch_settings.data_dir.clone();
 
-    let mut rec = if cfg.active_profile_id == PORTWATCH_LAB_PROFILE_ID {
+    let mut rec = if cfg.active_profile_id == PORTWATCH_LAB_RT_PROFILE_ID {
+        portwatch_lab_rt_settings(&state.hardware)
+    } else if cfg.active_profile_id == PORTWATCH_LAB_PROFILE_ID {
         portwatch_lab_settings(&state.hardware)
     } else {
         state.recommendation.settings.clone()
@@ -637,6 +651,35 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
     let extra_env = build_storage_env(&runtime_home, &cfg.launch_settings);
     let play_label = format!("MiniVI ({})", build.version);
 
+    // Fire-and-forget opt-in anonymous presence/telemetry ping (never blocks launch).
+    dispatch_telemetry_ping(
+        &cfg,
+        &state.hardware,
+        env!("CARGO_PKG_VERSION"),
+        TelemetryEventKind::GameLaunch,
+    );
+
+    // Record a PortWatch Lab run entry whenever launching with a PortWatch Lab preset (Normal or RT-On).
+    let lab_run_id = if is_portwatch_lab_profile(&cfg.active_profile_id) {
+        match start_lab_run(
+            &lab_runs_file_path(),
+            &runtime_home,
+            &state.hardware,
+            &cfg.active_profile_id,
+            &cfg.launch_settings,
+            env!("CARGO_PKG_VERSION"),
+            &build.version,
+        ) {
+            Ok(run) => {
+                let _ = app.emit("lab-runs-updated", ());
+                Some(run.id)
+            }
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
+
     // Auto-warm shaders on first Play when the shader/pipeline cache for the active build is
     // missing, empty, or sparsely populated (unless opted out in Settings or `--preload` is enabled).
     let disk_warmed = load_config_from(&config_file_path()).warmed_build_shas;
@@ -667,6 +710,7 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
             extra_env: extra_env.clone(),
             task_label: play_label,
             build_sha: Some(build.sha256.clone()),
+            lab_run_id,
         };
         return spawn_managed_process_with_followup(
             app,
@@ -681,6 +725,10 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
         )
         .await
         .map_err(|e| format!("{e:#}"));
+    }
+
+    {
+        state.runner.lock().await.active_lab_run_id = lab_run_id;
     }
 
     let phase = if cfg.launch_settings.preload_before_launch {
@@ -974,6 +1022,125 @@ async fn open_screenshots_folder() -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+async fn get_telemetry_preview(state: State<'_, AppState>) -> Result<TelemetryPreview, String> {
+    let cfg = state.config.lock().await.clone();
+    Ok(build_telemetry_preview(
+        &cfg,
+        &state.hardware,
+        env!("CARGO_PKG_VERSION"),
+    ))
+}
+
+#[tauri::command]
+async fn save_telemetry_consent(
+    presence_opt_in: bool,
+    telemetry_opt_in: bool,
+    state: State<'_, AppState>,
+) -> Result<LauncherConfig, String> {
+    let mut cfg = state.config.lock().await;
+    ensure_telemetry_install_id(&mut cfg);
+    cfg.presence_opt_in = Some(presence_opt_in);
+    cfg.telemetry_opt_in = Some(telemetry_opt_in);
+    cfg.telemetry_consent_version = Some(env!("CARGO_PKG_VERSION").to_owned());
+    save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+    let snapshot = cfg.clone();
+    drop(cfg);
+
+    dispatch_telemetry_ping(
+        &snapshot,
+        &state.hardware,
+        env!("CARGO_PKG_VERSION"),
+        TelemetryEventKind::AppOpen,
+    );
+    Ok(snapshot)
+}
+
+#[tauri::command]
+async fn set_telemetry_preferences(
+    presence_opt_in: bool,
+    telemetry_opt_in: bool,
+    telemetry_endpoint_url: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<LauncherConfig, String> {
+    let mut cfg = state.config.lock().await;
+    ensure_telemetry_install_id(&mut cfg);
+    cfg.presence_opt_in = Some(presence_opt_in);
+    cfg.telemetry_opt_in = Some(telemetry_opt_in);
+    cfg.telemetry_consent_version = Some(env!("CARGO_PKG_VERSION").to_owned());
+    cfg.telemetry_endpoint_url = telemetry_endpoint_url
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+    Ok(cfg.clone())
+}
+
+#[tauri::command]
+async fn reset_telemetry_install_id(state: State<'_, AppState>) -> Result<LauncherConfig, String> {
+    let mut cfg = state.config.lock().await;
+    cfg.telemetry_install_id = generate_uuid_v4();
+    save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+    Ok(cfg.clone())
+}
+
+#[tauri::command]
+async fn list_lab_runs() -> Result<Vec<LabRunRecord>, String> {
+    let runs_path = lab_runs_file_path();
+    let victory_home = victory_home_dir();
+    let mut runs = load_lab_runs_from(&runs_path);
+    // Re-check screenshots & attachments for the most recent runs so new F12 shots show up cleanly.
+    for r in runs.iter_mut().take(15) {
+        refresh_lab_run_metrics(r, &victory_home);
+    }
+    let _ = save_lab_runs_to(&runs_path, &runs);
+    Ok(runs)
+}
+
+#[tauri::command]
+async fn refresh_lab_run(run_id: String) -> Result<LabRunRecord, String> {
+    let runs_path = lab_runs_file_path();
+    let victory_home = victory_home_dir();
+    let mut runs = load_lab_runs_from(&runs_path);
+    let record = runs
+        .iter_mut()
+        .find(|r| r.id == run_id)
+        .ok_or_else(|| format!("Lab run '{run_id}' not found"))?;
+    refresh_lab_run_metrics(record, &victory_home);
+    let out = record.clone();
+    save_lab_runs_to(&runs_path, &runs).map_err(|e| format!("{e:#}"))?;
+    Ok(out)
+}
+
+#[tauri::command]
+async fn attach_presentmon_csv(run_id: String, csv_path: String) -> Result<LabRunRecord, String> {
+    attach_presentmon_to_run(
+        &lab_runs_file_path(),
+        &victory_home_dir(),
+        &run_id,
+        Path::new(&csv_path),
+    )
+    .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn delete_lab_run(run_id: String) -> Result<Vec<LabRunRecord>, String> {
+    let runs_path = lab_runs_file_path();
+    let mut runs = load_lab_runs_from(&runs_path);
+    runs.retain(|r| r.id != run_id);
+    save_lab_runs_to(&runs_path, &runs).map_err(|e| format!("{e:#}"))?;
+    Ok(runs)
+}
+
+#[tauri::command]
+async fn get_lab_run_markdown(run_id: String) -> Result<String, String> {
+    let runs = load_lab_runs_from(&lab_runs_file_path());
+    let record = runs
+        .iter()
+        .find(|r| r.id == run_id)
+        .ok_or_else(|| format!("Lab run '{run_id}' not found"))?;
+    Ok(build_objective_report_markdown(record))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let hardware = detect_hardware();
@@ -991,9 +1158,18 @@ pub fn run() {
     if ensure_builtin_profiles(&mut cfg, portwatch_lab_profile(&hardware)) {
         dirty = true;
     }
+    if ensure_builtin_profiles(&mut cfg, portwatch_lab_rt_profile(&hardware)) {
+        dirty = true;
+    }
+    if ensure_telemetry_install_id(&mut cfg) {
+        dirty = true;
+    }
     if dirty {
         let _ = save_config_to(&config_file_path(), &cfg);
     }
+
+    let startup_cfg = cfg.clone();
+    let startup_hw = hardware.clone();
 
     let state = AppState {
         hardware,
@@ -1006,6 +1182,18 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(state)
+        .setup(move |_app| {
+            // Fire-and-forget app_open presence/telemetry ping (only if user opted in for this version).
+            tauri::async_runtime::spawn(async move {
+                dispatch_telemetry_ping(
+                    &startup_cfg,
+                    &startup_hw,
+                    env!("CARGO_PKG_VERSION"),
+                    TelemetryEventKind::AppOpen,
+                );
+            });
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             get_bootstrap_state,
             list_save_folders,
@@ -1051,6 +1239,15 @@ pub fn run() {
             capture_screenshot,
             copy_screenshot_to_clipboard,
             open_screenshots_folder,
+            get_telemetry_preview,
+            save_telemetry_consent,
+            set_telemetry_preferences,
+            reset_telemetry_install_id,
+            list_lab_runs,
+            refresh_lab_run,
+            attach_presentmon_csv,
+            delete_lab_run,
+            get_lab_run_markdown,
         ])
         .run(tauri::generate_context!())
         .expect("error while running MiniVI Launcher");
