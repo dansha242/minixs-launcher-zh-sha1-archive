@@ -1138,6 +1138,38 @@ async fn get_online_count(state: State<'_, AppState>) -> Result<Option<u64>, Str
 }
 
 #[tauri::command]
+async fn mark_whats_new_seen(
+    launcher_version: Option<String>,
+    minivi_tag: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<LauncherConfig, String> {
+    let mut cfg = state.config.lock().await;
+    let mut changed = false;
+    if let Some(v) = launcher_version
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+    {
+        if cfg.last_seen_launcher_version.as_deref() != Some(v.as_str()) {
+            cfg.last_seen_launcher_version = Some(v);
+            changed = true;
+        }
+    }
+    if let Some(t) = minivi_tag
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+    {
+        if cfg.last_seen_minivi_tag.as_deref() != Some(t.as_str()) {
+            cfg.last_seen_minivi_tag = Some(t);
+            changed = true;
+        }
+    }
+    if changed {
+        save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+    }
+    Ok(cfg.clone())
+}
+
+#[tauri::command]
 async fn reset_telemetry_install_id(state: State<'_, AppState>) -> Result<LauncherConfig, String> {
     let mut cfg = state.config.lock().await;
     cfg.telemetry_install_id = generate_uuid_v4();
@@ -1440,6 +1472,24 @@ pub fn run() {
                     );
                 }
             });
+
+            // Drive live online count refreshes from Rust every 30s so WebView2 background timer
+            // throttling never leaves the online badge stale.
+            let online_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let mut ticker = tokio::time::interval(std::time::Duration::from_secs(30));
+                ticker.tick().await; // initial fetch is triggered immediately by the frontend
+                loop {
+                    ticker.tick().await;
+                    let cfg_snapshot =
+                        online_handle.state::<AppState>().config.lock().await.clone();
+                    if let Some(count) =
+                        fetch_online_count(&cfg_snapshot, env!("CARGO_PKG_VERSION")).await
+                    {
+                        let _ = online_handle.emit("online-count-updated", count);
+                    }
+                }
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1492,6 +1542,7 @@ pub fn run() {
             set_telemetry_preferences,
             reset_telemetry_install_id,
             get_online_count,
+            mark_whats_new_seen,
             list_lab_runs,
             refresh_lab_run,
             attach_presentmon_csv,

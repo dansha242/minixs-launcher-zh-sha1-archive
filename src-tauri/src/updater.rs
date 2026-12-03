@@ -30,6 +30,8 @@ pub const GITHUB_COMMITS_API: &str =
 pub const GITHUB_COMMITS_ATOM: &str = "https://github.com/Androtim/MiniVI/commits/main.atom";
 pub const LAUNCHER_LATEST_RELEASE_API: &str =
     "https://api.github.com/repos/Androtim/MiniVI-Launcher/releases/latest";
+pub const LAUNCHER_RELEASES_ATOM: &str =
+    "https://github.com/Androtim/MiniVI-Launcher/releases.atom";
 pub const LAUNCHER_RELEASES_LATEST_WEB: &str =
     "https://github.com/Androtim/MiniVI-Launcher/releases/latest";
 pub const LAUNCHER_RELEASES_DOWNLOAD_BASE: &str =
@@ -854,6 +856,19 @@ pub fn parse_github_commits_atom(xml: &str) -> Vec<SourceCommitInfo> {
     out
 }
 
+/// Parses the newest `<entry>` from a GitHub `releases.atom` feed into `(tag, html_url, notes)`.
+pub fn parse_latest_atom_release_entry(xml: &str) -> Option<(String, String, String)> {
+    let entry_part = xml.split("<entry>").nth(1)?;
+    let end = entry_part.find("</entry>")?;
+    let entry = &entry_part[..end];
+    let href = extract_xml_link_href(entry)?;
+    let tag = extract_tag_from_release_url(&href)?;
+    let notes = extract_xml_tag_content(entry, "content")
+        .map(|s| strip_html_tags(&unescape_xml_entities(&s)))
+        .unwrap_or_default();
+    Some((tag, href, notes))
+}
+
 /// Builds a `LauncherUpdateInfo` from a release tag resolved via `/releases/latest` redirect
 /// (zero GitHub API calls), keeping full SHA-256 verification via `SHA256SUMS.txt`.
 pub fn build_launcher_update_from_tag(
@@ -1502,7 +1517,23 @@ pub async fn check_launcher_update(
         }
     }
 
-    // Zero-rate-limit fallback: follow `https://github.com/Androtim/MiniVI-Launcher/releases/latest`
+    // Zero-rate-limit fallback 1: parse `Androtim/MiniVI-Launcher/releases.atom` (includes release notes!)
+    if let Ok(atom_xml) = fetch_url_with_cache(
+        &client,
+        LAUNCHER_RELEASES_ATOM,
+        "application/atom+xml, application/xml, text/xml",
+        force_revalidate,
+    )
+    .await
+    {
+        if let Some((tag, release_url, notes)) = parse_latest_atom_release_entry(&atom_xml) {
+            let mut info = build_launcher_update_from_tag(&tag, &release_url, &install_mode);
+            info.notes = notes;
+            return Ok(Some(info));
+        }
+    }
+
+    // Zero-rate-limit fallback 2: follow `https://github.com/Androtim/MiniVI-Launcher/releases/latest`
     if let Ok((tag, release_url)) =
         resolve_latest_release_tag_via_web(LAUNCHER_RELEASES_LATEST_WEB, force_revalidate).await
     {

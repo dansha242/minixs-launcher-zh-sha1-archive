@@ -27,6 +27,8 @@ interface SidebarProps {
   labRunsCount: number;
   miniViUpdateTag: string | null;
   onlineCount: number | null;
+  refreshingOnline: boolean;
+  onRefreshOnlineCount: () => void;
   launcherVersion: string;
   launcherUpdate: LauncherUpdateInfo | null;
   launcherUpdateProgress: LauncherUpdateProgress | null;
@@ -45,6 +47,8 @@ export function Sidebar({
   labRunsCount,
   miniViUpdateTag,
   onlineCount,
+  refreshingOnline,
+  onRefreshOnlineCount,
   launcherVersion,
   launcherUpdate,
   launcherUpdateProgress,
@@ -207,17 +211,30 @@ export function Sidebar({
       )}
 
       <div className="rail-bottom">
-        {onlineCount !== null ? (
+        <button
+          type="button"
+          className="rail-online rail-online-btn mono"
+          onClick={onRefreshOnlineCount}
+          disabled={refreshingOnline}
+          title={
+            onlineCount !== null
+              ? "Users currently online in MiniVI Launcher (active in last 5 min) — click to refresh"
+              : "Online count unavailable — click to retry"
+          }
+        >
           <span
-            className="rail-online mono"
-            title="Users currently online in MiniVI Launcher (active in last 5 min)"
-          >
-            <span className={`online-led ${onlineCount > 0 ? "live" : "idle"}`} />
-            <span>{onlineCount} online</span>
+            className={`online-led ${
+              onlineCount !== null && onlineCount > 0 ? "live" : "idle"
+            }`}
+          />
+          <span>
+            {refreshingOnline
+              ? "Refreshing..."
+              : onlineCount !== null
+              ? `${onlineCount} online`
+              : "Offline"}
           </span>
-        ) : (
-          <span className="rail-hint mono">Offline</span>
-        )}
+        </button>
         <button
           type="button"
           className="icon-btn"

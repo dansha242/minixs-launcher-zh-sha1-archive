@@ -157,6 +157,10 @@ pub struct LauncherConfig {
     pub telemetry_endpoint_url: Option<String>,
     /// One-time migration flag ensuring built-in PortWatch Lab profiles default to auto-capturing PresentMon.
     pub presentmon_auto_default_applied: bool,
+    /// Last Launcher version the user viewed in "What's New" (drives the unread accent dot).
+    pub last_seen_launcher_version: Option<String>,
+    /// Last MiniVI build tag the user viewed in "What's New" (drives the unread accent dot).
+    pub last_seen_minivi_tag: Option<String>,
 }
 
 impl Default for LauncherConfig {
@@ -189,6 +193,8 @@ impl Default for LauncherConfig {
             telemetry_install_id: String::new(),
             telemetry_endpoint_url: None,
             presentmon_auto_default_applied: false,
+            last_seen_launcher_version: None,
+            last_seen_minivi_tag: None,
         }
     }
 }
@@ -426,9 +432,10 @@ pub fn resolve_cache_dir(runtime_home: &Path, settings: &LaunchSettings) -> Path
         .unwrap_or_else(|| default_cache_dir(runtime_home))
 }
 
-/// Minimum translated shader files required to consider an unrecorded build's cache already warm
-/// (prevents a handful of stray files from a short crash from falsely skipping first-run warmup).
-pub const MIN_WARM_SHADER_FILES: usize = 100;
+/// Minimum translated shader files required (alongside at least one compiled pipeline file) to
+/// consider an unrecorded build's cache already warm (prevents partial caches from other forks or
+/// short crashed runs from falsely skipping first-run shader warmup).
+pub const MIN_WARM_SHADER_FILES: usize = 1000;
 
 fn count_files_up_to(root: &Path, depth: u8, limit: usize) -> usize {
     let Ok(entries) = std::fs::read_dir(root) else {
@@ -496,9 +503,11 @@ pub fn is_shader_cache_cold_for_build(
         }
     }
 
-    // If a real prior preload already populated >= 100 shader files (e.g. run from CLI),
-    // treat the cache as warm.
-    if shader_files >= MIN_WARM_SHADER_FILES {
+    // If a real prior preload already populated >= 1,000 shader files AND at least one compiled
+    // pipeline file (e.g. run from CLI), treat the cache as warm. Requiring pipelines too prevents
+    // users coming from another fork with only partial shaders from skipping warmup and hitting
+    // black-screen cutscenes.
+    if shader_files >= MIN_WARM_SHADER_FILES && pipeline_files > 0 {
         return false;
     }
 
@@ -1202,10 +1211,22 @@ mod tests {
             &cfg.warmed_build_shas
         ));
 
-        // A fully populated shader cache (>= 100 files) is warm even without a recorded SHA
+        // A sparse shader cache (e.g. 105 files from another fork or aborted run) must STILL be cold
         for i in 5..105 {
             std::fs::write(shaders.join(format!("s{i}.dxil")), b"DXBC").unwrap();
         }
+        assert!(is_shader_cache_cold_for_build(&home, &s, Some("sha-bbb"), &[]));
+
+        // Even >= 1,000 shader files with 0 pipeline files must STILL be cold unless build SHA is recorded
+        for i in 105..1005 {
+            std::fs::write(shaders.join(format!("s{i}.dxil")), b"DXBC").unwrap();
+        }
+        assert!(is_shader_cache_cold_for_build(&home, &s, Some("sha-bbb"), &[]));
+
+        // Once >= 1,000 shader files AND at least one compiled pipeline file exist, cache is warm
+        let pipelines = cache_dir.join("pipelines");
+        std::fs::create_dir_all(&pipelines).unwrap();
+        std::fs::write(pipelines.join("pso_0001.bin"), b"PSO").unwrap();
         assert!(!is_shader_cache_cold_for_build(&home, &s, Some("sha-bbb"), &[]));
     }
 

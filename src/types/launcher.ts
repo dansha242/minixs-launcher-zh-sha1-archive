@@ -116,6 +116,8 @@ export interface LauncherConfig {
   telemetry_consent_version: string | null;
   telemetry_install_id: string;
   telemetry_endpoint_url: string | null;
+  last_seen_launcher_version: string | null;
+  last_seen_minivi_tag: string | null;
 }
 
 export type CheckStatus = "ok" | "warning" | "missing" | "corrupt" | "optional";

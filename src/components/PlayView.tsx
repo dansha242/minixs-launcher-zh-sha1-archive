@@ -10,6 +10,7 @@ import {
   FlaskConical,
   FolderOpen,
   Play,
+  Sparkles,
   Square,
   Trash2,
 } from "lucide-react";
@@ -30,6 +31,7 @@ import type {
   NavTab,
   PreflightReport,
   PreloadProgressPayload,
+  PresentMonStatus,
   ProcessStatusPayload,
   SourceBuildProgress,
   SourceCommitInfo,
@@ -71,6 +73,9 @@ interface PlayViewProps {
   onRefreshToolchain: () => void;
   onOpenExternalUrl: (url: string) => void;
   onNavigate: (tab: NavTab) => void;
+  presentMonStatus: PresentMonStatus | null;
+  hasUnreadWhatsNew: boolean;
+  onOpenWhatsNew: (tab?: "launcher" | "minivi") => void;
 }
 
 function statusMeta(
@@ -129,6 +134,9 @@ export function PlayView({
   onRefreshToolchain,
   onOpenExternalUrl,
   onNavigate,
+  presentMonStatus,
+  hasUnreadWhatsNew,
+  onOpenWhatsNew,
 }: PlayViewProps) {
   const [paneMode, setPaneMode] = useState<"releases" | "source">("releases");
   const [selectedTag, setSelectedTag] = useState<string>("");
@@ -334,6 +342,14 @@ export function PlayView({
                         <span>{showMiniViNotes ? "Hide notes" : "Release notes"}</span>
                       </button>
                     )}
+                    <button
+                      type="button"
+                      className="update-banner-link"
+                      onClick={() => onOpenWhatsNew("minivi")}
+                    >
+                      <Sparkles size={12} strokeWidth={1.75} />
+                      <span>What&apos;s New</span>
+                    </button>
                     {miniViUpdateRelease.html_url && (
                       <button
                         type="button"
@@ -413,6 +429,14 @@ export function PlayView({
                         <span>{showLauncherNotes ? "Hide notes" : "Release notes"}</span>
                       </button>
                     )}
+                    <button
+                      type="button"
+                      className="update-banner-link"
+                      onClick={() => onOpenWhatsNew("launcher")}
+                    >
+                      <Sparkles size={12} strokeWidth={1.75} />
+                      <span>What&apos;s New</span>
+                    </button>
                     {launcherUpdate.release_url && (
                       <button
                         type="button"
@@ -520,10 +544,30 @@ export function PlayView({
               <div className="lab-notice-step">
                 <span className="lab-step-num mono">2</span>
                 <span>
-                  <strong>Capture evidence in-world:</strong> PresentMon is{" "}
-                  <strong>auto-recorded by default</strong> for Lab presets (play 60s+ for a
-                  verified CSV), and press <strong className="mono">F12</strong> for a 4K
-                  screenshot.
+                  <strong>Capture evidence in-world:</strong> PresentMon auto-captures when enabled
+                  in Settings (default ON for Lab presets; play 60s+ for a verified CSV) and press{" "}
+                  <strong className="mono">F12</strong> for a 4K screenshot.{" "}
+                  <button
+                    type="button"
+                    className={`lab-inline-pill ${
+                      config.launch_settings.auto_capture_presentmon &&
+                      presentMonStatus?.binary_path &&
+                      presentMonStatus?.etw_ready
+                        ? "ok"
+                        : ""
+                    }`}
+                    onClick={() => onNavigate("settings")}
+                    title={
+                      presentMonStatus?.status_note ??
+                      "Configure automatic PresentMon capture in Settings"
+                    }
+                  >
+                    {config.launch_settings.auto_capture_presentmon &&
+                    presentMonStatus?.binary_path &&
+                    presentMonStatus?.etw_ready
+                      ? "PresentMon Ready"
+                      : "Setup PresentMon"}
+                  </button>
                 </span>
               </div>
               <div className="lab-notice-step">
@@ -565,6 +609,16 @@ export function PlayView({
             <span className={`dot ${st.dot}`} />
             <span>{st.label}</span>
           </span>
+          <button
+            type="button"
+            className="whats-new-top-btn"
+            onClick={() => onOpenWhatsNew()}
+            title="Plain-English highlights for the Launcher and latest MiniVI build"
+          >
+            <Sparkles size={12} strokeWidth={1.75} />
+            <span>What&apos;s New</span>
+            {hasUnreadWhatsNew && <span className="whats-new-dot" aria-label="Unread updates" />}
+          </button>
         </div>
 
         <div className="cover-hero">

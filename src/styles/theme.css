@@ -2239,3 +2239,192 @@ body,
   line-height: 1.4;
   flex-shrink: 0;
 }
+
+/* ── Clickable Online Count Badge ────────────────────────────────────────── */
+.rail-online-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  padding: 3px 6px;
+  margin-left: -6px;
+  border-radius: 5px;
+  cursor: pointer;
+  font-family: inherit;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.rail-online-btn:hover:not(:disabled) {
+  background: var(--bg-control);
+  border-color: var(--border);
+  color: var(--text-primary);
+}
+
+.rail-online-btn:disabled {
+  opacity: 0.7;
+  cursor: default;
+}
+
+/* ── Compact Top-Bar "What's New" Button & Modal ─────────────────────────── */
+.whats-new-top-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: rgba(15, 17, 21, 0.72);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
+}
+
+[data-theme="light"] .whats-new-top-btn {
+  background: rgba(255, 255, 255, 0.84);
+}
+
+.whats-new-top-btn:hover {
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+
+.whats-new-dot,
+.whats-new-tab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex-shrink: 0;
+}
+
+.whats-new-modal {
+  max-width: 540px;
+}
+
+.whats-new-tabs {
+  display: flex;
+  gap: 6px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 10px;
+  margin-top: 12px;
+}
+
+.whats-new-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-rail);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+}
+
+.whats-new-tab:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.whats-new-tab.active {
+  background: var(--accent-muted);
+  border-color: var(--accent);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.whats-new-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 0 8px;
+}
+
+.whats-new-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.whats-new-ver {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.whats-new-ext-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--accent);
+  font-size: 11.5px;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.whats-new-ext-link:hover {
+  text-decoration: underline;
+}
+
+.whats-new-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-primary);
+}
+
+.whats-new-list li::marker {
+  color: var(--accent);
+}
+
+.whats-new-empty {
+  margin: 4px 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+/* ── Inline PresentMon status pill inside PortWatch Lab notice ───────────── */
+.lab-inline-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 7px;
+  margin-left: 4px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-control);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-family: inherit;
+  vertical-align: middle;
+  cursor: pointer;
+  transition: border-color 120ms ease, color 120ms ease;
+}
+
+.lab-inline-pill:hover {
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+
+.lab-inline-pill.ok {
+  border-color: rgba(34, 197, 94, 0.45);
+  background: rgba(34, 197, 94, 0.12);
+  color: var(--ok);
+}

@@ -10,6 +10,7 @@ import { SettingsView } from "./components/SettingsView";
 import { SetupView } from "./components/SetupView";
 import { Sidebar } from "./components/Sidebar";
 import { UpdaterSplashCard, mapProgressToSplashProps } from "./components/UpdaterSplash";
+import { WhatsNewModal, type WhatsNewTab } from "./components/WhatsNewModal";
 import type {
   BootstrapState,
   LabRunRecord,
@@ -43,6 +44,8 @@ export default function App() {
   const [buildProgress, setBuildProgress] = useState<SourceBuildProgress | null>(null);
   const [installingReleaseTag, setInstallingReleaseTag] = useState<string | null>(null);
   const [launcherUpdate, setLauncherUpdate] = useState<LauncherUpdateInfo | null>(null);
+  const [latestLauncherRelease, setLatestLauncherRelease] = useState<LauncherUpdateInfo | null>(null);
+  const [whatsNewTab, setWhatsNewTab] = useState<WhatsNewTab | null>(null);
   const [advisories, setAdvisories] = useState<LauncherAdvisories | null>(null);
   const [launcherUpdateProgress, setLauncherUpdateProgress] =
     useState<LauncherUpdateProgress | null>(null);
@@ -84,6 +87,7 @@ export default function App() {
   const [installingPresentMon, setInstallingPresentMon] = useState(false);
   const [telemetryPreview, setTelemetryPreview] = useState<TelemetryPreview | null>(null);
   const [onlineCount, setOnlineCount] = useState<number | null>(null);
+  const [refreshingOnline, setRefreshingOnline] = useState(false);
   const [consentPresence, setConsentPresence] = useState(false);
   const [consentTelemetry, setConsentTelemetry] = useState(false);
   const [consentPreviewOpen, setConsentPreviewOpen] = useState(false);
@@ -124,7 +128,8 @@ export default function App() {
     }
   }, []);
 
-  const refreshOnlineCount = useCallback(async () => {
+  const refreshOnlineCount = useCallback(async (manual = false) => {
+    if (manual) setRefreshingOnline(true);
     try {
       const count = await api.getOnlineCount();
       if (typeof count === "number") {
@@ -132,6 +137,8 @@ export default function App() {
       }
     } catch {
       // Non-fatal / offline
+    } finally {
+      if (manual) setRefreshingOnline(false);
     }
   }, []);
 
@@ -194,6 +201,7 @@ export default function App() {
       try {
         const u = await api.checkSelfUpdate(forceRevalidate);
         if (!active) return;
+        if (u) setLatestLauncherRelease(u);
         if (u?.update_available) {
           setLauncherUpdate(u);
           if (allowAutoInstall && autoInstallEnabled && u.can_auto_update && !selfUpdateLockRef.current) {
@@ -251,9 +259,15 @@ export default function App() {
       }
 
       // When auto-update is enabled, the compact startup updater window already checked & installed
-      // before revealing main; only refresh advisories here (and run normal checks when disabled).
+      // before revealing main; still fetch cached release notes for What's New without installing.
       if (autoUpdateEnabled || relaunchedAfterUpdate) {
         refreshAdvisories(true);
+        api
+          .checkSelfUpdate(false)
+          .then((u) => {
+            if (active && u) setLatestLauncherRelease(u);
+          })
+          .catch(() => {});
       } else {
         silentCheckForUpdate(isIdle, false, true);
       }
@@ -355,6 +369,14 @@ export default function App() {
           }
         })
       );
+
+      unlisteners.push(
+        await api.onOnlineCountUpdated((count) => {
+          if (typeof count === "number") {
+            setOnlineCount(count);
+          }
+        })
+      );
     })();
 
     refreshReleases();
@@ -378,25 +400,33 @@ export default function App() {
     };
     window.addEventListener("keydown", onKeyDown);
 
-    // Automatically re-check for launcher updates when refocusing the window (2 min cooldown)
-    // and every 10 minutes in the background while open.
+    // Automatically refresh online count + re-check launcher updates when refocusing or
+    // returning from background so WebView2 throttling never leaves the badge stale.
     const onWindowFocus = () => {
+      refreshOnlineCount();
       if (Date.now() - lastUpdateCheckRef.current >= 2 * 60 * 1000) {
         silentCheckForUpdate(false, false);
       }
     };
+    const onVisibilityChange = () => {
+      if (!document.hidden) {
+        refreshOnlineCount();
+      }
+    };
     window.addEventListener("focus", onWindowFocus);
+    document.addEventListener("visibilitychange", onVisibilityChange);
     const updatePollId = window.setInterval(() => {
       silentCheckForUpdate(false, false);
     }, 10 * 60 * 1000);
     const onlinePollId = window.setInterval(() => {
       refreshOnlineCount();
-    }, 60 * 1000);
+    }, 30 * 1000);
 
     return () => {
       active = false;
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("focus", onWindowFocus);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       window.clearInterval(updatePollId);
       window.clearInterval(onlinePollId);
       unlisteners.forEach((u) => u());
@@ -757,6 +787,7 @@ export default function App() {
     api.fetchAdvisories(true).then(setAdvisories).catch(() => {});
     try {
       const info = await api.checkSelfUpdate(true);
+      if (info) setLatestLauncherRelease(info);
       if (info?.update_available) {
         setLauncherUpdate(info);
         showToast(`MiniVI Launcher v${info.latest_version} is available.`);
@@ -913,6 +944,38 @@ export default function App() {
     return "Confirm & Enable Presence";
   })();
 
+  const latestMiniViRelease =
+    miniViUpdateRelease ??
+    releases.find((r) => activeBuild && r.tag_name === activeBuild.version) ??
+    releases[0] ??
+    null;
+  const currentLauncherVerForSeen = latestLauncherRelease?.update_available
+    ? latestLauncherRelease.latest_version
+    : state.launcher_version;
+  const currentMiniViTagForSeen =
+    latestMiniViRelease?.tag_name ?? activeBuild?.version ?? null;
+  const hasUnreadLauncher =
+    state.config.last_seen_launcher_version !== currentLauncherVerForSeen;
+  const hasUnreadMiniVi = Boolean(
+    currentMiniViTagForSeen &&
+      state.config.last_seen_minivi_tag !== currentMiniViTagForSeen
+  );
+  const hasUnreadWhatsNew = hasUnreadLauncher || hasUnreadMiniVi;
+
+  const handleOpenWhatsNew = (tab?: WhatsNewTab) => {
+    const initial: WhatsNewTab =
+      tab ?? (hasUnreadMiniVi && !hasUnreadLauncher ? "minivi" : "launcher");
+    setWhatsNewTab(initial);
+    if (hasUnreadLauncher || hasUnreadMiniVi) {
+      api
+        .markWhatsNewSeen(currentLauncherVerForSeen, currentMiniViTagForSeen)
+        .then((config) => {
+          setState((prev) => (prev ? { ...prev, config } : prev));
+        })
+        .catch(() => {});
+    }
+  };
+
   return (
     <div className="desktop-shell">
       <div className="desktop-body">
@@ -926,6 +989,8 @@ export default function App() {
           labRunsCount={labRuns.length}
           miniViUpdateTag={miniViUpdateRelease?.tag_name ?? null}
           onlineCount={onlineCount}
+          refreshingOnline={refreshingOnline}
+          onRefreshOnlineCount={() => refreshOnlineCount(true)}
           launcherVersion={state.launcher_version}
           launcherUpdate={launcherUpdate}
           launcherUpdateProgress={launcherUpdateProgress}
@@ -975,6 +1040,9 @@ export default function App() {
               onRefreshToolchain={handleRefreshToolchain}
               onOpenExternalUrl={(url) => api.openExternalUrl(url).catch(() => {})}
               onNavigate={setActiveTab}
+              presentMonStatus={presentMonStatus}
+              hasUnreadWhatsNew={hasUnreadWhatsNew}
+              onOpenWhatsNew={handleOpenWhatsNew}
             />
           )}
 
@@ -1469,6 +1537,20 @@ export default function App() {
             </p>
           </div>
         </div>
+      )}
+
+      {whatsNewTab && (
+        <WhatsNewModal
+          initialTab={whatsNewTab}
+          launcherVersion={state.launcher_version}
+          latestLauncherRelease={latestLauncherRelease}
+          activeBuild={activeBuild ?? null}
+          latestMiniViRelease={latestMiniViRelease}
+          hasUnreadLauncher={hasUnreadLauncher}
+          hasUnreadMiniVi={hasUnreadMiniVi}
+          onOpenExternalUrl={(url) => api.openExternalUrl(url).catch(() => {})}
+          onClose={() => setWhatsNewTab(null)}
+        />
       )}
 
       {launcherUpdateProgress && (

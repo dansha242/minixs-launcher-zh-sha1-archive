@@ -174,6 +174,8 @@ export const api = {
   openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
 
   getOnlineCount: () => invoke<number | null>("get_online_count"),
+  markWhatsNewSeen: (launcherVersion: string | null, miniviTag: string | null) =>
+    invoke<LauncherConfig>("mark_whats_new_seen", { launcherVersion, miniviTag }),
 
   onProcessLog: (cb: (line: ProcessLogLine) => void): Promise<UnlistenFn> =>
     listen<ProcessLogLine>("process-log", (e) => cb(e.payload)),
@@ -198,4 +200,7 @@ export const api = {
 
   onPresentmonStatus: (cb: (ev: PresentMonStatusEvent) => void): Promise<UnlistenFn> =>
     listen<PresentMonStatusEvent>("presentmon-status", (e) => cb(e.payload)),
+
+  onOnlineCountUpdated: (cb: (count: number) => void): Promise<UnlistenFn> =>
+    listen<number>("online-count-updated", (e) => cb(e.payload)),
 };
