@@ -46,8 +46,10 @@ export default function App() {
   const [splashState, setSplashState] = useState<"visible" | "fading" | "gone">("visible");
 
   useEffect(() => {
-    autoSendReportsRef.current = Boolean(state?.config.auto_send_reports);
-  }, [state?.config.auto_send_reports]);
+    autoSendReportsRef.current = Boolean(
+      state?.config.auto_send_reports && state?.config.report_endpoint_url?.trim()
+    );
+  }, [state?.config.auto_send_reports, state?.config.report_endpoint_url]);
 
   useEffect(() => {
     const fadeTimer = setTimeout(() => setSplashState("fading"), 650);
@@ -880,6 +882,7 @@ export default function App() {
               isGameRunning={state.process_status.phase === "running"}
               capturingScreenshot={capturingScreenshot}
               customRedactions={state.config.custom_redactions}
+              reportEndpointUrl={state.config.report_endpoint_url}
               sendingReport={sendingReport}
               onSelectLogSource={handleSelectLogSource}
               onRefreshLogs={async () => {

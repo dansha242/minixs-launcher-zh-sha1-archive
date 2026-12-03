@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
@@ -16,8 +16,12 @@ use crate::runner::{ProcessLogLine, SharedRunner};
 pub const MAX_ZIP_SCREENSHOTS: usize = 5;
 /// Maximum cumulative byte size of bundled screenshots inside `minivi-report-*.zip` (25 MiB).
 pub const MAX_ZIP_SCREENSHOTS_BYTES: u64 = 25 * 1024 * 1024;
-/// Delay before fallback window capture so native `MiniVI.exe` F12 backbuffer dumps take priority.
-const NATIVE_CAPTURE_WAIT_MS: u64 = 250;
+/// Maximum time to poll for `MiniVI.exe`'s native `F12` backbuffer PNG (`minivi-*.png`)
+/// before falling back to launcher GDI window capture (`minivi-shot-*.png`).
+/// Flushing a 4K PNG from `MiniVI.exe` typically takes 300–1200 ms.
+pub const NATIVE_CAPTURE_MAX_WAIT_MS: u64 = 2000;
+/// Polling interval while waiting for `MiniVI.exe` to flush a native `F12` PNG.
+pub const NATIVE_CAPTURE_POLL_INTERVAL_MS: u64 = 100;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScreenshotInfo {
@@ -634,9 +638,79 @@ fn snapshot_native_png_names(dir: &Path) -> HashSet<String> {
         .collect()
 }
 
+fn capture_gate() -> &'static tokio::sync::Mutex<()> {
+    static GATE: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    GATE.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+fn has_png_iend_trailer(path: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    const PNG_IEND_CHUNK: [u8; 12] = [
+        0x00, 0x00, 0x00, 0x00, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82,
+    ];
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let Ok(len) = f.metadata().map(|m| m.len()) else {
+        return false;
+    };
+    if len < 36 {
+        return false;
+    }
+    if f.seek(SeekFrom::End(-12)).is_err() {
+        return false;
+    }
+    let mut tail = [0u8; 12];
+    f.read_exact(&mut tail).is_ok() && tail == PNG_IEND_CHUNK
+}
+
+fn find_new_native_png(
+    dir: &Path,
+    before_names: &HashSet<String>,
+    require_complete_iend: bool,
+) -> Option<ScreenshotInfo> {
+    list_screenshots_in(dir, None, 10, false)
+        .into_iter()
+        .find(|s| {
+            let lower = s.name.to_ascii_lowercase();
+            lower.starts_with("minivi-")
+                && !lower.starts_with("minivi-shot-")
+                && !before_names.contains(&s.name)
+                && (!require_complete_iend || has_png_iend_trailer(Path::new(&s.path)))
+        })
+}
+
+/// Polls `dir` up to `max_wait` (every `poll_interval`) for a newly written native `minivi-*.png`
+/// screenshot (excluding `minivi-shot-*.png`), waiting for the PNG `IEND` trailer when still
+/// flushing to disk so 4K backbuffer dumps are never duplicated by the GDI fallback.
+pub async fn wait_for_native_screenshot(
+    dir: &Path,
+    before_names: &HashSet<String>,
+    max_wait: Duration,
+    poll_interval: Duration,
+) -> Option<ScreenshotInfo> {
+    let start = tokio::time::Instant::now();
+    let deadline = start + max_wait;
+    let step = poll_interval.max(Duration::from_millis(20));
+
+    loop {
+        if let Some(shot) = find_new_native_png(dir, before_names, true) {
+            return Some(shot);
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            // Final check without strict trailer requirement in case a file has trailing metadata
+            // but valid IHDR dimensions — still prevents creating a duplicate `minivi-shot-*.png`.
+            return find_new_native_png(dir, before_names, false);
+        }
+        let sleep_for = step.min(deadline.saturating_duration_since(now));
+        tokio::time::sleep(sleep_for).await;
+    }
+}
+
 /// Captures a full-resolution screenshot on `F12` (or manual button click):
-/// 1) When `wait_for_native_first` is true (F12 hotkey), waits ~250ms first to see if `MiniVI.exe`
-///    itself already wrote a native backbuffer PNG (`minivi-*.png`) into `%LOCALAPPDATA%\victory\screenshots\`.
+/// 1) When `wait_for_native_first` is true (F12 hotkey), polls up to ~2000 ms for a newly flushed
+///    native `MiniVI.exe` backbuffer PNG (`minivi-*.png`) in `%LOCALAPPDATA%\victory\screenshots\`.
 /// 2) Otherwise falls back to capturing the DPI-aware native-resolution client area of the `MiniVI.exe`
 ///    window and writes `minivi-shot-YYYYMMDD-HHMMSS.png`.
 /// 3) Appends `[launcher] Saved screenshot: <filename> (<W>x<H>)` to session logs and emits `screenshot-captured`.
@@ -646,23 +720,24 @@ pub async fn capture_or_detect_screenshot(
     victory_home: PathBuf,
     wait_for_native_first: bool,
 ) -> Result<ScreenshotInfo> {
+    let _guard = capture_gate().lock().await;
     let dir = screenshots_dir(&victory_home);
     let _ = std::fs::create_dir_all(&dir);
 
     let before_names = snapshot_native_png_names(&dir);
     let active_pid = runner.lock().await.active_pid;
 
-    let mut native_shot: Option<ScreenshotInfo> = None;
-    if wait_for_native_first {
-        tokio::time::sleep(Duration::from_millis(NATIVE_CAPTURE_WAIT_MS)).await;
-        let current = list_screenshots_in(&dir, None, 10, false);
-        native_shot = current.into_iter().find(|s| {
-            let lower = s.name.to_ascii_lowercase();
-            lower.starts_with("minivi-")
-                && !lower.starts_with("minivi-shot-")
-                && !before_names.contains(&s.name)
-        });
-    }
+    let native_shot = if wait_for_native_first {
+        wait_for_native_screenshot(
+            &dir,
+            &before_names,
+            Duration::from_millis(NATIVE_CAPTURE_MAX_WAIT_MS),
+            Duration::from_millis(NATIVE_CAPTURE_POLL_INTERVAL_MS),
+        )
+        .await
+    } else {
+        None
+    };
 
     let (shot, was_native) = if let Some(native) = native_shot {
         (native, true)
@@ -828,5 +903,60 @@ mod tests {
         );
         assert_eq!(capped.len(), 2);
         assert!(capped.iter().map(|s| s.size_bytes).sum::<u64>() <= single_size * 2 + 10);
+    }
+
+    #[tokio::test]
+    async fn wait_for_native_screenshot_detects_delayed_native_png_and_waits_for_iend() {
+        let dir = tempfile::tempdir().unwrap();
+        let before = snapshot_native_png_names(dir.path());
+        let native_path = dir.path().join("minivi-20261203-032000.png");
+        let native_path_writer = native_path.clone();
+
+        tokio::spawn(async move {
+            // Simulate MiniVI.exe creating the file with valid IHDR before flushing full IDAT+IEND
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            let mut partial = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+            partial.extend_from_slice(&13u32.to_be_bytes());
+            partial.extend_from_slice(b"IHDR");
+            partial.extend_from_slice(&3840u32.to_be_bytes());
+            partial.extend_from_slice(&2160u32.to_be_bytes());
+            partial.extend_from_slice(&[8, 2, 0, 0, 0, 0, 0, 0, 0]);
+            std::fs::write(&native_path_writer, &partial).unwrap();
+
+            // Simulate 4K PNG flush finishing at ~650 ms (beyond old 250 ms single sleep)
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            write_dummy_png(&native_path_writer, 64, 36);
+        });
+
+        let found = wait_for_native_screenshot(
+            dir.path(),
+            &before,
+            Duration::from_millis(NATIVE_CAPTURE_MAX_WAIT_MS),
+            Duration::from_millis(50),
+        )
+        .await
+        .expect("should detect delayed native PNG within 2000 ms window");
+
+        assert_eq!(found.name, "minivi-20261203-032000.png");
+        assert_eq!(found.width, 64);
+        assert_eq!(found.height, 36);
+        assert!(has_png_iend_trailer(&native_path));
+    }
+
+    #[tokio::test]
+    async fn wait_for_native_screenshot_ignores_minivi_shot_and_times_out_when_absent() {
+        let dir = tempfile::tempdir().unwrap();
+        let before = snapshot_native_png_names(dir.path());
+        // Launcher fallback filenames must never be treated as native backbuffer shots
+        write_dummy_png(&dir.path().join("minivi-shot-20261203-032001.png"), 64, 36);
+
+        let found = wait_for_native_screenshot(
+            dir.path(),
+            &before,
+            Duration::from_millis(180),
+            Duration::from_millis(40),
+        )
+        .await;
+        assert!(found.is_none());
     }
 }

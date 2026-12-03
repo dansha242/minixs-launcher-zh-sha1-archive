@@ -1059,10 +1059,9 @@ pub async fn fetch_minivi_releases(
 }
 
 fn filter_v_releases(gh_releases: Vec<GhRelease>) -> Vec<MiniViReleaseInfo> {
-    gh_releases
+    let mut items: Vec<MiniViReleaseInfo> = gh_releases
         .into_iter()
         .filter(|r| !r.draft && r.tag_name.starts_with('v'))
-        .take(12)
         .map(|r| {
             let (exe_asset, sha256_asset) = select_release_assets(&r.assets);
             let body = r.body.unwrap_or_default();
@@ -1082,7 +1081,16 @@ fn filter_v_releases(gh_releases: Vec<GhRelease>) -> Vec<MiniViReleaseInfo> {
                 sha256_asset,
             }
         })
-        .collect()
+        .collect();
+    // Sort newest-first by published_at (then tag_name) because GitHub's /releases endpoint
+    // can interleave or push toggled prereleases behind older stable releases.
+    items.sort_by(|a, b| {
+        b.published_at
+            .cmp(&a.published_at)
+            .then_with(|| b.tag_name.cmp(&a.tag_name))
+    });
+    items.truncate(15);
+    items
 }
 
 fn sanitize_tag_for_folder(tag: &str) -> String {
@@ -2860,6 +2868,61 @@ mod tests {
     }
 
     #[test]
+    fn sorts_out_of_order_github_prereleases_by_published_at_and_keeps_stable_recommended() {
+        // Mirrors real GitHub /releases ordering where prereleases (.12/.11/.10) appear after .01
+        let json = r####"[
+          {
+            "tag_name": "v2026.12.03.01",
+            "prerelease": true,
+            "published_at": "2026-12-03T01:12:59Z",
+            "body": "> [!WARNING]\n> **HOLD OFF ON THIS BUILD (Testing Only):** White screen regression."
+          },
+          {
+            "tag_name": "v2026.12.02.09",
+            "prerelease": false,
+            "published_at": "2026-12-02T18:08:03Z",
+            "body": "### MiniVI v2026.12.02.09"
+          },
+          {
+            "tag_name": "v2026.12.02.01",
+            "prerelease": false,
+            "published_at": "2026-12-02T01:24:40Z",
+            "body": "### MiniVI v2026.12.02.01"
+          },
+          {
+            "tag_name": "v2026.12.02.12",
+            "prerelease": true,
+            "published_at": "2026-12-02T23:03:17Z",
+            "body": "> [!WARNING]\n> **HOLD OFF ON THIS BUILD**"
+          },
+          {
+            "tag_name": "v2026.12.02.10",
+            "prerelease": true,
+            "published_at": "2026-12-02T19:19:14Z",
+            "body": "> [!WARNING]\n> **HOLD OFF ON THIS BUILD**"
+          }
+        ]"####;
+
+        let releases = parse_releases_feed(json).unwrap();
+        let tags: Vec<&str> = releases.iter().map(|r| r.tag_name.as_str()).collect();
+        assert_eq!(
+            tags,
+            vec![
+                "v2026.12.03.01",
+                "v2026.12.02.12",
+                "v2026.12.02.10",
+                "v2026.12.02.09",
+                "v2026.12.02.01"
+            ]
+        );
+        assert!(releases[0].warning.is_some());
+        assert!(releases[1].warning.is_some());
+        assert!(releases[2].warning.is_some());
+        let rec = select_recommended_release(&releases).unwrap();
+        assert_eq!(rec.tag_name, "v2026.12.02.09");
+    }
+
+    #[test]
     fn parses_remote_advisories_json_with_global_recalled_builds_and_shas() {
         let empty = parse_advisories_json("{}").unwrap();
         assert!(empty.global_banner.is_none());
@@ -2948,6 +3011,20 @@ mod tests {
             !minivi_releases.is_empty(),
             "expected at least one v* release on Androtim/MiniVI"
         );
+        if let Some(stable) = minivi_releases.iter().find(|r| !r.prerelease && r.warning.is_none()) {
+            let rec = select_recommended_release(&minivi_releases)
+                .expect("expected recommended release");
+            assert_eq!(rec.tag_name, stable.tag_name);
+        }
+        for rel in &minivi_releases {
+            if rel.body.contains("[!WARNING]") {
+                assert!(
+                    rel.warning.is_some(),
+                    "expected warning banner extracted for {}",
+                    rel.tag_name
+                );
+            }
+        }
         let first_exe = minivi_releases
             .iter()
             .find_map(|r| r.exe_asset.as_ref())

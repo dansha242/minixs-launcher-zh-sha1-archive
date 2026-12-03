@@ -743,13 +743,14 @@ export function SettingsView({
             <div className="flat-row-main">
               <span className="flat-row-title">Auto-Send Sanitized Reports After Runs (Opt-In)</span>
               <span className="flat-row-sub">
-                Off by default. Automatically POSTs the sanitized JSON report (hardware, build SHA, settings, FPS/VRAM/timings, crash line, and 200 KiB log tail) right after a run exits. Preview exact JSON in Console &amp; Logs anytime.
+                Off by default. Requires a custom Report Endpoint URL below — automatically POSTs the sanitized JSON report (hardware, build SHA, settings, FPS/VRAM/timings, crash line, and 200 KiB log tail) right after a run exits.
               </span>
             </div>
             <label className="switch">
               <input
                 type="checkbox"
                 checked={autoSendReports}
+                disabled={!autoSendReports && !reportEndpointUrl?.trim()}
                 onChange={(e) =>
                   onUpdateReportPreferences(e.target.checked, reportEndpointUrl)
                 }

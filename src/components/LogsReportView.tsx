@@ -20,6 +20,7 @@ interface LogsReportViewProps {
   isGameRunning: boolean;
   capturingScreenshot: boolean;
   customRedactions: string[];
+  reportEndpointUrl: string | null;
   sendingReport: boolean;
   onSelectLogSource: (path: string) => void;
   onRefreshLogs: () => void;
@@ -49,6 +50,7 @@ export function LogsReportView({
   isGameRunning,
   capturingScreenshot,
   customRedactions,
+  reportEndpointUrl,
   sendingReport,
   onSelectLogSource,
   onRefreshLogs,
@@ -444,7 +446,7 @@ export function LogsReportView({
             </span>
             <span>
               Endpoint:{" "}
-              {reportPreview.report_endpoint ?? "Not configured (set in Settings)"}
+              {reportPreview.report_endpoint ?? "Custom webhook not set (optional in Settings)"}
             </span>
           </div>
           <pre style={{ margin: 0, whiteSpace: "pre-wrap", fontFamily: "inherit" }}>
@@ -479,27 +481,47 @@ export function LogsReportView({
       {/* Bottom Report & Sanitizer Action Strip */}
       <div className="logs-footer">
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={sendingReport}
-            onClick={onSendReport}
-            title={
-              reportPreview?.report_endpoint
-                ? `POST sanitized JSON report to ${reportPreview.report_endpoint}`
-                : "Configure a Report Endpoint URL in Settings -> Diagnostics & Testing"
-            }
-          >
-            {sendingReport ? "Sending..." : "Send Report"}
-          </button>
-          <button type="button" className="btn" onClick={onExportZip}>
-            Export .zip
-          </button>
+          {(() => {
+            const activeEndpoint = (
+              reportPreview?.report_endpoint ??
+              reportEndpointUrl ??
+              ""
+            ).trim();
+            const hasEndpoint = activeEndpoint.length > 0;
+            return (
+              <>
+                {hasEndpoint && (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={sendingReport}
+                    onClick={onSendReport}
+                    title={`POST sanitized JSON report to ${activeEndpoint}`}
+                  >
+                    {sendingReport ? "Sending..." : "Send Report"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={hasEndpoint ? "btn" : "btn btn-primary"}
+                  onClick={onExportZip}
+                  title="Export a privacy-sanitized .zip with logs, hardware/settings snapshot, and F12 screenshots"
+                >
+                  Export .zip
+                </button>
+                <button
+                  type="button"
+                  className={hasEndpoint ? "btn" : "btn btn-primary"}
+                  onClick={onSubmitGithubIssue}
+                  title="Open a pre-filled GitHub issue on Androtim/MiniVI (attach your exported .zip)"
+                >
+                  Open GitHub Issue
+                </button>
+              </>
+            );
+          })()}
           <button type="button" className="btn" onClick={handleCopy}>
             {copied ? "Copied Summary" : "Copy Summary"}
-          </button>
-          <button type="button" className="btn" onClick={onSubmitGithubIssue}>
-            GitHub Issue
           </button>
           <button
             type="button"
