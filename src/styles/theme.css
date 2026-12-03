@@ -1583,41 +1583,78 @@ body,
   margin-top: 1px;
 }
 
-/* ── Per-Update PortWatch Lab Testers Popup ──────────────────────────────── */
-.lab-tester-modal {
-  max-width: 540px;
-  border-top: 3px solid var(--ok);
+/* ── DX12 Mesh Shaders / Feature Level 12_2 GPU Compatibility Warning Banner ── */
+.gpu-compat-wrap {
+  padding: 14px 20px 0 20px;
+  background: var(--bg-canvas);
 }
 
-.lab-tester-steps {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px 14px;
-  margin-bottom: 14px;
-  border-radius: 7px;
-  border: 1px solid rgba(34, 197, 94, 0.3);
-  background: rgba(34, 197, 94, 0.06);
+.gpu-compat-banner {
+  padding: 16px 20px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, rgba(234, 179, 8, 0.14) 0%, rgba(239, 68, 68, 0.08) 100%);
+  border: 2px solid rgba(234, 179, 8, 0.6);
+  border-left: 6px solid var(--warn);
+  box-shadow: 0 4px 18px rgba(234, 179, 8, 0.1);
 }
 
-.lab-tester-step {
+.gpu-compat-head {
   display: flex;
   align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.gpu-compat-icon {
+  color: var(--warn);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.gpu-compat-body {
+  flex: 1;
+  min-width: 260px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gpu-compat-title-row {
+  display: flex;
+  align-items: center;
   gap: 10px;
-  font-size: 12.5px;
+  flex-wrap: wrap;
+}
+
+.gpu-compat-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--warn);
+  background: rgba(234, 179, 8, 0.18);
+  border: 1px solid rgba(234, 179, 8, 0.48);
+}
+
+.gpu-compat-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-primary);
+  line-height: 1.3;
+}
+
+.gpu-compat-desc {
+  margin: 0;
+  font-size: 13px;
   line-height: 1.5;
   color: var(--text-secondary);
 }
 
-.lab-tester-step strong {
+.gpu-compat-desc strong {
   color: var(--text-primary);
-}
-
-.lab-tester-actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
 }
 
 @media (max-width: 980px) {

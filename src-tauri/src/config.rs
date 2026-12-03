@@ -170,8 +170,6 @@ pub struct LauncherConfig {
     pub last_seen_minivi_tag: Option<String>,
     /// Post-run opt-in anonymized performance log sharing preference: `"ask"` (default), `"always"`, or `"never"`.
     pub perf_log_share_mode: String,
-    /// Last update version key for which the "We need PortWatch Lab testers" popup was dismissed.
-    pub lab_call_seen_version: Option<String>,
 }
 
 pub fn normalize_perf_log_share_mode(raw: &str) -> &'static str {
@@ -215,7 +213,6 @@ impl Default for LauncherConfig {
             last_seen_launcher_version: None,
             last_seen_minivi_tag: None,
             perf_log_share_mode: "ask".to_owned(),
-            lab_call_seen_version: None,
         }
     }
 }

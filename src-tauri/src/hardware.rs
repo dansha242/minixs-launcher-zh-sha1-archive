@@ -69,6 +69,10 @@ impl VramTier {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GpuAdapterInfo {
     pub name: String,
@@ -84,6 +88,8 @@ pub struct GpuAdapterInfo {
     pub older_rtx: bool,
     #[serde(default)]
     pub supports_dxr11: bool,
+    #[serde(default = "default_true")]
+    pub supports_mesh_shaders: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -210,6 +216,93 @@ pub fn gpu_supports_dxr11(vendor: GpuVendor, name: &str) -> bool {
     }
 }
 
+/// Heuristic classification of whether a GPU supports DX12 Mesh Shaders (`D3D12_MESH_SHADER_TIER_1`),
+/// returning `None` when the adapter name is too generic to tell (live D3D12 probing takes priority on Windows).
+///
+/// - Supported (`Some(true)`): NVIDIA RTX 20/30/40/50 & GTX 16xx (Turing+), AMD RDNA 2+ (RX 6000/7000/8000/9000 & 660M–890M), Intel Arc.
+/// - Unsupported (`Some(false)`): NVIDIA GTX 9xx/10xx & older (Maxwell/Pascal/Kepler/GT/MX/Titan X/V),
+///   AMD RX 400/500/5000 (Polaris/Vega/RDNA 1), Intel HD/UHD/Iris.
+pub fn gpu_supports_mesh_shaders_by_name(vendor: GpuVendor, name: &str) -> Option<bool> {
+    let upper = name.to_ascii_uppercase();
+    match vendor {
+        GpuVendor::Nvidia => {
+            if upper.contains("RTX") || upper.contains("QUADRO T") || upper.contains("MX570") {
+                return Some(true);
+            }
+            if let Some(at) = upper.find("GTX") {
+                let digits: String = upper[at + 3..]
+                    .trim_start()
+                    .chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect();
+                if digits.starts_with("16") && digits.len() == 4 {
+                    return Some(true);
+                }
+                // GTX 4xx/5xx/6xx/7xx/8xx/9xx/10xx and GTX TITAN lack hardware Mesh Shaders.
+                return Some(false);
+            }
+            for legacy in [
+                "GT ", "GT-", "MX1", "MX2", "MX3", "MX4", "MX550",
+                "TITAN X", "TITAN V", "TITAN BLACK", "TITAN Z",
+                "QUADRO K", "QUADRO M", "QUADRO P", "QUADRO GV",
+            ] {
+                if upper.contains(legacy) {
+                    return Some(false);
+                }
+            }
+            None
+        }
+        GpuVendor::Amd => {
+            if gpu_supports_dxr11(GpuVendor::Amd, name) {
+                return Some(true);
+            }
+            if let Some(at) = upper.find("RX") {
+                let digits: String = upper[at + 2..]
+                    .trim_start()
+                    .chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect();
+                if let Ok(model) = digits.parse::<u32>() {
+                    if digits.len() == 4 && (5000..6000).contains(&model) {
+                        return Some(false);
+                    }
+                    if digits.len() == 3 && (400..700).contains(&model) {
+                        return Some(false);
+                    }
+                }
+            }
+            for legacy in [
+                "VEGA", "RADEON VII", "PRO W5", "PRO WX",
+                "R9 ", "R7 ", "R5 ", "HD 7", "HD 8", "HD 6", "HD 5",
+            ] {
+                if upper.contains(legacy) {
+                    return Some(false);
+                }
+            }
+            None
+        }
+        GpuVendor::Intel => {
+            if upper.contains("ARC") {
+                Some(true)
+            } else if upper.contains("UHD")
+                || upper.contains("HD GRAPHICS")
+                || upper.contains("IRIS")
+            {
+                Some(false)
+            } else {
+                None
+            }
+        }
+        GpuVendor::Unknown => None,
+    }
+}
+
+/// Returns whether a GPU supports DX12 Mesh Shaders based on adapter name heuristics,
+/// defaulting to `true` for unrecognized names so we never emit false incompatibility warnings.
+pub fn gpu_supports_mesh_shaders(vendor: GpuVendor, name: &str) -> bool {
+    gpu_supports_mesh_shaders_by_name(vendor, name).unwrap_or(true)
+}
+
 pub fn make_gpu_info(
     name: String,
     vendor_id: u32,
@@ -223,6 +316,7 @@ pub fn make_gpu_info(
     let supports_dlss_fg = gpu_supports_dlss_fg(vendor, &name);
     let older_rtx = gpu_is_older_rtx(vendor, &name);
     let supports_dxr11 = gpu_supports_dxr11(vendor, &name);
+    let supports_mesh_shaders = gpu_supports_mesh_shaders(vendor, &name);
     GpuAdapterInfo {
         vram_gb_label: format_gb_label(vram_mb),
         name,
@@ -236,6 +330,7 @@ pub fn make_gpu_info(
         supports_dlss_fg,
         older_rtx,
         supports_dxr11,
+        supports_mesh_shaders,
     }
 }
 
@@ -319,6 +414,13 @@ pub fn recommend_settings(hw: &HardwareInfo) -> HardwareRecommendation {
         notes.push(format!(
             "{} GPU detected: using built-in upscaling (DLSS disabled automatically).",
             gpu.vendor.display_name()
+        ));
+    }
+
+    if !gpu.supports_mesh_shaders {
+        notes.push(format!(
+            "{} lacks hardware DX12 Mesh Shaders — DirectX 12 Feature Level 12_2 is currently required by MiniVI.",
+            gpu.name
         ));
     }
 
@@ -591,6 +693,39 @@ pub fn detect_hardware() -> HardwareInfo {
 }
 
 #[cfg(windows)]
+fn probe_d3d12_mesh_shaders(
+    adapter: &windows::Win32::Graphics::Dxgi::IDXGIAdapter1,
+) -> Option<bool> {
+    use windows::core::{IUnknown, Interface};
+    use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
+    use windows::Win32::Graphics::Direct3D12::{
+        D3D12CreateDevice, ID3D12Device, D3D12_FEATURE_D3D12_OPTIONS7,
+        D3D12_FEATURE_DATA_D3D12_OPTIONS7, D3D12_MESH_SHADER_TIER_NOT_SUPPORTED,
+    };
+
+    let unk: IUnknown = adapter.cast().ok()?;
+    let mut device: Option<ID3D12Device> = None;
+    unsafe {
+        D3D12CreateDevice(&unk, D3D_FEATURE_LEVEL_11_0, &mut device).ok()?;
+    }
+    let device = device?;
+    let mut opts7 = D3D12_FEATURE_DATA_D3D12_OPTIONS7::default();
+    let hr = unsafe {
+        device.CheckFeatureSupport(
+            D3D12_FEATURE_D3D12_OPTIONS7,
+            (&mut opts7 as *mut D3D12_FEATURE_DATA_D3D12_OPTIONS7).cast(),
+            std::mem::size_of::<D3D12_FEATURE_DATA_D3D12_OPTIONS7>() as u32,
+        )
+    };
+    if hr.is_ok() {
+        Some(opts7.MeshShaderTier != D3D12_MESH_SHADER_TIER_NOT_SUPPORTED)
+    } else {
+        // Older inbox D3D12 runtime may not recognize OPTIONS7; let the name heuristic decide.
+        None
+    }
+}
+
+#[cfg(windows)]
 fn enumerate_dxgi_gpus_with_drivers() -> Vec<(GpuAdapterInfo, Option<String>)> {
     use windows::core::Interface;
     use windows::Win32::Graphics::Dxgi::{
@@ -622,13 +757,16 @@ fn enumerate_dxgi_gpus_with_drivers() -> Vec<(GpuAdapterInfo, Option<String>)> {
             .to_owned();
         let vram_mb = (desc.DedicatedVideoMemory as u64) / (1024 * 1024);
         let shared_mb = (desc.SharedSystemMemory as u64) / (1024 * 1024);
-        let info = make_gpu_info(
+        let mut info = make_gpu_info(
             name,
             desc.VendorId,
             desc.DeviceId,
             vram_mb,
             shared_mb,
         );
+        if let Some(hw_mesh) = probe_d3d12_mesh_shaders(&adapter) {
+            info.supports_mesh_shaders = hw_mesh;
+        }
         let driver = unsafe { adapter.CheckInterfaceSupport(&IDXGIDevice::IID) }
             .ok()
             .and_then(|raw| format_umd_driver_version(info.vendor, raw));
@@ -898,5 +1036,42 @@ mod tests {
         let gtx08 = portwatch_lab_rt_settings_for_version(&gtx, Some("v2026.12.03.08"));
         assert_eq!(gtx08.ray_tracing_mode, "sw");
         assert_eq!(classify_rt_mode(&gtx08), "sw");
+    }
+
+    #[test]
+    fn detects_dx12_mesh_shader_support_and_flags_older_gpus() {
+        // GPUs WITH DX12 Mesh Shaders
+        assert!(gpu_supports_mesh_shaders(GpuVendor::Nvidia, "NVIDIA GeForce RTX 2060"));
+        assert!(gpu_supports_mesh_shaders(GpuVendor::Nvidia, "NVIDIA GeForce RTX 4060 Ti"));
+        assert!(gpu_supports_mesh_shaders(GpuVendor::Nvidia, "NVIDIA GeForce RTX 5090"));
+        assert!(gpu_supports_mesh_shaders(GpuVendor::Nvidia, "NVIDIA GeForce GTX 1660 SUPER"));
+        assert!(gpu_supports_mesh_shaders(GpuVendor::Amd, "AMD Radeon RX 6600 XT"));
+        assert!(gpu_supports_mesh_shaders(GpuVendor::Amd, "AMD Radeon RX 7900 XTX"));
+        assert!(gpu_supports_mesh_shaders(GpuVendor::Amd, "AMD Radeon RX 9070 XT"));
+        assert!(gpu_supports_mesh_shaders(GpuVendor::Amd, "AMD Radeon 780M Graphics"));
+        assert!(gpu_supports_mesh_shaders(GpuVendor::Intel, "Intel(R) Arc(TM) A770 Graphics"));
+        assert!(gpu_supports_mesh_shaders(GpuVendor::Intel, "Intel(R) Arc(TM) B580 Graphics"));
+
+        // GPUs WITHOUT DX12 Mesh Shaders (FL 12_2 required warning)
+        assert!(!gpu_supports_mesh_shaders(GpuVendor::Nvidia, "NVIDIA GeForce GTX 970"));
+        assert!(!gpu_supports_mesh_shaders(GpuVendor::Nvidia, "NVIDIA GeForce GTX 980 Ti"));
+        assert!(!gpu_supports_mesh_shaders(GpuVendor::Nvidia, "NVIDIA GeForce GTX 1060 6GB"));
+        assert!(!gpu_supports_mesh_shaders(GpuVendor::Nvidia, "NVIDIA GeForce GTX 1080 Ti"));
+        assert!(!gpu_supports_mesh_shaders(GpuVendor::Amd, "AMD Radeon RX 480 Graphics"));
+        assert!(!gpu_supports_mesh_shaders(GpuVendor::Amd, "AMD Radeon RX 580 Series"));
+        assert!(!gpu_supports_mesh_shaders(GpuVendor::Amd, "AMD Radeon RX 5700 XT"));
+        assert!(!gpu_supports_mesh_shaders(GpuVendor::Amd, "AMD Radeon RX Vega 64"));
+        assert!(!gpu_supports_mesh_shaders(GpuVendor::Intel, "Intel(R) UHD Graphics 770"));
+        assert!(!gpu_supports_mesh_shaders(GpuVendor::Intel, "Intel(R) Iris(R) Xe Graphics"));
+
+        // Unknown / generic GPU names must NOT trigger false incompatibility warnings
+        assert!(gpu_supports_mesh_shaders(GpuVendor::Unknown, "Unknown Direct3D 12 GPU"));
+        assert!(gpu_supports_mesh_shaders(GpuVendor::Amd, "AMD Radeon(TM) Graphics"));
+
+        // Hardware recommendation also notes when Mesh Shaders are missing
+        let gtx1080 = fake_hw("NVIDIA GeForce GTX 1080 Ti", 0x10DE, 11264, 26100);
+        assert!(!gtx1080.gpu.supports_mesh_shaders);
+        let rec = recommend_settings(&gtx1080);
+        assert!(rec.notes.iter().any(|n| n.contains("Feature Level 12_2")));
     }
 }

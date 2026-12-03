@@ -289,7 +289,13 @@ export function LabRunsView({
                   <div className="lab-run-top">
                     <span className="mono lab-run-ver">{run.settings_summary.minivi_version}</span>
                     <span className={`lab-badge ${isRt ? "warn" : ""}`}>
-                      {isRt ? "RT On" : "RT Off"}
+                      {run.settings_summary.ray_tracing === "HW-RT"
+                        ? "HW-RT"
+                        : run.settings_summary.ray_tracing === "SW-RT"
+                        ? "SW-RT"
+                        : isRt
+                        ? "RT On"
+                        : "RT Off"}
                     </span>
                   </div>
                   <div className="lab-run-meta mono">

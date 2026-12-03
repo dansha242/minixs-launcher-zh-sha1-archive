@@ -267,6 +267,21 @@ pub fn run_preflight_with_home(
         }
     };
 
+    // 2b. GPU DX12 Mesh Shaders / Feature Level 12_2 compatibility warning
+    if !hw.gpu.supports_mesh_shaders {
+        items.push(PreflightItem {
+            id: "gpu_mesh_shaders".to_owned(),
+            label: "DX12 Mesh Shaders (FL 12_2)".to_owned(),
+            status: CheckStatus::Warning,
+            summary: format!(
+                "{} does not support DX12 Mesh Shaders (Feature Level 12_2 required)",
+                hw.gpu.name
+            ),
+            detail: "MiniVI currently requires DirectX 12 Feature Level 12_2 with hardware Mesh Shaders (NVIDIA RTX 20+, AMD RX 6000+ / RDNA 2+, or Intel Arc). Older GPUs like GTX 9xx/10xx and RX 400/500/5000 are not currently supported.".to_owned(),
+            helper_action: None,
+        });
+    }
+
     // 3. D3D12 Agility SDK (Required on Windows 10, optional on Windows 11)
     let agility_path = build_dir.map(|d| d.join("D3D12").join("D3D12Core.dll"));
     match agility_path {
@@ -555,5 +570,31 @@ mod tests {
             .find(|i| i.id == "victory_build")
             .unwrap();
         assert_eq!(build_item.status, CheckStatus::Corrupt);
+    }
+
+    #[test]
+    fn warns_on_gpus_without_dx12_mesh_shaders_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let victory_home = temp.path().join("victory");
+
+        let rtx_report = run_preflight_with_home(None, None, None, &sample_hw(false), &victory_home);
+        assert!(rtx_report.items.iter().all(|i| i.id != "gpu_mesh_shaders"));
+
+        let mut gtx_hw = sample_hw(false);
+        gtx_hw.gpu = crate::hardware::make_gpu_info(
+            "NVIDIA GeForce GTX 1080 Ti".to_owned(),
+            0x10DE,
+            0,
+            11264,
+            8192,
+        );
+        let gtx_report = run_preflight_with_home(None, None, None, &gtx_hw, &victory_home);
+        let warn_item = gtx_report
+            .items
+            .iter()
+            .find(|i| i.id == "gpu_mesh_shaders")
+            .expect("GTX 1080 Ti should emit gpu_mesh_shaders warning");
+        assert_eq!(warn_item.status, CheckStatus::Warning);
+        assert!(warn_item.summary.contains("Feature Level 12_2"));
     }
 }

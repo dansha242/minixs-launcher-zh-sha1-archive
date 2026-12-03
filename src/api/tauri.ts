@@ -134,8 +134,6 @@ export const api = {
   sharePerformanceLog: (req: SharePerfLogRequest) =>
     invoke<SharePerfLogResult>("share_performance_log", { req }),
   listUploadedPerfLogs: () => invoke<string[]>("list_uploaded_perf_logs"),
-  dismissLabTesterPopup: (seenVersion: string) =>
-    invoke<LauncherConfig>("dismiss_lab_tester_popup", { seenVersion }),
 
   listLabRuns: () => invoke<LabRunRecord[]>("list_lab_runs"),
   refreshLabRun: (runId: string) => invoke<LabRunRecord>("refresh_lab_run", { runId }),

@@ -459,7 +459,7 @@ export function SettingsView({
             )}
           </div>
           <span style={{ color: "var(--text-secondary)", fontSize: 12 }}>
-            Locked to Quality Upscaler (DLSS/FSR Quality) · Frame Generation Off · Fullscreen · F3 FPS Overlay On · Uncapped FPS · DRED Off · No driver upscaling (RSR/NIS). Toggle Ray Tracing On if submitting a Series X RT test.
+            Locked to Quality Upscaler (DLSS/FSR Quality) · Frame Generation Off · Fullscreen · F3 FPS Overlay On · Uncapped FPS · DRED Off · No driver upscaling (RSR/NIS). Select Software RT or Hardware RT (DXR 1.1) below if submitting a Series X RT test.
           </span>
           <span style={{ color: "var(--text-muted)", fontSize: 11.5 }}>
             On a 1440p or 1080p display, enable NVIDIA DSR (2.25× DL / 4.00×) or AMD VSR and set Windows Display resolution to 3840×2160, then press F12 in-world for a 3840×2160 screenshot for #evidence.

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import {
+  AlertTriangle,
   ArrowUpCircle,
   Camera,
   Check,
@@ -304,10 +305,61 @@ export function PlayView({
       item.status === "warning"
   );
 
-  void hardware;
+  const gpuLacksMeshShaders = hardware.gpu.supports_mesh_shaders === false;
+  const compatibleAltGpu = gpuLacksMeshShaders
+    ? hardware.all_gpus.find(
+        (g) => g.supports_mesh_shaders !== false && g.name !== hardware.gpu.name
+      ) ?? null
+    : null;
 
   return (
     <>
+      {gpuLacksMeshShaders && (
+        <div className="gpu-compat-wrap">
+          <section
+            className="gpu-compat-banner"
+            role="alert"
+            aria-label="GPU DirectX 12 Mesh Shaders compatibility warning"
+          >
+            <div className="gpu-compat-head">
+              <AlertTriangle size={20} strokeWidth={2} className="gpu-compat-icon" />
+              <div className="gpu-compat-body">
+                <div className="gpu-compat-title-row">
+                  <span className="gpu-compat-tag mono">
+                    GPU WARNING · FEATURE LEVEL 12_2 REQUIRED
+                  </span>
+                  <strong className="gpu-compat-title">
+                    {hardware.gpu.name} does not support DirectX 12 Mesh Shaders
+                  </strong>
+                </div>
+                <p className="gpu-compat-desc">
+                  MiniVI currently requires a GPU with <strong>DirectX 12 Feature Level 12_2</strong>{" "}
+                  and hardware <strong>Mesh Shaders</strong> (NVIDIA RTX 20-series+, AMD Radeon RX
+                  6000+ / RDNA 2+, or Intel Arc). Older GPUs such as GTX 9xx/10xx and Radeon RX
+                  400/500/5000 are not currently supported and will fail to render or exit on launch.
+                  {compatibleAltGpu && (
+                    <>
+                      {" "}
+                      A compatible GPU (<strong className="mono">{compatibleAltGpu.name}</strong>)
+                      was also detected — select it in <strong>Settings &rarr; GPU Adapter</strong>.
+                    </>
+                  )}
+                </p>
+              </div>
+              {compatibleAltGpu && (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => onNavigate("settings")}
+                >
+                  Switch GPU
+                </button>
+              )}
+            </div>
+          </section>
+        </div>
+      )}
+
       {(miniViUpdateRelease != null || launcherUpdate?.update_available) && (
         <div className="update-banner-stack">
           {miniViUpdateRelease && activeBuild && (
