@@ -15,6 +15,7 @@ interface LabRunsViewProps {
   onRefreshRuns: () => void;
   onRefreshRun: (runId: string) => void;
   onAttachPresentmon: (runId: string) => void;
+  onRevealPresentmon: (csvPath: string | null) => void;
   onCopyObjectiveReport: (runId: string) => Promise<void>;
   onOpenScreenshotsFolder: () => void;
   onDeleteRun: (runId: string) => void;
@@ -53,6 +54,7 @@ export function LabRunsView({
   onRefreshRuns,
   onRefreshRun,
   onAttachPresentmon,
+  onRevealPresentmon,
   onCopyObjectiveReport,
   onOpenScreenshotsFolder,
   onDeleteRun,
@@ -250,6 +252,17 @@ export function LabRunsView({
                   )}
                   <span>{copiedReport ? "Copied Report" : "Copy Objective Report"}</span>
                 </button>
+                {selected.presentmon_csv_path && (
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => onRevealPresentmon(selected.presentmon_csv_path)}
+                    title={`Reveal ${selected.presentmon_csv_path} in Windows Explorer`}
+                  >
+                    <FolderOpen size={14} strokeWidth={1.5} />
+                    <span>Show CSV in Folder</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn"
@@ -506,6 +519,29 @@ export function LabRunsView({
                           selected.attachments.presentmon_valid_frames ?? 0
                         } frames)`
                       : "Not attached"
+                  )}
+                  {selected.presentmon_csv_path && (
+                    <div className="lab-field-row">
+                      <span className="lab-field-label">PresentMon CSV File</span>
+                      <div className="lab-field-right">
+                        <span
+                          className="lab-field-value mono"
+                          title={selected.presentmon_csv_path}
+                          style={{ maxWidth: 320 }}
+                        >
+                          {selected.presentmon_csv_path}
+                        </span>
+                        <button
+                          type="button"
+                          className="icon-btn lab-copy-btn"
+                          onClick={() => onRevealPresentmon(selected.presentmon_csv_path)}
+                          title="Show PresentMon CSV in Windows Explorer"
+                          aria-label="Show PresentMon CSV in Windows Explorer"
+                        >
+                          <FolderOpen size={13} strokeWidth={1.5} />
+                        </button>
+                      </div>
+                    </div>
                   )}
                 </div>
                 {selected.attachments.screenshots.length > 0 && (

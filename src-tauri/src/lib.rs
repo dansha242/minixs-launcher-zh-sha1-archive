@@ -1256,6 +1256,34 @@ async fn attach_presentmon_csv(run_id: String, csv_path: String) -> Result<LabRu
 }
 
 #[tauri::command]
+async fn reveal_presentmon_csv(csv_path: Option<String>) -> Result<(), String> {
+    let target = csv_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_file());
+
+    #[cfg(windows)]
+    {
+        if let Some(file_path) = target {
+            let _ = std::process::Command::new("explorer.exe")
+                .arg(format!("/select,{}", file_path.display()))
+                .spawn();
+        } else {
+            let dir = victory_home_dir().join("lab_runs");
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = target;
+    }
+    Ok(())
+}
+
+#[tauri::command]
 async fn delete_lab_run(run_id: String) -> Result<Vec<LabRunRecord>, String> {
     let runs_path = lab_runs_file_path();
     let mut runs = load_lab_runs_from(&runs_path);
@@ -1585,6 +1613,7 @@ pub fn run() {
             list_lab_runs,
             refresh_lab_run,
             attach_presentmon_csv,
+            reveal_presentmon_csv,
             delete_lab_run,
             get_lab_run_markdown,
             get_presentmon_status,

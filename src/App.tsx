@@ -1254,6 +1254,9 @@ export default function App() {
                   showToast(`Attach PresentMon failed: ${e}`);
                 }
               }}
+              onRevealPresentmon={(csvPath) =>
+                api.revealPresentmonCsv(csvPath).catch(() => {})
+              }
               onCopyObjectiveReport={async (runId) => {
                 try {
                   const md = await api.getLabRunMarkdown(runId);

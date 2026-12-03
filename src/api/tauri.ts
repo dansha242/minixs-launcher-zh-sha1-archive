@@ -129,6 +129,8 @@ export const api = {
   refreshLabRun: (runId: string) => invoke<LabRunRecord>("refresh_lab_run", { runId }),
   attachPresentmonCsv: (runId: string, csvPath: string) =>
     invoke<LabRunRecord>("attach_presentmon_csv", { runId, csvPath }),
+  revealPresentmonCsv: (csvPath: string | null) =>
+    invoke<void>("reveal_presentmon_csv", { csvPath }),
   deleteLabRun: (runId: string) => invoke<LabRunRecord[]>("delete_lab_run", { runId }),
   getLabRunMarkdown: (runId: string) => invoke<string>("get_lab_run_markdown", { runId }),
 
