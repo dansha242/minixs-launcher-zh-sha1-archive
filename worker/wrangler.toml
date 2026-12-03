@@ -1,12 +1,14 @@
 name = "minivi-launcher-telemetry"
 main = "src/index.ts"
-compatibility_date = "2026-01-01"
+compatibility_date = "2026-04-01"
 
-# Create the D1 database with:
-#   wrangler d1 create minivi-telemetry
-# Then paste the returned database_id below and apply schema.sql:
-#   wrangler d1 execute minivi-telemetry --remote --file=schema.sql
+[observability]
+enabled = true
+
+[observability.traces]
+enabled = true
+
 [[d1_databases]]
 binding = "DB"
 database_name = "minivi-telemetry"
-database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+database_id = "941e534c-13c3-4a14-a80d-77e8c55d97d6"

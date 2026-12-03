@@ -8,11 +8,11 @@ use sha2::{Digest, Sha256};
 use crate::config::LauncherConfig;
 use crate::hardware::{classify_preset_slug, classify_rt_mode, HardwareInfo};
 
-/// Compiled-in default telemetry/presence endpoint (empty unless set at build time via
-/// `MINIVI_TELEMETRY_ENDPOINT`, or overridden in Settings -> Telemetry Endpoint URL).
+/// Compiled-in default telemetry/presence endpoint (overridable at build time via
+/// `MINIVI_TELEMETRY_ENDPOINT`, or at runtime in Settings -> Telemetry Endpoint URL).
 pub const DEFAULT_TELEMETRY_ENDPOINT: &str = match option_env!("MINIVI_TELEMETRY_ENDPOINT") {
     Some(url) => url,
-    None => "",
+    None => "https://minivi-launcher-telemetry.androtim2006-cloudflare.workers.dev",
 };
 
 const TELEMETRY_TIMEOUT_SECS: u64 = 3;
@@ -590,5 +590,16 @@ mod tests {
         );
         assert_eq!(p_norm.preset.as_deref(), Some("portwatch-normal"));
         assert_eq!(p_norm.rt_mode.as_deref(), Some("off"));
+
+        // Default endpoint resolution & Settings override
+        assert_eq!(
+            resolve_telemetry_endpoint(&cfg).as_deref(),
+            Some("https://minivi-launcher-telemetry.androtim2006-cloudflare.workers.dev")
+        );
+        cfg.telemetry_endpoint_url = Some("https://custom.example.workers.dev".to_owned());
+        assert_eq!(
+            resolve_telemetry_endpoint(&cfg).as_deref(),
+            Some("https://custom.example.workers.dev")
+        );
     }
 }
