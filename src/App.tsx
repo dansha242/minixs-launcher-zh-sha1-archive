@@ -15,6 +15,7 @@ import {
   PerfLogShareModal,
   type PerfLogShareTarget,
 } from "./components/PerfLogShareModal";
+import { LabTesterModal } from "./components/LabTesterModal";
 import type {
   BootstrapState,
   LabRunRecord,
@@ -1031,6 +1032,38 @@ export default function App() {
   );
   const hasUnreadWhatsNew = hasUnreadLauncher || hasUnreadMiniVi;
 
+  // Per-update PortWatch Lab tester callout popup (like telemetry consent: shows once per new
+  // MiniVI build tag or Launcher update, right after startup splash & consent modals).
+  const labCallVersionKey = currentMiniViTagForSeen
+    ? `${currentMiniViTagForSeen}|launcher-${state.launcher_version}`
+    : `launcher-${state.launcher_version}`;
+  const labCallDisplayLabel = currentMiniViTagForSeen
+    ? `NEW UPDATE · ${currentMiniViTagForSeen}`
+    : `NEW UPDATE · v${state.launcher_version}`;
+  const showLabTesterModal =
+    splashState === "gone" &&
+    state.config.input_mode_chosen &&
+    !showConsentModal &&
+    !whatsNewTab &&
+    !perfLogShareTarget &&
+    !launcherUpdateProgress &&
+    (!releasesLoading || releases.length > 0 || releasesError != null) &&
+    state.config.lab_call_seen_version !== labCallVersionKey;
+
+  const handleDismissLabTesterModal = async () => {
+    setState((prev) =>
+      prev
+        ? { ...prev, config: { ...prev.config, lab_call_seen_version: labCallVersionKey } }
+        : prev
+    );
+    try {
+      const config = await api.dismissLabTesterPopup(labCallVersionKey);
+      setState((prev) => (prev ? { ...prev, config } : prev));
+    } catch {
+      // Non-fatal
+    }
+  };
+
   const handleOpenWhatsNew = (tab?: WhatsNewTab) => {
     const initial: WhatsNewTab =
       tab ?? (hasUnreadMiniVi && !hasUnreadLauncher ? "minivi" : "launcher");
@@ -1673,6 +1706,31 @@ export default function App() {
             </p>
           </div>
         </div>
+      )}
+
+      {showLabTesterModal && (
+        <LabTesterModal
+          versionLabel={labCallDisplayLabel}
+          isBusy={
+            state.process_status.phase === "running" ||
+            state.process_status.phase === "preloading" ||
+            state.process_status.phase === "helper_running"
+          }
+          onDismiss={handleDismissLabTesterModal}
+          onOpenPortWatch={(url) => {
+            api.openExternalUrl(url).catch(() => {});
+          }}
+          onUseLabPreset={async (profileId) => {
+            await handleDismissLabTesterModal();
+            await handleSelectProfile(profileId);
+            setActiveTab("play");
+            showToast(
+              profileId === "portwatch-lab-rt"
+                ? "Switched to PortWatch Lab (RT On) preset — click Play to start your benchmark!"
+                : "Switched to PortWatch Lab preset — click Play to start your benchmark!"
+            );
+          }}
+        />
       )}
 
       {whatsNewTab && (

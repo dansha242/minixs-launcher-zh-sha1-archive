@@ -121,6 +121,7 @@ export interface LauncherConfig {
   last_seen_launcher_version: string | null;
   last_seen_minivi_tag: string | null;
   perf_log_share_mode: "ask" | "always" | "never" | string;
+  lab_call_seen_version: string | null;
 }
 
 export type CheckStatus = "ok" | "warning" | "missing" | "corrupt" | "optional";

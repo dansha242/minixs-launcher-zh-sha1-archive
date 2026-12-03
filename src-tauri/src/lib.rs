@@ -1583,6 +1583,20 @@ async fn list_uploaded_perf_logs(state: State<'_, AppState>) -> Result<Vec<Strin
 }
 
 #[tauri::command]
+async fn dismiss_lab_tester_popup(
+    seen_version: String,
+    state: State<'_, AppState>,
+) -> Result<LauncherConfig, String> {
+    let clean = seen_version.trim().to_owned();
+    let mut cfg = state.config.lock().await;
+    if !clean.is_empty() && cfg.lab_call_seen_version.as_deref() != Some(clean.as_str()) {
+        cfg.lab_call_seen_version = Some(clean);
+        save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+    }
+    Ok(cfg.clone())
+}
+
+#[tauri::command]
 async fn list_lab_runs() -> Result<Vec<LabRunRecord>, String> {
     let runs_path = lab_runs_file_path();
     let victory_home = victory_home_dir();
@@ -1985,6 +1999,7 @@ pub fn run() {
             set_perf_log_share_mode,
             share_performance_log,
             list_uploaded_perf_logs,
+            dismiss_lab_tester_popup,
             get_online_count,
             mark_whats_new_seen,
             list_lab_runs,

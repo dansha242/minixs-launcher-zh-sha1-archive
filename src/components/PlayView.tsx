@@ -493,35 +493,53 @@ export function PlayView({
           aria-label="PortWatch Lab Testing Notice"
         >
           <div className="lab-notice-head">
-            <div className="lab-notice-title-row">
-              <FlaskConical size={16} strokeWidth={1.75} className="lab-notice-icon" />
-              <span className="lab-notice-tag mono">NOTICE</span>
-              <strong className="lab-notice-title">
-                {isLabPresetActive
-                  ? config.active_profile_id === "portwatch-lab-rt"
-                    ? "PortWatch Lab (RT On) active — play, then copy your results in Lab Runs"
-                    : "PortWatch Lab preset active — play, then copy your results in Lab Runs"
-                  : "Help benchmark MiniVI — test with the Lab preset & report to PortWatch Lab"}
-              </strong>
+            <div className="lab-notice-title-block">
+              <div className="lab-notice-title-row">
+                <FlaskConical size={22} strokeWidth={1.9} className="lab-notice-icon" />
+                <span className="lab-notice-tag mono">PORTWATCH LAB · TESTERS NEEDED</span>
+                <strong className="lab-notice-title">
+                  {isLabPresetActive
+                    ? config.active_profile_id === "portwatch-lab-rt"
+                      ? "PortWatch Lab (RT On) active — play 5m+, then copy your results in Lab Runs"
+                      : "PortWatch Lab preset active — play 5m+, then copy your results in Lab Runs"
+                    : "Help Benchmark MiniVI — Test With the Lab Preset & Submit to PortWatch Lab!"}
+                </strong>
+              </div>
+              {!labNoticeCompact && !isLabPresetActive && (
+                <p className="lab-notice-subtitle">
+                  Every new MiniVI update needs community benchmarks across GPUs. One quick Lab run
+                  automatically captures PresentMon FPS, VRAM/RAM, and 4K evidence for PortWatch Lab.
+                </p>
+              )}
             </div>
 
             <div className="lab-notice-actions">
               {isLabPresetActive ? (
                 <span className="lab-notice-active-pill">
-                  <Check size={12} strokeWidth={2} />
+                  <Check size={14} strokeWidth={2.2} />
                   <span>Lab Preset Active</span>
                 </span>
               ) : (
-                <button
-                  type="button"
-                  className="btn btn-ok"
-                  disabled={isBusy}
-                  onClick={() => onSelectProfile("portwatch-lab")}
-                >
-                  Use Lab Preset
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-ok lab-notice-cta"
+                    disabled={isBusy}
+                    onClick={() => onSelectProfile("portwatch-lab")}
+                  >
+                    Use Lab Preset
+                  </button>
+                  <button
+                    type="button"
+                    className="btn lab-notice-cta"
+                    disabled={isBusy}
+                    onClick={() => onSelectProfile("portwatch-lab-rt")}
+                  >
+                    Use Lab (RT On)
+                  </button>
+                </>
               )}
-              <button type="button" className="btn" onClick={() => onNavigate("lab")}>
+              <button type="button" className="btn lab-notice-cta" onClick={() => onNavigate("lab")}>
                 Open Lab Runs
               </button>
               <button
@@ -529,7 +547,7 @@ export function PlayView({
                 className="btn btn-ghost"
                 onClick={() => setLabNoticeCompact((v) => !v)}
               >
-                {labNoticeCompact ? "Details" : "Hide"}
+                {labNoticeCompact ? "Expand" : "Minimize"}
               </button>
             </div>
           </div>

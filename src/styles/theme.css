@@ -1430,40 +1430,55 @@ body,
 /* Prominent Green-Bordered PortWatch Lab Community Testing Notice */
 .lab-notice-wrap {
   flex-shrink: 0;
-  padding: 14px 28px;
+  padding: 18px 28px;
   background: var(--cover-base);
   border-bottom: 1px solid var(--border);
 }
 
 .lab-notice-banner {
-  padding: 15px 18px;
-  border-radius: 7px;
-  border: 1.5px solid rgba(34, 197, 94, 0.55);
-  border-left: 4px solid var(--ok);
-  background: rgba(34, 197, 94, 0.075);
+  padding: 20px 24px;
+  border-radius: 10px;
+  border: 2px solid rgba(34, 197, 94, 0.65);
+  border-left: 6px solid var(--ok);
+  background: linear-gradient(135deg, rgba(34, 197, 94, 0.13), rgba(22, 163, 74, 0.055));
+  box-shadow: 0 6px 22px rgba(34, 197, 94, 0.1);
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 15px;
 }
 
 .lab-notice-banner.compact {
-  padding: 10px 16px;
+  padding: 12px 18px;
 }
 
 .lab-notice-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
+  gap: 16px;
   flex-wrap: wrap;
+}
+
+.lab-notice-title-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 280px;
+  flex: 1;
 }
 
 .lab-notice-title-row {
   display: flex;
   align-items: center;
-  gap: 9px;
-  min-width: 240px;
-  flex: 1;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.lab-notice-subtitle {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-secondary);
 }
 
 .lab-notice-icon {
@@ -1472,42 +1487,50 @@ body,
 }
 
 .lab-notice-tag {
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.06em;
-  padding: 2px 7px;
-  border-radius: 4px;
-  border: 1px solid rgba(34, 197, 94, 0.55);
-  background: rgba(34, 197, 94, 0.14);
+  padding: 3px 9px;
+  border-radius: 5px;
+  border: 1px solid rgba(34, 197, 94, 0.6);
+  background: rgba(34, 197, 94, 0.16);
   color: var(--ok);
   flex-shrink: 0;
 }
 
 .lab-notice-title {
-  font-size: 13.5px;
-  font-weight: 600;
+  font-size: 16.5px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
   color: var(--text-primary);
 }
 
 .lab-notice-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   flex-shrink: 0;
   flex-wrap: wrap;
+}
+
+.lab-notice-cta {
+  height: 36px;
+  padding: 0 15px;
+  font-size: 13px;
+  font-weight: 600;
 }
 
 .lab-notice-active-pill {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 30px;
-  padding: 0 10px;
-  border-radius: 5px;
-  border: 1px solid rgba(34, 197, 94, 0.45);
-  background: rgba(34, 197, 94, 0.12);
+  gap: 6px;
+  height: 36px;
+  padding: 0 13px;
+  border-radius: 6px;
+  border: 1px solid rgba(34, 197, 94, 0.5);
+  background: rgba(34, 197, 94, 0.14);
   color: var(--ok);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
 }
 
@@ -1526,17 +1549,17 @@ body,
 .lab-notice-steps {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 14px;
-  padding-top: 10px;
-  border-top: 1px solid rgba(34, 197, 94, 0.22);
+  gap: 16px;
+  padding-top: 13px;
+  border-top: 1px solid rgba(34, 197, 94, 0.25);
 }
 
 .lab-notice-step {
   display: flex;
   align-items: flex-start;
-  gap: 9px;
-  font-size: 12px;
-  line-height: 1.5;
+  gap: 10px;
+  font-size: 13px;
+  line-height: 1.55;
   color: var(--text-secondary);
 }
 
@@ -1545,19 +1568,56 @@ body,
 }
 
 .lab-step-num {
-  width: 20px;
-  height: 20px;
+  width: 24px;
+  height: 24px;
   border-radius: 50%;
-  border: 1px solid rgba(34, 197, 94, 0.5);
-  background: rgba(34, 197, 94, 0.12);
+  border: 1.5px solid rgba(34, 197, 94, 0.55);
+  background: rgba(34, 197, 94, 0.15);
   color: var(--ok);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
   margin-top: 1px;
+}
+
+/* ── Per-Update PortWatch Lab Testers Popup ──────────────────────────────── */
+.lab-tester-modal {
+  max-width: 540px;
+  border-top: 3px solid var(--ok);
+}
+
+.lab-tester-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  border-radius: 7px;
+  border: 1px solid rgba(34, 197, 94, 0.3);
+  background: rgba(34, 197, 94, 0.06);
+}
+
+.lab-tester-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.lab-tester-step strong {
+  color: var(--text-primary);
+}
+
+.lab-tester-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 @media (max-width: 980px) {
