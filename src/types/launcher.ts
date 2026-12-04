@@ -387,6 +387,7 @@ export interface LabSettingsSummary {
 export interface LabPerformanceMetrics {
   source: "presentmon" | "log" | "none" | string;
   session_duration_secs: number | null;
+  full_session_duration_secs?: number | null;
   avg_fps: number | null;
   p1_low_fps: number | null;
   min_fps: number | null;
@@ -431,7 +432,11 @@ export interface LabAttachments {
   screenshots: LabScreenshotItem[];
   has_4k_evidence: boolean;
   presentmon_duration_secs: number | null;
+  presentmon_raw_duration_secs?: number | null;
+  presentmon_excluded_duration_secs?: number | null;
   presentmon_valid_frames: number | null;
+  presentmon_excluded_frames?: number | null;
+  presentmon_in_world_filtered?: boolean;
   presentmon_ready: boolean;
 }
 
@@ -446,6 +451,7 @@ export interface LabRunRecord {
   log_path: string | null;
   screenshot_dir: string;
   presentmon_csv_path: string | null;
+  raw_presentmon_csv_path?: string | null;
   presentmon_note: string | null;
   hardware: LabHardwareMetrics;
   settings_summary: LabSettingsSummary;

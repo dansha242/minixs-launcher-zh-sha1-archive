@@ -194,6 +194,10 @@ pub fn generate_markdown_summary(input: &ReportInput<'_>, latest_victory_log: Op
         None => "None selected".to_owned(),
     };
 
+    let parsed_log_timing = newest_log_text
+        .as_deref()
+        .map(crate::lab_runs::parse_run_log);
+
     let fps_line = match (
         analysis.detected_fps_median,
         analysis.detected_fps_min,
@@ -202,7 +206,15 @@ pub fn generate_markdown_summary(input: &ReportInput<'_>, latest_victory_log: Op
     ) {
         (Some(med), Some(min), Some(max), n) if n > 0 => {
             let unit = if n == 1 { "window" } else { "windows" };
-            format!("{med:.1} median / {min:.1} min / {max:.1} max across {n} {unit}")
+            let skip_note = if analysis.skipped_low_draw_windows > 0 {
+                format!(
+                    " (excluded {} menu/loading windows < 500 draws)",
+                    analysis.skipped_low_draw_windows
+                )
+            } else {
+                String::new()
+            };
+            format!("{med:.1} median / {min:.1} min / {max:.1} max across {n} {unit}{skip_note}")
         }
         _ => "Not detected in captured log".to_owned(),
     };
@@ -297,7 +309,27 @@ pub fn generate_markdown_summary(input: &ReportInput<'_>, latest_victory_log: Op
     }
 
     md.push_str("\n### Run Summary & Diagnostics\n");
-    md.push_str(&format!("- **In-World FPS:** {fps_line}\n"));
+    md.push_str(&format!("- **In-World FPS (draws >= 500):** {fps_line}\n"));
+    if let Some(ref plt) = parsed_log_timing {
+        match (plt.in_world_duration_secs, plt.raw_log_duration_secs) {
+            (Some(iw), Some(raw)) if raw > 0.0 => {
+                let excl = (raw - iw).max(0.0);
+                md.push_str(&format!(
+                    "- **In-World vs. Full Session Duration:** In-world {} (excluded {} menus/loading · raw full session {})\n",
+                    crate::lab_runs::format_duration_mmss(iw),
+                    crate::lab_runs::format_duration_mmss(excl),
+                    crate::lab_runs::format_duration_mmss(raw),
+                ));
+            }
+            (None, Some(raw)) if raw > 0.0 => {
+                md.push_str(&format!(
+                    "- **Full Session Duration:** {} (no in-world draws >= 500 windows recorded)\n",
+                    crate::lab_runs::format_duration_mmss(raw),
+                ));
+            }
+            _ => {}
+        }
+    }
     if let (Some(used), Some(budget)) = (analysis.peak_vram_mb, analysis.vram_budget_mb) {
         let pct = (used as f64 / budget.max(1) as f64) * 100.0;
         md.push_str(&format!(
@@ -484,19 +516,47 @@ pub fn export_report_zip(
         }
     }
 
-    // Automatically include verified PresentMon CSV if captured for this PortWatch Lab session.
+    // Automatically include verified in-world-only PresentMon CSV if captured for this PortWatch Lab session.
     if let Some(session_ts) = effective_session_start_secs(input) {
         let runs = crate::lab_runs::load_lab_runs_from(&crate::lab_runs::lab_runs_file_path());
-        if let Some(csv_path) = runs
+        if let Some(lab_run) = runs
             .iter()
             .find(|r| r.started_at.abs_diff(session_ts) <= 180)
-            .and_then(|r| r.presentmon_csv_path.as_deref())
         {
-            let p = Path::new(csv_path);
-            if let Ok(meta) = std::fs::metadata(p) {
-                if meta.len() > 64 && meta.len() <= 20 * 1024 * 1024 {
-                    if let Ok(csv_text) = std::fs::read_to_string(p) {
-                        write_sanitized("presentmon.csv", &csv_text)?;
+            if let Some(csv_path) = lab_run.presentmon_csv_path.as_deref() {
+                let p = Path::new(csv_path);
+                if let Ok(meta) = std::fs::metadata(p) {
+                    if meta.len() > 64 && meta.len() <= 20 * 1024 * 1024 {
+                        if let Ok(csv_text) = std::fs::read_to_string(p) {
+                            let is_already_trimmed = p
+                                .file_stem()
+                                .and_then(|s| s.to_str())
+                                .is_some_and(|s| s.to_ascii_lowercase().ends_with("-inworld"));
+                            let export_csv = if is_already_trimmed {
+                                csv_text
+                            } else {
+                                let fg_on = lab_run.settings.frame_gen != "off";
+                                let parsed_log = lab_run
+                                    .log_path
+                                    .as_deref()
+                                    .and_then(|lp| std::fs::read_to_string(lp).ok())
+                                    .map(|txt| crate::lab_runs::parse_run_log(&txt));
+                                let filter = match parsed_log.as_ref() {
+                                    Some(pl) => {
+                                        crate::lab_runs::PresentMonFilter::from_parsed_log(pl, fg_on)
+                                    }
+                                    None => crate::lab_runs::PresentMonFilter {
+                                        frame_gen_on: fg_on,
+                                        ..Default::default()
+                                    },
+                                };
+                                match crate::lab_runs::filter_presentmon_csv(&csv_text, &filter) {
+                                    Ok((pm, trimmed)) if pm.valid_frames > 0 => trimmed,
+                                    _ => csv_text,
+                                }
+                            };
+                            write_sanitized("presentmon.csv", &export_csv)?;
+                        }
                     }
                 }
             }

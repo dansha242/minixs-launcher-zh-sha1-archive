@@ -640,7 +640,7 @@ pub fn analyze_log(text: &str) -> LogAnalysis {
         let is_low_draw_window = draws.is_some_and(|d| d < MIN_IN_WORLD_DRAWS);
         let window_fps: Option<f64> = fps_window_re().captures(line).and_then(|cap| {
             let val = cap[1].parse::<f64>().ok()?;
-            (1.0..=500.0).contains(&val).then_some(val)
+            (0.1..=500.0).contains(&val).then_some(val)
         });
 
         if is_low_draw_window {
@@ -652,7 +652,7 @@ pub fn analyze_log(text: &str) -> LogAnalysis {
                 fps_samples.push(fps);
             } else if let Some(cap) = fps_legacy_re().captures(line) {
                 if let Ok(val) = cap[1].parse::<f64>() {
-                    if (1.0..=500.0).contains(&val) {
+                    if (0.1..=500.0).contains(&val) {
                         legacy_fps_samples.push(val);
                     }
                 }

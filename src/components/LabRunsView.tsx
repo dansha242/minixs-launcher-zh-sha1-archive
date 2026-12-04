@@ -616,14 +616,50 @@ export function LabRunsView({
                     pw.fpsMax ? `${pw.fpsMax} fps` : "N/A",
                     { copyValue: pw.fpsMax, mono: true }
                   )}
+                  {(() => {
+                    const fmtMmSs = (secs: number) => {
+                      const t = Math.max(0, Math.round(secs));
+                      const m = Math.floor(t / 60);
+                      const s = t % 60;
+                      return m > 0 ? `${m}m ${String(s).padStart(2, "0")}s` : `${s}s`;
+                    };
+                    const iwSecs =
+                      selected.attachments.presentmon_duration_secs ??
+                      selected.performance.session_duration_secs;
+                    const exclSecs =
+                      selected.attachments.presentmon_excluded_duration_secs ??
+                      (selected.performance.full_session_duration_secs != null && iwSecs != null
+                        ? Math.max(0, selected.performance.full_session_duration_secs - iwSecs)
+                        : null);
+                    const exclFrames = selected.attachments.presentmon_excluded_frames ?? 0;
+                    if (iwSecs == null) return null;
+                    const summaryText =
+                      (exclSecs != null && exclSecs > 0.5) || exclFrames > 0
+                        ? `In-world: ${fmtMmSs(iwSecs)} (excluded ${fmtMmSs(exclSecs ?? 0)} menus/loading${
+                            exclFrames > 0 ? ` · ${exclFrames.toLocaleString()} frames` : ""
+                          })`
+                        : `In-world: ${fmtMmSs(iwSecs)} (draws >= 500)`;
+                    return renderField("in_world_filter", "In-world capture", summaryText, {
+                      copyValue: null,
+                      mono: true,
+                      badge:
+                        selected.attachments.presentmon_in_world_filtered || exclFrames > 0
+                          ? { text: "Menus excluded", tone: "ok" }
+                          : { text: "draws >= 500", tone: "neutral" },
+                    });
+                  })()}
                   <div className="lab-field-row" style={{ alignItems: "flex-start", gap: 8 }}>
                     <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
                       <span className="lab-field-label">Frame-time log (.csv)</span>
                       <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
                         {selected.attachments.presentmon_ready
-                          ? `Ready (${selected.attachments.presentmon_duration_secs?.toFixed(1)}s · ${selected.attachments.presentmon_valid_frames} frames)`
+                          ? `Ready (${selected.attachments.presentmon_duration_secs?.toFixed(1)}s · ${selected.attachments.presentmon_valid_frames} in-world frames${
+                              selected.attachments.presentmon_in_world_filtered
+                                ? " · trimmed in-world CSV"
+                                : ""
+                            })`
                           : selected.presentmon_csv_path
-                          ? `Short/incomplete (${selected.attachments.presentmon_duration_secs?.toFixed(1) ?? 0}s · needs >=60s)`
+                          ? `Short/incomplete (${selected.attachments.presentmon_duration_secs?.toFixed(1) ?? 0}s in-world · needs >=60s)`
                           : "Not captured — upload a 60s+ PresentMon CSV for +2 evidence"}
                       </span>
                     </div>

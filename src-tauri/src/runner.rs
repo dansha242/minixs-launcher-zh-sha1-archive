@@ -1853,15 +1853,20 @@ async fn finalize_finished_play_session(
             finalized_lab_record = rec;
         }
         if let Some(csv_path) = captured_presentmon_csv {
-            let pm_filter = crate::lab_runs::PresentMonFilter {
-                in_world_window_secs: finalized_lab_record
-                    .as_ref()
-                    .and_then(|r| r.log_path.as_deref())
-                    .and_then(|lp| std::fs::read_to_string(lp).ok())
-                    .and_then(|log| crate::lab_runs::parse_run_log(&log).in_world_window_secs),
-                frame_gen_on: finalized_lab_record
-                    .as_ref()
-                    .is_some_and(|r| r.settings.frame_gen != "off"),
+            let fg_on = finalized_lab_record
+                .as_ref()
+                .is_some_and(|r| r.settings.frame_gen != "off");
+            let parsed_log = finalized_lab_record
+                .as_ref()
+                .and_then(|r| r.log_path.as_deref())
+                .and_then(|lp| std::fs::read_to_string(lp).ok())
+                .map(|log| crate::lab_runs::parse_run_log(&log));
+            let pm_filter = match parsed_log.as_ref() {
+                Some(p) => crate::lab_runs::PresentMonFilter::from_parsed_log(p, fg_on),
+                None => crate::lab_runs::PresentMonFilter {
+                    frame_gen_on: fg_on,
+                    ..Default::default()
+                },
             };
             let valid_frames = std::fs::read_to_string(&csv_path)
                 .ok()
@@ -1891,11 +1896,23 @@ async fn finalize_finished_play_session(
                         .p1_low_fps
                         .map(|v| format!(", {v:.1} FPS 1% low"))
                         .unwrap_or_default();
+                    let excl_note = match (
+                        updated.attachments.presentmon_duration_secs,
+                        updated.attachments.presentmon_excluded_duration_secs,
+                        updated.attachments.presentmon_excluded_frames,
+                    ) {
+                        (Some(iw), Some(excl), Some(ef)) if excl > 0.5 || ef > 0 => format!(
+                            " · In-world: {} (excluded {} menus/loading)",
+                            crate::lab_runs::format_duration_mmss(iw),
+                            crate::lab_runs::format_duration_mmss(excl)
+                        ),
+                        _ => String::new(),
+                    };
                     let pm_line = ProcessLogLine {
                         timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
                         stream: "launcher".to_owned(),
                         text: format!(
-                            "[launcher] PresentMon CSV auto-attached ({shown_frames} in-world frames: {fps_str}{p1_str})."
+                            "[launcher] PresentMon CSV auto-attached ({shown_frames} in-world frames: {fps_str}{p1_str}{excl_note})."
                         ),
                     };
                     {
