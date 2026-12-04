@@ -189,8 +189,11 @@ pub fn sanitize_text(input: &str, ctx: &SanitizeContext) -> String {
 
 /// Maximum byte size allowed for an uploaded anonymized performance diagnostic log (190 KB).
 pub const PERF_LOG_MAX_BYTES: usize = 190 * 1024;
-const PERF_LOG_HEAD_BYTES: usize = 35 * 1024;
-const PERF_LOG_TAIL_BYTES: usize = 60 * 1024;
+const PERF_LOG_HEAD_LINES: usize = 60;
+const PERF_LOG_TAIL_LINES: usize = 160;
+const PERF_LOG_MIDDLE_MAX_BYTES: usize = 50 * 1024;
+const PERF_LOG_WARN_DEDUP_LIMIT: usize = 3;
+const PERF_LOG_LOOSE_PARTS_LINE_MAX_BYTES: usize = 240;
 
 fn unc_path_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -287,33 +290,108 @@ fn ceil_utf8_boundary(s: &str, mut idx: usize) -> usize {
     idx
 }
 
-fn is_high_priority_diag_line(line: &str) -> bool {
-    let lower = line.to_ascii_lowercase();
-    lower.contains("warn")
-        || lower.contains("error")
+fn leading_timestamp_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"^(?:\[?\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\]?\s*|\[?\d{2}:\d{2}:\d{2}(?:\.\d+)?\]?\s*)+",
+        )
+        .expect("valid timestamp regex")
+    })
+}
+
+fn hex_blob_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)\b(?:0x[0-9a-f]{4,}|[0-9a-f]{8,})\b").expect("valid hex blob regex")
+    })
+}
+
+fn is_loose_parts_warning(lower: &str) -> bool {
+    lower.contains("a pipeline made from loose parts")
+        || (lower.contains("loose parts") && lower.contains("pipeline"))
+}
+
+/// Detects continuation lines belonging to a multi-line hex dump following a `loose parts` warning
+/// (e.g., `0000: 44 58 42 43 ...`, `0x1a, 0x2b, ...`, or dense hex byte rows).
+fn looks_like_hex_dump_continuation(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    // Never swallow a real structured log line starting with a timestamp or log level.
+    if leading_timestamp_re().is_match(trimmed)
+        || lower.starts_with("info")
+        || lower.starts_with("warn")
+        || lower.starts_with("error")
+        || lower.starts_with("debug")
+        || lower.starts_with("trace")
+        || lower.starts_with("victory_")
+    {
+        return false;
+    }
+    // Check if the line is overwhelmingly hex characters, spaces, colons, commas, or `0x` prefixes.
+    let mut hex_or_delim = 0usize;
+    let mut hex_digits = 0usize;
+    for b in trimmed.bytes() {
+        if b.is_ascii_hexdigit() {
+            hex_or_delim += 1;
+            hex_digits += 1;
+        } else if matches!(b, b' ' | b'\t' | b':' | b',' | b'-' | b'|' | b'x' | b'X' | b'[' | b']') {
+            hex_or_delim += 1;
+        }
+    }
+    hex_digits >= 12 && hex_or_delim * 100 >= trimmed.len() * 80
+}
+
+/// Strips massive hex dump payloads from `a pipeline made from loose parts` lines while keeping
+/// the readable warning prefix intact.
+fn compact_loose_parts_line(line: &str) -> String {
+    let trimmed = line.trim_end();
+    if trimmed.len() <= PERF_LOG_LOOSE_PARTS_LINE_MAX_BYTES {
+        return trimmed.to_owned();
+    }
+    let cut = floor_utf8_boundary(trimmed, PERF_LOG_LOOSE_PARTS_LINE_MAX_BYTES);
+    format!("{} ... [hex dump stripped]", trimmed[..cut].trim_end())
+}
+
+fn is_error_or_crash_line(lower: &str) -> bool {
+    lower.contains("error")
         || lower.contains("fatal")
         || lower.contains("panic")
         || lower.contains("crash")
         || lower.contains("exception")
         || lower.contains("0xc000")
         || lower.contains("0x887a")
+        || lower.contains("0x8007000e")
+        || lower.contains("out of memory")
         || lower.contains("device removed")
         || lower.contains("device_removed")
         || lower.contains("device hung")
         || lower.contains("dred")
         || lower.contains("no room")
+}
+
+fn is_warn_line(lower: &str) -> bool {
+    lower.contains("warn") || is_loose_parts_warning(lower)
+}
+
+fn is_periodic_summary_line(lower: &str) -> bool {
+    lower.contains("the card's clock per frame")
+        || lower.contains("preparing per frame")
+        || lower.contains("ray queries: lifted")
         || lower.contains("rayquery")
         || lower.contains("ray query")
         || lower.contains("raytracing")
         || lower.contains("rtpso")
+        || lower.contains("vram")
+        || lower.contains("commit left")
+        || lower.contains("residency")
+        || lower.contains("sweep:")
         || lower.contains("pipeline library")
         || lower.contains("pipelinelibrary")
-}
-
-fn is_periodic_perf_line(line: &str) -> bool {
-    let lower = line.to_ascii_lowercase();
-    lower.contains("fps")
-        || lower.contains("vram")
+        || lower.contains("fps")
         || lower.contains("budget")
         || lower.contains("preparing")
         || lower.contains("copyback")
@@ -321,168 +399,272 @@ fn is_periodic_perf_line(line: &str) -> bool {
         || lower.contains("gpu_ms")
         || lower.contains("gpu=")
         || lower.contains("draws")
-        || lower.contains("commit")
         || lower.contains("working set")
         || lower.contains("frametime")
         || lower.contains("frame time")
 }
 
-/// Builds a high-signal diagnostic slice guaranteed to fit within `max_bytes` (default 190 KB):
+/// Normalizes a `WARN` line for deduplication so identical warnings with different timestamps or
+/// hex hashes/addresses collapse under the same key (capped at `PERF_LOG_WARN_DEDUP_LIMIT`).
+fn warning_dedup_key(line: &str, lower: &str) -> String {
+    if is_loose_parts_warning(lower) {
+        return "loose_parts_pipeline".to_owned();
+    }
+    let no_ts = leading_timestamp_re().replace(line.trim(), "");
+    let compact = if no_ts.len() > 200 {
+        let cut = floor_utf8_boundary(&no_ts, 200);
+        &no_ts[..cut]
+    } else {
+        no_ts.as_ref()
+    };
+    hex_blob_re()
+        .replace_all(&compact.to_ascii_lowercase(), "<hex>")
+        .into_owned()
+}
+
+fn format_trim_marker(skipped_lines: usize) -> String {
+    if skipped_lines == 1 {
+        "--- [trimmed 1 line] ---".to_owned()
+    } else {
+        format!("--- [trimmed {skipped_lines} lines] ---")
+    }
+}
+
+/// Builds a smart chronological diagnostic slice guaranteed to fit within `max_bytes` (default 190 KB):
 /// - If `redacted.len() <= max_bytes`, returns the full log unchanged (`trimmed = false`).
-/// - Otherwise keeps:
-///   1. First 35 KB (startup switches, GPU/driver/pipeline library load)
-///   2. Middle high-signal section: ALL `WARN`/`ERROR`/crash/`DRED`/`no room`/`rayquery`/
-///      `pipeline library` lines (capped symmetrically only if diagnostics alone exceed budget)
-///      plus evenly sampled periodic FPS/VRAM/preparing breakdown lines across the run
-///   3. Last 60 KB (steady-state tail & exit)
+/// - Otherwise emits chronological sections separated by `--- [trimmed X lines] ---`:
+///   1. **Header (always keep):** First 60 lines (version, console profile, switches, GPU/driver/D3D12 init, RT preset, VRAM budget).
+///   2. **Middle highlights (chronological, capped at ~50 KB):**
+///      - Every `ERROR` and `WARN` line (deduplicating repeated identical warnings after 3 occurrences,
+///        stripping huge hex dumps from `a pipeline made from loose parts` warnings).
+///      - Evenly sampled periodic perf/memory/RT summaries (`the card's clock per frame`,
+///        `preparing per frame`, `ray queries: lifted`, `VRAM`, `COMMIT LEFT`, `residency`, `DRED`,
+///        `device removed`, `0x887A`, `0x8007000E`, `out of memory`, `sweep:`, FPS/budget).
+///   3. **Tail (always keep):** Last 160 lines before exit/crash (preserving the full 96-event
+///      `when the host device went` ring buffer and final crash/error lines intact).
 pub fn build_high_signal_log_slice(redacted: &str, max_bytes: usize) -> (String, bool) {
     if redacted.len() <= max_bytes {
         return (redacted.to_owned(), false);
     }
 
-    let head_target = PERF_LOG_HEAD_BYTES.min(max_bytes / 3).min(redacted.len());
-    let tail_target = PERF_LOG_TAIL_BYTES.min(max_bytes / 2).min(redacted.len());
-
-    let mut head_end = floor_utf8_boundary(redacted, head_target);
-    if let Some(nl) = redacted[..head_end].rfind('\n') {
-        if nl >= head_end / 2 {
-            head_end = nl + 1;
-        }
+    let lines: Vec<&str> = redacted.lines().collect();
+    let total_lines = lines.len();
+    if total_lines == 0 {
+        return (String::new(), false);
     }
 
-    let raw_tail_start = redacted.len().saturating_sub(tail_target);
-    let mut tail_start = ceil_utf8_boundary(redacted, raw_tail_start);
-    if tail_start < head_end {
-        tail_start = head_end;
-    } else if let Some(nl) = redacted[tail_start..].find('\n') {
-        let next_line = tail_start + nl + 1;
-        if next_line < redacted.len() && next_line > head_end {
-            tail_start = next_line;
-        }
-    }
+    let head_end = PERF_LOG_HEAD_LINES.min(total_lines);
+    let tail_start = total_lines
+        .saturating_sub(PERF_LOG_TAIL_LINES)
+        .max(head_end);
 
-    let head = redacted[..head_end].trim_end_matches('\n');
-    let middle = &redacted[head_end..tail_start];
-    let tail = redacted[tail_start..].trim_start_matches('\n');
+    // Compact any pathological hex-spam `loose parts` lines in header/tail only if needed, while
+    // preserving normal lines verbatim.
+    let head_lines: Vec<String> = lines[..head_end]
+        .iter()
+        .map(|&l| {
+            if l.len() > 1024 && is_loose_parts_warning(&l.to_ascii_lowercase()) {
+                compact_loose_parts_line(l)
+            } else {
+                l.to_owned()
+            }
+        })
+        .collect();
+    let tail_lines: Vec<String> = lines[tail_start..]
+        .iter()
+        .map(|&l| {
+            if l.len() > 1024 && is_loose_parts_warning(&l.to_ascii_lowercase()) {
+                compact_loose_parts_line(l)
+            } else {
+                l.to_owned()
+            }
+        })
+        .collect();
 
-    let mid_lines: Vec<&str> = middle.lines().collect();
-    let total_mid = mid_lines.len();
+    let head_bytes: usize = head_lines.iter().map(|l| l.len() + 1).sum();
+    let tail_bytes: usize = tail_lines.iter().map(|l| l.len() + 1).sum();
 
-    let mut diag_indices: Vec<usize> = Vec::new();
-    let mut perf_indices: Vec<usize> = Vec::new();
-    for (idx, line) in mid_lines.iter().enumerate() {
-        if line.trim().is_empty() {
+    // Reserve space for header, tail, and trim markers so the tail is ALWAYS preserved intact.
+    const BASE_MARKER_RESERVE: usize = 128;
+    let available_for_mid = max_bytes.saturating_sub(head_bytes + tail_bytes + BASE_MARKER_RESERVE);
+    let mid_budget = available_for_mid.min(PERF_LOG_MIDDLE_MAX_BYTES);
+
+    // Scan middle lines in chronological order, separating critical errors, deduplicated warnings,
+    // and periodic perf/memory/RT summaries while skipping `loose parts` hex dumps.
+    let mut error_entries: Vec<(usize, String)> = Vec::new();
+    let mut warn_entries: Vec<(usize, String)> = Vec::new();
+    let mut perf_entries: Vec<(usize, String)> = Vec::new();
+    let mut warn_counts: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+    let mut in_loose_parts_hex = false;
+
+    for idx in head_end..tail_start {
+        let raw_line = lines[idx];
+        if raw_line.trim().is_empty() {
+            in_loose_parts_hex = false;
             continue;
         }
-        if is_high_priority_diag_line(line) {
-            diag_indices.push(idx);
-        } else if is_periodic_perf_line(line) {
-            perf_indices.push(idx);
+        if in_loose_parts_hex && looks_like_hex_dump_continuation(raw_line) {
+            continue;
+        }
+        in_loose_parts_hex = false;
+
+        let lower = raw_line.to_ascii_lowercase();
+        let loose_parts = is_loose_parts_warning(&lower);
+        if loose_parts {
+            in_loose_parts_hex = true;
+            let count = warn_counts
+                .entry("loose_parts_pipeline".to_owned())
+                .or_insert(0);
+            *count += 1;
+            if *count <= PERF_LOG_WARN_DEDUP_LIMIT {
+                warn_entries.push((idx, compact_loose_parts_line(raw_line)));
+            }
+            continue;
+        }
+
+        if is_error_or_crash_line(&lower) {
+            error_entries.push((idx, raw_line.to_owned()));
+        } else if is_warn_line(&lower) {
+            let key = warning_dedup_key(raw_line, &lower);
+            let count = warn_counts.entry(key).or_insert(0);
+            *count += 1;
+            if *count <= PERF_LOG_WARN_DEDUP_LIMIT {
+                warn_entries.push((idx, raw_line.to_owned()));
+            }
+        } else if is_periodic_summary_line(&lower) {
+            perf_entries.push((idx, raw_line.to_owned()));
         }
     }
 
-    // Reserve fixed overhead for trim markers so total output always stays strictly <= max_bytes.
-    const MARKER_RESERVE: usize = 240;
-    let mid_budget = max_bytes.saturating_sub(head.len() + tail.len() + MARKER_RESERVE);
+    // Reserve realistic marker overhead per kept non-adjacent line (~32 bytes each).
+    const MARKER_BYTES_EST: usize = 32;
+    let mut kept_middle: Vec<(usize, String)> = Vec::new();
+    let mut mid_used_bytes = 0usize;
 
-    let mut selected: Vec<usize> = Vec::new();
-    let used_bytes: usize;
-
-    // 1. Keep ALL diagnostic lines (WARN/ERROR/crash/DRED/no room/rayquery/pipeline library).
-    // If diagnostics alone exceed mid_budget, keep both early and late diagnostics symmetrically.
-    let total_diag_bytes: usize = diag_indices
-        .iter()
-        .map(|&i| mid_lines[i].len() + 1)
-        .sum();
-    let kept_diag: usize;
-    if total_diag_bytes <= mid_budget {
-        for &i in &diag_indices {
-            selected.push(i);
-        }
-        used_bytes = total_diag_bytes;
-        kept_diag = diag_indices.len();
+    // Priority 1: Keep ERROR / crash / DRED / OOM / device-removed lines (evenly sampled only if
+    // error spam alone exceeds 60% of the middle budget, preserving both start and end).
+    let diag_budget = if perf_entries.is_empty() {
+        mid_budget
     } else {
-        let half_budget = mid_budget / 2;
-        let mut front: Vec<usize> = Vec::new();
-        let mut front_bytes = 0usize;
-        for &i in &diag_indices {
-            let cost = mid_lines[i].len() + 1;
-            if front_bytes + cost > half_budget {
-                break;
-            }
-            front.push(i);
-            front_bytes += cost;
-        }
-        let front_last = front.last().copied();
-        let mut back: Vec<usize> = Vec::new();
-        let mut back_bytes = 0usize;
-        let back_budget = mid_budget.saturating_sub(front_bytes);
-        for &i in diag_indices.iter().rev() {
-            if front_last.is_some_and(|fl| i <= fl) {
-                break;
-            }
-            let cost = mid_lines[i].len() + 1;
-            if back_bytes + cost > back_budget {
-                break;
-            }
-            back.push(i);
-            back_bytes += cost;
-        }
-        back.reverse();
-        kept_diag = front.len() + back.len();
-        selected.extend(front);
-        selected.extend(back);
-        used_bytes = front_bytes + back_bytes;
-    }
+        // Guarantee periodic timeline summaries get at least 40% of middle budget when present.
+        (mid_budget * 3) / 5
+    };
 
-    // 2. Fill remaining middle budget with evenly sampled periodic FPS/VRAM/preparing lines.
-    let remaining_budget = mid_budget.saturating_sub(used_bytes);
-    let mut kept_perf = 0usize;
-    if remaining_budget > 0 && !perf_indices.is_empty() {
-        let avg_line_len = (perf_indices
+    let push_evenly = |entries: &[(usize, String)],
+                       budget: usize,
+                       out: &mut Vec<(usize, String)>,
+                       used: &mut usize| {
+        if entries.is_empty() || budget == 0 {
+            return;
+        }
+        let total_cost: usize = entries
             .iter()
-            .map(|&i| mid_lines[i].len() + 1)
-            .sum::<usize>()
-            / perf_indices.len())
-        .max(1);
-        let target_samples = (remaining_budget / avg_line_len).max(1);
-        let step = if perf_indices.len() <= target_samples {
-            1
-        } else {
-            (perf_indices.len() + target_samples - 1) / target_samples
-        };
-        let mut perf_bytes = 0usize;
-        let mut pos = 0usize;
-        while pos < perf_indices.len() {
-            let idx = perf_indices[pos];
-            let cost = mid_lines[idx].len() + 1;
-            if perf_bytes + cost <= remaining_budget {
-                selected.push(idx);
-                perf_bytes += cost;
-                kept_perf += 1;
+            .map(|(_, l)| l.len() + 1 + MARKER_BYTES_EST)
+            .sum();
+        if total_cost <= budget {
+            for item in entries {
+                out.push(item.clone());
+                *used += item.1.len() + 1 + MARKER_BYTES_EST;
             }
-            pos += step;
+            return;
         }
+        let avg_cost = (total_cost / entries.len()).max(1);
+        let max_items = (budget / avg_cost).max(2).min(entries.len());
+        let mut local_used = 0usize;
+        let last_i = entries.len() - 1;
+        let mut last_picked: Option<usize> = None;
+        for sample_idx in 0..max_items {
+            let pos = if max_items == 1 {
+                0
+            } else {
+                (sample_idx * last_i) / (max_items - 1)
+            };
+            if last_picked == Some(pos) {
+                continue;
+            }
+            let item = &entries[pos];
+            let cost = item.1.len() + 1 + MARKER_BYTES_EST;
+            if local_used + cost > budget {
+                continue;
+            }
+            out.push(item.clone());
+            local_used += cost;
+            *used += cost;
+            last_picked = Some(pos);
+        }
+    };
+
+    // Keep ERROR lines first, then deduplicated WARN lines, then evenly sampled periodic summaries.
+    push_evenly(&error_entries, diag_budget, &mut kept_middle, &mut mid_used_bytes);
+    let warn_budget = diag_budget.saturating_sub(mid_used_bytes);
+    push_evenly(&warn_entries, warn_budget, &mut kept_middle, &mut mid_used_bytes);
+    let perf_budget = mid_budget.saturating_sub(mid_used_bytes);
+    push_evenly(&perf_entries, perf_budget, &mut kept_middle, &mut mid_used_bytes);
+
+    kept_middle.sort_by_key(|(idx, _)| *idx);
+    kept_middle.dedup_by_key(|(idx, _)| *idx);
+
+    // Assemble final output in strict chronological order with `--- [trimmed X lines] ---` markers.
+    let assemble = |middle_slice: &[(usize, String)]| -> String {
+        let mut out = String::with_capacity(max_bytes.min(redacted.len()));
+        for l in &head_lines {
+            out.push_str(l);
+            out.push('\n');
+        }
+
+        let mut prev_idx: Option<usize> = if head_end > 0 {
+            Some(head_end - 1)
+        } else {
+            None
+        };
+
+        for (idx, text) in middle_slice {
+            if let Some(prev) = prev_idx {
+                let gap = idx.saturating_sub(prev + 1);
+                if gap > 0 {
+                    out.push_str(&format_trim_marker(gap));
+                    out.push('\n');
+                }
+            }
+            out.push_str(text);
+            out.push('\n');
+            prev_idx = Some(*idx);
+        }
+
+        if tail_start < total_lines {
+            if let Some(prev) = prev_idx {
+                let gap = tail_start.saturating_sub(prev + 1);
+                if gap > 0 {
+                    out.push_str(&format_trim_marker(gap));
+                    out.push('\n');
+                }
+            }
+            for (i, l) in tail_lines.iter().enumerate() {
+                out.push_str(l);
+                if i + 1 < tail_lines.len() || redacted.ends_with('\n') {
+                    out.push('\n');
+                }
+            }
+        }
+        out
+    };
+
+    let mut out = assemble(&kept_middle);
+
+    // Safety net: if actual assembled output still exceeds `max_bytes` (e.g. very small custom
+    // `max_bytes` or unusually long lines), thin middle entries first while keeping header & tail.
+    while out.len() > max_bytes && !kept_middle.is_empty() {
+        let drop_pos = kept_middle.len() / 2;
+        kept_middle.remove(drop_pos);
+        out = assemble(&kept_middle);
     }
 
-    selected.sort_unstable();
-    selected.dedup();
-
-    let mut out = String::with_capacity(max_bytes.min(redacted.len()));
-    out.push_str(head);
-    out.push_str(&format!(
-        "\n\n[... middle log trimmed: kept {kept_diag} diagnostic + {kept_perf} periodic perf lines out of {total_mid} middle lines ...]\n"
-    ));
-    for idx in selected {
-        out.push_str(mid_lines[idx]);
-        out.push('\n');
-    }
-    out.push_str("[... steady-state tail ...]\n");
-    out.push_str(tail);
-
+    // Extreme fallback: if header + tail alone exceeds `max_bytes`, keep the full tail intact and
+    // trim the front of the output cleanly on a UTF-8 boundary.
     if out.len() > max_bytes {
-        let cut = floor_utf8_boundary(&out, max_bytes);
-        out.truncate(cut);
+        let start = ceil_utf8_boundary(&out, out.len() - max_bytes);
+        out = out[start..].to_owned();
     }
 
     (out, true)
@@ -627,5 +809,200 @@ mod tests {
         assert!(sliced.contains("INFO: pipeline library cache miss #42"));
         assert!(sliced.contains("PERF sample"));
         assert!(sliced.contains("FINAL_EXIT_SENTINEL: exit_code=0"));
+        assert!(sliced.contains("--- [trimmed "));
+    }
+
+    #[test]
+    fn short_log_under_190kb_is_returned_unchanged() {
+        let mut short = String::new();
+        for i in 0..80 {
+            short.push_str(&format!(
+                "2026-12-04T12:00:{:02}Z INFO line {i:03}: normal gameplay frame\n",
+                i % 60
+            ));
+        }
+        assert!(short.len() < PERF_LOG_MAX_BYTES);
+        let (out, trimmed) = build_high_signal_log_slice(&short, PERF_LOG_MAX_BYTES);
+        assert!(!trimmed);
+        assert_eq!(out, short);
+        assert!(!out.contains("--- [trimmed "));
+    }
+
+    #[test]
+    fn five_mb_crash_log_preserves_header_middle_timeline_errors_and_96_event_ring_tail_without_loose_parts_hex_spam()
+    {
+        let ctx = SanitizeContext {
+            title_dir: Some(r"D:\Games\SecretTitleRoot".to_owned()),
+            build_exe: Some(r"C:\Users\AliceDev\MiniVI\builds\MiniVI.exe".to_owned()),
+            username: Some("AliceDev".to_owned()),
+            computer_name: Some("ALICE-RIG".to_owned()),
+            ..Default::default()
+        };
+
+        let mut raw = String::with_capacity(6 * 1024 * 1024);
+
+        // 1. 60-line startup header (version, console profile, switches, GPU/driver/D3D12, RT, VRAM)
+        raw.push_str("HEADER_LINE_01: MiniVI v2026.12.03.08 console=series-x rt=hw\n");
+        raw.push_str(
+            "HEADER_LINE_02: Launching D:\\Games\\SecretTitleRoot\\sample_retail.exe from C:\\Users\\AliceDev\\MiniVI\\builds\\MiniVI.exe on ALICE-RIG\n",
+        );
+        for i in 3..=59 {
+            raw.push_str(&format!(
+                "HEADER_LINE_{i:02}: D3D12 init GPU=RTX 4060 Ti driver=621.24 VRAM budget=7180 MiB\n"
+            ));
+        }
+        raw.push_str("HEADER_LINE_60: startup complete entering title loop\n");
+
+        // 2. Massive ~5 MB middle (90-minute session)
+        let huge_hex_inline = "deadbeefcafe1234".repeat(260); // >4 KB single-line hex payload
+        let hex_cont_row = "  0000: 44 58 42 43 1a 2b 3c 4d 5e 6f 70 81 92 a3 b4 c5 deadbeef";
+
+        for i in 0..600usize {
+            // Early, middle, and late timeline periodic perf/memory/RT summaries
+            raw.push_str(&format!(
+                "2026-12-04T12:{:02}:{:02}Z INFO minute_{i:03} the card's clock per frame: 41.2ms | preparing per frame: 7.4ms | VRAM 6420/7180 MiB | COMMIT LEFT 980 MiB\n",
+                (i / 60) % 60,
+                i % 60
+            ));
+            if i % 10 == 0 {
+                raw.push_str(&format!(
+                    "2026-12-04T12:{:02}:00Z INFO minute_{i:03} ray queries: lifted 142 | residency ok | sweep: freed 48 MiB\n",
+                    (i / 60) % 60
+                ));
+            }
+
+            // Huge `loose parts` hex spam (400 occurrences with 4 KB inline + 10-line hex dump!)
+            if i < 400 {
+                raw.push_str(&format!(
+                    "2026-12-04T12:15:00Z WARN: a pipeline made from loose parts hash=0x{i:08x} blob={huge_hex_inline}\n"
+                ));
+                for r in 0..10 {
+                    raw.push_str(&format!("{hex_cont_row} {r:04x}\n"));
+                }
+            }
+
+            // Repeated identical generic warning (50 occurrences -> deduped after 3)
+            if i < 50 {
+                raw.push_str(&format!(
+                    "2026-12-04T12:{:02}:11Z WARN: transient staging ring contention ptr=0x{i:08x}\n",
+                    i % 60
+                ));
+            }
+
+            // Distinct critical middle errors
+            if i == 120 {
+                raw.push_str("2026-12-04T12:20:00Z ERROR: D3D12 0x8007000E out of memory during texture commit\n");
+            } else if i == 300 {
+                raw.push_str("2026-12-04T12:45:00Z ERROR: DRED auto-breadcrumb warning 0x887A0006 device removed risk\n");
+            } else if i == 480 {
+                raw.push_str("2026-12-04T13:10:00Z ERROR: late-session residency pressure spike\n");
+            }
+
+            // Noisy low-signal filler lines to exceed 5 MB cleanly
+            for j in 0..40 {
+                raw.push_str(&format!(
+                    "TRACE noisy stream chunk m={i:03} c={j:02} payload_abcdefghijklmnopqrstuvwxyz_0123456789\n"
+                ));
+            }
+        }
+
+        // 3. Full 160-line crash tail including 96-event `when the host device went` ring buffer
+        for i in 0..56 {
+            raw.push_str(&format!("TAIL_PRE_CRASH_{i:02}: frame submission active\n"));
+        }
+        raw.push_str("ERROR: when the host device went (DXGI_ERROR_DEVICE_HUNG 0x887A0006)\n");
+        for ev in 0..96 {
+            raw.push_str(&format!(
+                "  ring_event_{ev:02}: cmdlist=main draw={ev:03} pso=0xabcd{ev:04x}\n"
+            ));
+        }
+        for i in 0..6 {
+            raw.push_str(&format!("TAIL_DRED_FINAL_{i}: breadcrumb op completed\n"));
+        }
+        raw.push_str("FATAL_EXIT_SENTINEL: exit_code=0x887A0006\n");
+
+        assert!(
+            raw.len() > 5 * 1024 * 1024,
+            "simulated crash log must exceed 5 MB (got {} bytes)",
+            raw.len()
+        );
+
+        let redacted = sanitize_performance_log(
+            &raw,
+            &ctx,
+            Some(r"D:\Games\SecretTitleRoot\sample_retail.exe"),
+        );
+        let (sliced, trimmed) = build_high_signal_log_slice(&redacted, PERF_LOG_MAX_BYTES);
+
+        assert!(trimmed);
+        assert!(
+            sliced.len() <= PERF_LOG_MAX_BYTES,
+            "sliced log {} bytes exceeds 190 KB cap",
+            sliced.len()
+        );
+
+        // PII/path sanitization remains 100% intact
+        assert!(!sliced.contains("AliceDev"));
+        assert!(!sliced.contains("ALICE-RIG"));
+        assert!(!sliced.contains("SecretTitleRoot"));
+        assert!(!sliced.contains("sample_retail.exe"));
+        assert!(sliced.contains("<TITLE_DIR>\\<TITLE_EXE>"));
+        assert!(sliced.contains("<BUILD_DIR>\\MiniVI.exe"));
+        assert!(sliced.contains("<PC>"));
+
+        // Clear trim markers present
+        assert!(sliced.contains("--- [trimmed "));
+
+        // All 60 header lines preserved
+        assert!(sliced.contains("HEADER_LINE_01:"));
+        assert!(sliced.contains("HEADER_LINE_60:"));
+
+        // Middle critical errors preserved
+        assert!(sliced.contains("0x8007000E out of memory"));
+        assert!(sliced.contains("DRED auto-breadcrumb warning 0x887A0006"));
+        assert!(sliced.contains("late-session residency pressure spike"));
+
+        // Even timeline sampling across start, middle, and late session
+        assert!(sliced.contains("minute_000"));
+        assert!(sliced.contains("minute_599"));
+        assert!(sliced.contains("the card's clock per frame"));
+        assert!(sliced.contains("preparing per frame"));
+        assert!(sliced.contains("COMMIT LEFT"));
+        assert!(sliced.contains("ray queries: lifted"));
+        assert!(sliced.contains("sweep:"));
+
+        // Repeated warnings deduplicated at <= 3 occurrences AND huge hex spam stripped
+        let loose_parts_count = sliced
+            .matches("a pipeline made from loose parts")
+            .count();
+        assert!(
+            (1..=3).contains(&loose_parts_count),
+            "expected 1..=3 loose parts warnings, got {loose_parts_count}"
+        );
+        assert!(!sliced.contains(&huge_hex_inline[..512]));
+        assert!(!sliced.contains("0000: 44 58 42 43"));
+
+        let generic_warn_count = sliced
+            .matches("transient staging ring contention")
+            .count();
+        assert_eq!(generic_warn_count, 3);
+
+        // Full 96-event crash ring buffer + final exit sentinel preserved intact in the tail
+        assert!(sliced.contains("when the host device went"));
+        for ev in 0..96 {
+            assert!(
+                sliced.contains(&format!("ring_event_{ev:02}:")),
+                "missing ring buffer event {ev:02} from preserved tail"
+            );
+        }
+        assert!(sliced.contains("FATAL_EXIT_SENTINEL: exit_code=0x887A0006"));
+
+        // Strict chronological ordering
+        let p_head = sliced.find("HEADER_LINE_60:").unwrap();
+        let p_early = sliced.find("0x8007000E out of memory").unwrap();
+        let p_mid = sliced.find("DRED auto-breadcrumb warning").unwrap();
+        let p_late = sliced.find("late-session residency pressure spike").unwrap();
+        let p_tail = sliced.find("when the host device went").unwrap();
+        assert!(p_head < p_early && p_early < p_mid && p_mid < p_late && p_late < p_tail);
     }
 }
