@@ -194,8 +194,8 @@ pub fn generate_markdown_summary(input: &ReportInput<'_>, latest_victory_log: Op
         None => "None selected".to_owned(),
     };
 
-    let parsed_log_timing = newest_log_text
-        .as_deref()
+    let parsed_log_timing = latest_victory_log
+        .filter(|s| !s.trim().is_empty())
         .map(crate::lab_runs::parse_run_log);
 
     let fps_line = match (
