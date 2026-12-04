@@ -179,7 +179,7 @@ export const api = {
     const selected = await openDialog({
       directory: false,
       multiple: false,
-      title: "Select title executable (.exe, non-MiniVI.exe)",
+      title: "Select your Xbox/GDK game .exe (NOT MiniVI.exe)",
       filters: [{ name: "Windows Executable", extensions: ["exe"] }],
     });
     return typeof selected === "string" ? selected : null;

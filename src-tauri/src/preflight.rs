@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{
-    is_minivi_or_launcher_exe_name, looks_like_title_executable, resolve_title_executable,
-    victory_home_dir,
+    is_disallowed_game_exe_name, looks_like_title_executable, resolve_title_executable,
+    validate_game_dir_path, victory_home_dir,
 };
 use crate::hardware::HardwareInfo;
 
@@ -142,7 +142,7 @@ pub fn run_preflight_with_home(
 ) -> PreflightReport {
     let mut items = Vec::new();
 
-    // 1. Title folder / executable check (strictly read-only; detects via MicrosoftGame.config or generic .exe)
+    // 1. Game folder / executable check (strictly read-only; detects via MicrosoftGame.config or generic .exe)
     let has_title_input = title_dir.is_some_and(|s| !s.trim().is_empty())
         || title_exe.is_some_and(|s| !s.trim().is_empty());
     let resolved_title_exe = resolve_title_executable(title_dir, title_exe);
@@ -151,14 +151,14 @@ pub fn run_preflight_with_home(
             let exe_name = exe
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "title executable".to_owned());
-            if is_minivi_or_launcher_exe_name(&exe_name) {
+                .unwrap_or_else(|| "game executable".to_owned());
+            if is_disallowed_game_exe_name(&exe_name) {
                 items.push(PreflightItem {
                     id: "title_dir".to_owned(),
-                    label: "Title Executable".to_owned(),
+                    label: "Game Folder".to_owned(),
                     status: CheckStatus::Corrupt,
-                    summary: format!("{exe_name} is the MiniVI runtime/launcher, not a title executable"),
-                    detail: "Pick your title folder (with MicrosoftGame.config) or choose any non-MiniVI.exe title executable in Setup."
+                    summary: format!("{exe_name} is MiniVI, the launcher, or an installer — not a game executable"),
+                    detail: "Select your Xbox/GDK game folder (containing MicrosoftGame.config) or game .exe in Setup — MiniVI itself is managed automatically in the Builds tab."
                         .to_owned(),
                     helper_action: None,
                 });
@@ -166,10 +166,10 @@ pub fn run_preflight_with_home(
             } else {
                 items.push(PreflightItem {
                     id: "title_dir".to_owned(),
-                    label: "Title Executable".to_owned(),
+                    label: "Game Folder".to_owned(),
                     status: CheckStatus::Ok,
                     summary: format!("Found {exe_name} (read-only verified)"),
-                    detail: "Your title files are never copied or modified by the launcher."
+                    detail: "Your game files are never copied or modified by the launcher."
                         .to_owned(),
                     helper_action: None,
                 });
@@ -177,13 +177,28 @@ pub fn run_preflight_with_home(
             }
         }
         _ if has_title_input => {
+            let wrong_dir_reason = title_dir
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .and_then(|dir| validate_game_dir_path(Path::new(dir)).err());
+            let (summary, detail) = if let Some(msg) = wrong_dir_reason {
+                (
+                    "Wrong folder selected (not an Xbox/GDK game folder)".to_owned(),
+                    msg,
+                )
+            } else {
+                (
+                    "No valid game .exe was found in the selected folder".to_owned(),
+                    "Select the folder containing your Xbox/GDK game files (with MicrosoftGame.config) — NOT MiniVI.exe or this launcher — or click Pick Game .exe... in Setup."
+                        .to_owned(),
+                )
+            };
             items.push(PreflightItem {
                 id: "title_dir".to_owned(),
-                label: "Title Executable".to_owned(),
+                label: "Game Folder".to_owned(),
                 status: CheckStatus::Missing,
-                summary: "No valid title .exe was found in the selected folder".to_owned(),
-                detail: "Pick a folder containing MicrosoftGame.config or a non-MiniVI .exe, or click Pick .exe... in Setup."
-                    .to_owned(),
+                summary,
+                detail,
                 helper_action: None,
             });
             false
@@ -191,10 +206,10 @@ pub fn run_preflight_with_home(
         _ => {
             items.push(PreflightItem {
                 id: "title_dir".to_owned(),
-                label: "Title Executable".to_owned(),
+                label: "Game Folder".to_owned(),
                 status: CheckStatus::Missing,
-                summary: "No title folder or executable selected yet".to_owned(),
-                detail: "Choose your title folder (auto-detects from MicrosoftGame.config) or pick any non-MiniVI .exe in Setup."
+                summary: "No game folder or executable selected yet".to_owned(),
+                detail: "Select the folder containing your Xbox/GDK game files (with MicrosoftGame.config) — NOT MiniVI.exe or this launcher. MiniVI builds are downloaded and managed automatically in the Builds tab."
                     .to_owned(),
                 helper_action: None,
             });
@@ -218,9 +233,9 @@ pub fn run_preflight_with_home(
                     label: "MiniVI.exe Build".to_owned(),
                     status: CheckStatus::Corrupt,
                     summary: format!(
-                        "Wrong executable selected ({bin_name} is a title executable, not MiniVI.exe)"
+                        "Wrong executable selected ({bin_name} is a game executable, not MiniVI.exe)"
                     ),
-                    detail: "Title executables belong in Setup -> Title Directory. Download MiniVI.exe from Play -> Releases or pick your local MiniVI.exe build.".to_owned(),
+                    detail: "Game executables belong in Setup -> Game Folder. Download MiniVI.exe from Play -> Releases or pick your local MiniVI.exe build.".to_owned(),
                     helper_action: None,
                 });
                 false
@@ -596,5 +611,52 @@ mod tests {
             .expect("GTX 1080 Ti should emit gpu_mesh_shaders warning");
         assert_eq!(warn_item.status, CheckStatus::Warning);
         assert!(warn_item.summary.contains("Feature Level 12_2"));
+    }
+
+    #[test]
+    fn preflight_flags_wrong_game_folder_and_installer_exe_with_clear_guidance() {
+        let victory_home = tempfile::tempdir().unwrap();
+
+        // Wrong folder: launcher source folder
+        let src_dir = tempfile::tempdir().unwrap();
+        std::fs::write(src_dir.path().join("package.json"), "{}").unwrap();
+        let report_dir = run_preflight_with_home(
+            Some(src_dir.path().to_str().unwrap()),
+            None,
+            None,
+            &sample_hw(false),
+            victory_home.path(),
+        );
+        assert!(!report_dir.title_dir_valid);
+        let item_dir = report_dir
+            .items
+            .iter()
+            .find(|i| i.id == "title_dir")
+            .unwrap();
+        assert_eq!(item_dir.label, "Game Folder");
+        assert_eq!(item_dir.status, CheckStatus::Missing);
+        assert!(item_dir.summary.contains("Wrong folder selected"));
+        assert!(item_dir.detail.contains("source folder"));
+
+        // Wrong exe: setup/installer exe
+        let exe_dir = tempfile::tempdir().unwrap();
+        let setup_exe = exe_dir.path().join("MiniVI-Launcher-setup.exe");
+        std::fs::write(&setup_exe, b"MZ").unwrap();
+        let report_exe = run_preflight_with_home(
+            Some(exe_dir.path().to_str().unwrap()),
+            Some(setup_exe.to_str().unwrap()),
+            None,
+            &sample_hw(false),
+            victory_home.path(),
+        );
+        assert!(!report_exe.title_dir_valid);
+        let item_exe = report_exe
+            .items
+            .iter()
+            .find(|i| i.id == "title_dir")
+            .unwrap();
+        assert_eq!(item_exe.label, "Game Folder");
+        assert_eq!(item_exe.status, CheckStatus::Corrupt);
+        assert!(item_exe.detail.contains("MicrosoftGame.config"));
     }
 }

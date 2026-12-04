@@ -2402,7 +2402,7 @@ pub fn register_local_build(
         .unwrap_or_else(|| PRIMARY_EXE_NAME.to_owned());
     anyhow::ensure!(
         !looks_like_title_executable(exe_path, configured_title_exe),
-        "Pick MiniVI.exe here — {file_name} appears to be a title executable (configure it in Setup -> Title Folder)."
+        "Pick MiniVI.exe here — {file_name} appears to be a game executable (configure it in Setup -> Game Folder)."
     );
     let sha = file_sha256(exe_path)?;
     let short_sha = &sha[..12.min(sha.len())];
@@ -2522,7 +2522,7 @@ mod tests {
         let wrong_exe = dir.path().join("sample_title.exe");
         std::fs::write(&wrong_exe, b"MZ-title-binary").unwrap();
         let err = register_local_build(&wrong_exe, None, None).unwrap_err();
-        assert!(err.to_string().contains("Title Folder"));
+        assert!(err.to_string().contains("Game Folder"));
     }
 
     #[test]

@@ -86,6 +86,7 @@ export default function App() {
 
   const [toast, setToast] = useState<{ message: string; tone: "info" | "error" } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const [gameFolderError, setGameFolderError] = useState<string | null>(null);
   const [savingInputMode, setSavingInputMode] = useState(false);
 
   const [labRuns, setLabRuns] = useState<LabRunRecord[]>([]);
@@ -602,7 +603,7 @@ export default function App() {
 
   const handlePickTitleDir = async () => {
     const dir = await api.pickFolder(
-      "Select title folder (containing MicrosoftGame.config or title .exe)"
+      "Select your Xbox/GDK game folder (the folder containing MicrosoftGame.config)"
     );
     if (!dir) return;
     try {
@@ -610,13 +611,19 @@ export default function App() {
       setState((prev) =>
         prev ? { ...prev, config: res.config, preflight: res.preflight } : prev
       );
-      showToast(
-        res.preflight.title_dir_valid
-          ? "Title folder verified."
-          : "No title executable was detected in that folder — try Pick .exe... instead."
-      );
+      if (res.preflight.title_dir_valid) {
+        setGameFolderError(null);
+        showToast("Game folder verified.");
+      } else {
+        const msg =
+          "No Xbox/GDK game executable was detected in that folder — make sure it contains MicrosoftGame.config, or try Pick Game .exe... instead.";
+        setGameFolderError(msg);
+        showToast(msg, "error");
+      }
     } catch (e) {
-      showToast(`Could not save folder: ${e}`);
+      const errMsg = e instanceof Error ? e.message : String(e);
+      setGameFolderError(errMsg);
+      showToast(errMsg, "error");
     }
   };
 
@@ -628,13 +635,18 @@ export default function App() {
       setState((prev) =>
         prev ? { ...prev, config: res.config, preflight: res.preflight } : prev
       );
-      showToast(
-        res.preflight.title_dir_valid
-          ? "Title executable verified."
-          : "Selected executable could not be verified."
-      );
+      if (res.preflight.title_dir_valid) {
+        setGameFolderError(null);
+        showToast("Game executable verified.");
+      } else {
+        const msg = "Selected executable could not be verified as a game executable.";
+        setGameFolderError(msg);
+        showToast(msg, "error");
+      }
     } catch (e) {
-      showToast(`Could not save title executable: ${e}`);
+      const errMsg = e instanceof Error ? e.message : String(e);
+      setGameFolderError(errMsg);
+      showToast(errMsg, "error");
     }
   };
 
@@ -1203,6 +1215,8 @@ export default function App() {
               sessionLogs={state.session_logs}
               onPickTitleDir={handlePickTitleDir}
               onPickTitleExe={handlePickTitleExe}
+              gameFolderError={gameFolderError}
+              onDismissGameFolderError={() => setGameFolderError(null)}
               onRefreshPreflight={async () => {
                 const preflight = await api.refreshPreflight();
                 setState((prev) => (prev ? { ...prev, preflight } : prev));

@@ -732,6 +732,7 @@ pub fn analyze_log(text: &str) -> LogAnalysis {
         }
 
         if (lower.contains("title executable")
+            || lower.contains("game executable")
             || lower.contains("microsoftgame.config")
             || (lower.contains(".exe") && lower.contains("title")))
             && (lower.contains("no ") || lower.contains("not found"))
@@ -739,9 +740,9 @@ pub fn analyze_log(text: &str) -> LogAnalysis {
             push_once(
                 "missing_title_exe",
                 DiagnosticSeverity::Error,
-                "Title executable not found",
-                "MiniVI could not find the configured title executable in the selected folder.",
-                "Open Setup and pick the folder or .exe for your title.",
+                "Game executable not found",
+                "MiniVI could not find the configured game executable in the selected folder.",
+                "Open Setup and pick your Xbox/GDK game folder (with MicrosoftGame.config) or game .exe.",
                 line,
             );
         }
@@ -751,8 +752,8 @@ pub fn analyze_log(text: &str) -> LogAnalysis {
                 "dll_not_found_exit",
                 DiagnosticSeverity::Error,
                 "Executable failed to start: missing DLL (0xC0000135 / -1073741515)",
-                "Windows exited immediately with STATUS_DLL_NOT_FOUND (-1073741515). This commonly happens if the title executable was selected as the build instead of MiniVI.exe, or if required VC++ runtime DLLs are missing.",
-                "Verify your active build on the Play tab is MiniVI.exe (not your title executable), or install the Microsoft Visual C++ Redistributable.",
+                "Windows exited immediately with STATUS_DLL_NOT_FOUND (-1073741515). This commonly happens if the game executable was selected as the build instead of MiniVI.exe, or if required VC++ runtime DLLs are missing.",
+                "Verify your active build on the Play tab is MiniVI.exe (not your game executable), or install the Microsoft Visual C++ Redistributable.",
                 line,
             );
         }

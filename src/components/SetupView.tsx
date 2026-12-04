@@ -1,3 +1,5 @@
+import { AlertTriangle, X } from "lucide-react";
+
 import { PreloadProgressBar } from "./PreloadProgressBar";
 import type {
   CheckStatus,
@@ -16,6 +18,8 @@ interface SetupViewProps {
   processStatus: ProcessStatusPayload;
   preloadProgress: PreloadProgressPayload | null;
   sessionLogs: ProcessLogLine[];
+  gameFolderError: string | null;
+  onDismissGameFolderError: () => void;
   onPickTitleDir: () => void;
   onPickTitleExe: () => void;
   onRefreshPreflight: () => void;
@@ -62,6 +66,8 @@ export function SetupView({
   processStatus,
   preloadProgress,
   sessionLogs,
+  gameFolderError,
+  onDismissGameFolderError,
   onPickTitleDir,
   onPickTitleExe,
   onRefreshPreflight,
@@ -82,7 +88,7 @@ export function SetupView({
         <div>
           <h1 className="view-title">Setup &amp; Preflight</h1>
           <p className="view-sub">
-            Verify your title folder read-only and install optional runtime components.
+            Verify your game folder read-only and install optional runtime components.
           </p>
         </div>
         <div style={{ display: "flex", gap: 8 }}>
@@ -97,10 +103,10 @@ export function SetupView({
         </div>
       </div>
 
-      {/* Title Folder / Executable */}
+      {/* Game Folder / Executable */}
       <section className="section-block">
         <div className="section-heading">
-          <span>Title Folder</span>
+          <span>Game Folder</span>
           <span style={{ color: preflight.title_dir_valid ? "var(--ok)" : "var(--warn)" }}>
             {preflight.title_dir_valid ? "Verified" : "Not selected"}
           </span>
@@ -111,23 +117,41 @@ export function SetupView({
             readOnly
             className="input mono"
             style={{ flex: 1 }}
-            value={config.title_exe ?? config.title_dir ?? "No folder or executable selected"}
+            value={config.title_exe ?? config.title_dir ?? "No game folder or executable selected"}
           />
           <button type="button" className="btn btn-primary" onClick={onPickTitleDir}>
-            Browse Folder...
+            Browse Game Folder...
           </button>
           <button
             type="button"
             className="btn"
             onClick={onPickTitleExe}
-            title="Select any non-MiniVI.exe title executable directly"
+            title="Select your Xbox/GDK game .exe directly (NOT MiniVI.exe)"
           >
-            Pick .exe...
+            Pick Game .exe...
           </button>
         </div>
         <span className="flat-row-sub">
-          Read-only — auto-detects MicrosoftGame.config or pick a title .exe directly.
+          Select the folder containing your Xbox/GDK game files (with{" "}
+          <span className="mono">MicrosoftGame.config</span>) &mdash; NOT{" "}
+          <span className="mono">MiniVI.exe</span> or this launcher. MiniVI builds are downloaded
+          and managed automatically in the Builds tab.
         </span>
+        {gameFolderError && (
+          <div className="game-folder-error" role="alert">
+            <AlertTriangle size={15} strokeWidth={1.75} />
+            <span style={{ flex: 1 }}>{gameFolderError}</span>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={onDismissGameFolderError}
+              title="Dismiss error"
+              aria-label="Dismiss error"
+            >
+              <X size={13} strokeWidth={1.75} />
+            </button>
+          </div>
+        )}
       </section>
 
       {/* Runtime Dependencies Table */}

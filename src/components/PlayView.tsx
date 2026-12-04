@@ -1474,6 +1474,25 @@ export function PlayView({
                 })}
               </div>
             )}
+
+            {!preflight.title_dir_valid && (
+              <div className="play-missing-game-note">
+                <p>
+                  Select the folder containing your Xbox/GDK game files (with{" "}
+                  <span className="mono">MicrosoftGame.config</span>) &mdash; NOT{" "}
+                  <span className="mono">MiniVI.exe</span> or this launcher. MiniVI builds are
+                  downloaded and managed automatically in the Builds tab.
+                </p>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ height: 26, padding: "0 10px", fontSize: 11.5 }}
+                  onClick={() => onNavigate("setup")}
+                >
+                  Select Game Folder
+                </button>
+              </div>
+            )}
           </div>
 
           {config.builds.length > 0 && (

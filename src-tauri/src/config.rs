@@ -269,7 +269,7 @@ pub fn parse_microsoft_game_config_exe(dir: &Path) -> Option<String> {
 }
 
 /// Returns `true` if `file_name` is a MiniVI runtime or launcher executable that must not be
-/// selected as a title executable.
+/// selected as a game executable.
 pub fn is_minivi_or_launcher_exe_name(file_name: &str) -> bool {
     let lower = file_name.trim().to_ascii_lowercase();
     lower == "minivi.exe"
@@ -277,9 +277,17 @@ pub fn is_minivi_or_launcher_exe_name(file_name: &str) -> bool {
         || lower.starts_with("minivi-launcher")
 }
 
-fn is_ignored_title_candidate_name(file_name: &str) -> bool {
+/// Returns `true` if `file_name` is MiniVI, the launcher, or a setup/installer executable that
+/// must never be selected as the Xbox/GDK game executable.
+pub fn is_disallowed_game_exe_name(file_name: &str) -> bool {
     let lower = file_name.trim().to_ascii_lowercase();
     is_minivi_or_launcher_exe_name(&lower)
+        || (lower.ends_with(".exe") && (lower.contains("setup") || lower.contains("installer")))
+}
+
+fn is_ignored_title_candidate_name(file_name: &str) -> bool {
+    let lower = file_name.trim().to_ascii_lowercase();
+    is_disallowed_game_exe_name(&lower)
         || lower.starts_with("unins")
         || lower == "uninstall.exe"
         || lower.starts_with("vc_redist")
@@ -287,6 +295,98 @@ fn is_ignored_title_candidate_name(file_name: &str) -> bool {
         || lower.starts_with("dxsetup")
         || lower.starts_with("crashhandler")
         || lower.starts_with("crashreporter")
+}
+
+/// Returns `true` if `dir` contains a `MicrosoftGame.config` manifest (case-insensitive).
+pub fn has_microsoft_game_config(dir: &Path) -> bool {
+    if !dir.is_dir() {
+        return false;
+    }
+    if dir.join("MicrosoftGame.config").is_file() {
+        return true;
+    }
+    std::fs::read_dir(dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| {
+            entry.path().is_file()
+                && entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|n| n.eq_ignore_ascii_case("microsoftgame.config"))
+        })
+}
+
+/// Validates a user-selected game executable before saving it as `title_exe`.
+/// Rejects MiniVI, the launcher, and `*setup*.exe` / `*installer*.exe` executables.
+pub fn validate_game_exe_path(exe_path: &Path) -> Result<(), String> {
+    if !exe_path.is_file() {
+        return Err("Selected executable file does not exist.".to_owned());
+    }
+    let file_name = exe_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    if is_disallowed_game_exe_name(file_name) {
+        return Err(
+            "That's MiniVI or the launcher, not a game executable. Please select your Xbox/GDK game folder (containing MicrosoftGame.config) or game .exe instead — MiniVI itself is managed automatically in the Builds tab."
+                .to_owned(),
+        );
+    }
+    Ok(())
+}
+
+/// Validates a user-selected game folder before saving it as `title_dir`.
+/// Rejects folders that have no `MicrosoftGame.config` and no valid GDK game `.exe` when they
+/// instead look like a MiniVI build, launcher, or source repository folder.
+pub fn validate_game_dir_path(dir: &Path) -> Result<(), String> {
+    if !dir.is_dir() {
+        return Err("Selected folder does not exist.".to_owned());
+    }
+    if has_microsoft_game_config(dir) || detect_title_executable(dir).is_some() {
+        return Ok(());
+    }
+
+    let mut has_minivi_exe = false;
+    let mut has_launcher_exe = false;
+    let mut has_source_marker = false;
+
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            if !entry.path().is_file() {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(|s| s.to_ascii_lowercase()) else {
+                continue;
+            };
+            if name == "minivi.exe" || name == "victory.exe" {
+                has_minivi_exe = true;
+            } else if name.starts_with("minivi-launcher") && name.ends_with(".exe") {
+                has_launcher_exe = true;
+            } else if name == "cargo.toml" || name == "package.json" {
+                has_source_marker = true;
+            }
+        }
+    }
+
+    if has_source_marker || has_minivi_exe || has_launcher_exe {
+        let folder_kind = if has_source_marker {
+            "a MiniVI / launcher source folder (contains Cargo.toml or package.json)"
+        } else if has_minivi_exe && has_launcher_exe {
+            "the MiniVI / launcher folder (contains MiniVI.exe and MiniVI-Launcher)"
+        } else if has_launcher_exe {
+            "the MiniVI Launcher folder"
+        } else {
+            "a MiniVI build folder (contains MiniVI.exe)"
+        };
+        return Err(format!(
+            "That looks like {folder_kind}, not your Xbox/GDK game folder. Please select the folder containing your game files (with MicrosoftGame.config) — MiniVI builds are downloaded and managed automatically in the Builds tab."
+        ));
+    }
+
+    Ok(())
 }
 
 /// Detects the title executable generically inside `dir`:
@@ -1676,5 +1776,83 @@ mod tests {
             cfg.last_warmed_minivi_version.as_deref(),
             Some("v2026.12.03.09")
         );
+    }
+
+    #[test]
+    fn rejects_minivi_launcher_and_installer_exes_as_game_executable() {
+        let dir = tempfile::tempdir().unwrap();
+        let bad_names = [
+            "MiniVI.exe",
+            "minivi.exe",
+            "victory.exe",
+            "MiniVI-Launcher.exe",
+            "MiniVI-Launcher-portable.exe",
+            "MiniVI-Launcher-setup.exe",
+            "AppSetup.exe",
+            "My_Installer.EXE",
+        ];
+        for name in bad_names {
+            assert!(
+                is_disallowed_game_exe_name(name),
+                "expected {name} to be disallowed as game executable"
+            );
+            let p = dir.path().join(name);
+            std::fs::write(&p, b"MZ").unwrap();
+            let err = validate_game_exe_path(&p).unwrap_err();
+            assert!(
+                err.contains("That's MiniVI or the launcher, not a game executable."),
+                "unexpected error for {name}: {err}"
+            );
+            assert!(err.contains("MicrosoftGame.config"));
+            assert!(err.contains("Builds tab"));
+        }
+
+        // Valid Xbox/GDK game executable passes cleanly
+        let good_exe = dir.path().join("sample_game.exe");
+        std::fs::write(&good_exe, b"MZ").unwrap();
+        assert!(!is_disallowed_game_exe_name("sample_game.exe"));
+        assert!(validate_game_exe_path(&good_exe).is_ok());
+    }
+
+    #[test]
+    fn rejects_minivi_launcher_and_source_folders_as_game_folder() {
+        // 1. Folder containing MiniVI.exe only
+        let minivi_dir = tempfile::tempdir().unwrap();
+        std::fs::write(minivi_dir.path().join("MiniVI.exe"), b"MZ").unwrap();
+        let err = validate_game_dir_path(minivi_dir.path()).unwrap_err();
+        assert!(err.contains("MiniVI build folder"), "got: {err}");
+        assert!(err.contains("MicrosoftGame.config"), "got: {err}");
+
+        // 2. Folder containing MiniVI-Launcher.exe only
+        let launcher_dir = tempfile::tempdir().unwrap();
+        std::fs::write(launcher_dir.path().join("MiniVI-Launcher.exe"), b"MZ").unwrap();
+        let err = validate_game_dir_path(launcher_dir.path()).unwrap_err();
+        assert!(err.contains("MiniVI Launcher folder"), "got: {err}");
+
+        // 3. Source folder containing Cargo.toml or package.json
+        let cargo_dir = tempfile::tempdir().unwrap();
+        std::fs::write(cargo_dir.path().join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+        let err = validate_game_dir_path(cargo_dir.path()).unwrap_err();
+        assert!(err.contains("source folder"), "got: {err}");
+
+        let pkg_dir = tempfile::tempdir().unwrap();
+        std::fs::write(pkg_dir.path().join("package.json"), "{}").unwrap();
+        let err = validate_game_dir_path(pkg_dir.path()).unwrap_err();
+        assert!(err.contains("source folder"), "got: {err}");
+
+        // 4. Valid Xbox/GDK game folder with MicrosoftGame.config passes
+        let game_dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            game_dir.path().join("MicrosoftGame.config"),
+            r#"<Game configVersion="1"><ExecutableList><Executable Name="sample_game.exe" /></ExecutableList></Game>"#,
+        )
+        .unwrap();
+        std::fs::write(game_dir.path().join("sample_game.exe"), b"MZ").unwrap();
+        assert!(validate_game_dir_path(game_dir.path()).is_ok());
+
+        // 5. Folder with a valid game .exe (no manifest) also passes
+        let exe_only_dir = tempfile::tempdir().unwrap();
+        std::fs::write(exe_only_dir.path().join("sample_game.exe"), b"MZ").unwrap();
+        assert!(validate_game_dir_path(exe_only_dir.path()).is_ok());
     }
 }

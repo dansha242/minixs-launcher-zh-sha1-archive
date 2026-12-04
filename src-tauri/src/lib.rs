@@ -23,11 +23,11 @@ use crate::config::{
     apply_launch_settings_to_config, build_play_args_with_prefix, build_play_env,
     config_file_path, default_cache_dir, default_data_dir, discover_save_folders,
     effective_env_prefix, ensure_builtin_profiles, is_builtin_profile_id,
-    is_minivi_or_launcher_exe_name, is_shader_cache_cold_for_build, load_config_from,
-    migrate_config_rt_modes, normalize_perf_log_share_mode, record_minivi_version_launch,
-    sanitize_extra_vars, save_config_to,
-    sync_victory_menu_file, update_custom_profile_in_config, version_supports_hw_rt,
-    victory_home_dir, LaunchProfile, LaunchSettings, LauncherConfig, SaveFolderInfo,
+    is_shader_cache_cold_for_build, load_config_from, migrate_config_rt_modes,
+    normalize_perf_log_share_mode, record_minivi_version_launch, sanitize_extra_vars,
+    save_config_to, sync_victory_menu_file, update_custom_profile_in_config,
+    validate_game_dir_path, validate_game_exe_path, version_supports_hw_rt, victory_home_dir,
+    LaunchProfile, LaunchSettings, LauncherConfig, SaveFolderInfo,
 };
 use crate::hardware::{
     classify_preset_slug, classify_rt_mode, detect_hardware, is_portwatch_lab_profile,
@@ -252,6 +252,9 @@ async fn set_title_dir(
     state: State<'_, AppState>,
 ) -> Result<ConfigAndPreflight, String> {
     let trimmed = dir.trim().to_owned();
+    if !trimmed.is_empty() {
+        validate_game_dir_path(Path::new(&trimmed))?;
+    }
     let mut cfg = state.config.lock().await;
     cfg.title_dir = if trimmed.is_empty() {
         None
@@ -285,18 +288,7 @@ async fn set_title_exe(
     }
 
     let path = PathBuf::from(&trimmed);
-    if !path.is_file() {
-        return Err("Selected executable file does not exist.".to_owned());
-    }
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or_default();
-    if is_minivi_or_launcher_exe_name(file_name) {
-        return Err(format!(
-            "{file_name} is the MiniVI runtime/launcher — pick your title executable instead."
-        ));
-    }
+    validate_game_exe_path(&path)?;
 
     let mut cfg = state.config.lock().await;
     cfg.title_exe = Some(trimmed);
@@ -657,10 +649,10 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
     }
     let title_exe = cfg
         .title_exe_path()
-        .ok_or_else(|| "Pick your title folder or executable in Setup first.".to_owned())?;
+        .ok_or_else(|| "Pick your game folder or executable in Setup first.".to_owned())?;
     if !title_exe.is_file() {
         return Err(
-            "The configured title executable was not found. Pick your title folder or .exe in Setup."
+            "The configured game executable was not found. Pick your Xbox/GDK game folder or game .exe in Setup."
                 .to_owned(),
         );
     }
@@ -854,7 +846,7 @@ async fn run_helper(
             .title_dir
             .clone()
             .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| "Pick your title folder in Setup before warming shaders.".to_owned())?;
+            .ok_or_else(|| "Pick your game folder in Setup before warming shaders.".to_owned())?;
         let followup = PendingPlayLaunch {
             exe_path: build_exe.clone(),
             args: Vec::new(),
@@ -888,7 +880,7 @@ async fn run_helper(
             let title_dir = cfg
                 .title_dir
                 .filter(|s| !s.trim().is_empty())
-                .ok_or_else(|| "Pick your title folder in Setup before preloading shaders.".to_owned())?;
+                .ok_or_else(|| "Pick your game folder in Setup before preloading shaders.".to_owned())?;
             (
                 vec!["preload".to_owned(), title_dir],
                 ProcessPhase::Preloading,
