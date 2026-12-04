@@ -899,7 +899,7 @@ mod tests {
             }
 
             // Noisy low-signal filler lines to exceed 5 MB cleanly
-            for j in 0..40 {
+            for j in 0..70 {
                 raw.push_str(&format!(
                     "TRACE noisy stream chunk m={i:03} c={j:02} payload_abcdefghijklmnopqrstuvwxyz_0123456789\n"
                 ));
