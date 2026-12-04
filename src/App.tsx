@@ -968,6 +968,14 @@ export default function App() {
       await api.openExternalUrl(launcherUpdate.release_url).catch(() => {});
       return;
     }
+    const phase = state?.process_status.phase;
+    if (phase === "running" || phase === "preloading" || phase === "helper_running") {
+      showToast(
+        "A game session is currently running. Close the game first so your logs and session stats are saved, then update the launcher.",
+        "error"
+      );
+      return;
+    }
     if (selfUpdateLockRef.current || launcherUpdateProgress) return;
     selfUpdateLockRef.current = true;
     setLauncherUpdateProgress({
@@ -980,7 +988,8 @@ export default function App() {
     } catch (e) {
       selfUpdateLockRef.current = false;
       setLauncherUpdateProgress(null);
-      showToast(`Launcher update failed: ${e}`);
+      const errMsg = e instanceof Error ? e.message : String(e);
+      showToast(`Launcher update blocked: ${errMsg}`, "error");
     }
   };
 

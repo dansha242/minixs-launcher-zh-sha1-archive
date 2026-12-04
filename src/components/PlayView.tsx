@@ -525,10 +525,15 @@ export function PlayView({
                   <button
                     type="button"
                     className="btn btn-primary"
-                    disabled={launcherUpdateProgress != null}
+                    disabled={
+                      launcherUpdateProgress != null ||
+                      (launcherUpdate.can_auto_update && isBusy)
+                    }
                     onClick={onInstallSelfUpdate}
                     title={
-                      launcherUpdate.can_auto_update
+                      launcherUpdate.can_auto_update && isBusy
+                        ? "Close the running game before updating the launcher (otherwise active session logs/telemetry won't be captured)."
+                        : launcherUpdate.can_auto_update
                         ? `Download, verify SHA-256, and restart into v${launcherUpdate.latest_version}`
                         : `Open release page for v${launcherUpdate.latest_version}`
                     }
@@ -538,12 +543,22 @@ export function PlayView({
                       {launcherUpdateProgress
                         ? launcherUpdateProgress.message
                         : launcherUpdate.can_auto_update
-                        ? "Download & Restart"
+                        ? "Update & Restart"
                         : `Open v${launcherUpdate.latest_version}`}
                     </span>
                   </button>
                 </div>
               </div>
+
+              {launcherUpdate.can_auto_update && isBusy && (
+                <div className="update-banner-running-note" role="status">
+                  <AlertTriangle size={13} strokeWidth={1.75} />
+                  <span>
+                    Close the running game before updating the launcher (otherwise active session
+                    logs/telemetry won&apos;t be captured).
+                  </span>
+                </div>
+              )}
 
               {showLauncherNotes && launcherUpdate.notes?.trim() && (
                 <pre className="update-banner-notes mono">{launcherUpdate.notes.trim()}</pre>
@@ -946,14 +961,29 @@ export function PlayView({
               </span>
             </div>
             {launcherUpdate?.update_available && (
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={launcherUpdateProgress != null}
-                onClick={onInstallSelfUpdate}
-              >
-                Update to v{launcherUpdate.latest_version}
-              </button>
+              <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 4 }}>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={
+                    launcherUpdateProgress != null ||
+                    (launcherUpdate.can_auto_update && isBusy)
+                  }
+                  onClick={onInstallSelfUpdate}
+                  title={
+                    launcherUpdate.can_auto_update && isBusy
+                      ? "Close the running game before updating the launcher (otherwise active session logs/telemetry won't be captured)."
+                      : undefined
+                  }
+                >
+                  Update to v{launcherUpdate.latest_version}
+                </button>
+                {launcherUpdate.can_auto_update && isBusy && (
+                  <span style={{ fontSize: 11, color: "var(--warn)" }}>
+                    Close the running game before updating the launcher.
+                  </span>
+                )}
+              </div>
             )}
           </div>
         </div>

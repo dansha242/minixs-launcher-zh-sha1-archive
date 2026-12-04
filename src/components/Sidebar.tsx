@@ -60,6 +60,10 @@ export function Sidebar({
     (i) => i.status === "missing" || i.status === "corrupt"
   ).length;
   const hasRunError = processStatus.phase === "exited_with_error";
+  const isSessionActive =
+    processStatus.phase === "running" ||
+    processStatus.phase === "preloading" ||
+    processStatus.phase === "helper_running";
 
   const items: {
     id: NavTab;
@@ -198,9 +202,16 @@ export function Sidebar({
               fontSize: 12,
               padding: "6px 8px",
             }}
-            disabled={launcherUpdateProgress != null}
+            disabled={
+              launcherUpdateProgress != null ||
+              (launcherUpdate.can_auto_update && isSessionActive)
+            }
             onClick={onInstallSelfUpdate}
-            title={`Download, verify SHA-256, and restart into v${launcherUpdate.latest_version}`}
+            title={
+              launcherUpdate.can_auto_update && isSessionActive
+                ? "Close the running game before updating the launcher (otherwise active session logs/telemetry won't be captured)."
+                : `Download, verify SHA-256, and restart into v${launcherUpdate.latest_version}`
+            }
           >
             <Download size={13} />
             <span>
@@ -215,6 +226,11 @@ export function Sidebar({
                 : `Update v${launcherUpdate.latest_version}`}
             </span>
           </button>
+          {launcherUpdate.can_auto_update && isSessionActive && (
+            <div className="rail-update-running-note">
+              Close the running game before updating the launcher.
+            </div>
+          )}
         </div>
       )}
 

@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, OnceLock};
 
@@ -120,6 +120,412 @@ pub struct ActivePlaySession {
     pub task_label: String,
     pub presentmon_capture: Option<PendingPresentMonCapture>,
     pub auto_restarts_done: u8,
+    pub minivi_version: String,
+    pub active_profile_id: String,
+}
+
+/// Clear user-facing error returned when a launcher self-update is attempted while a game or
+/// shader-warmup session is active.
+pub const SELF_UPDATE_BLOCKED_WHILE_RUNNING_MSG: &str =
+    "A game session is currently running. Close the game first so your logs and session stats are saved, then update the launcher.";
+
+/// Returns `true` if any managed MiniVI / preload / helper process is currently active.
+pub fn is_session_active_for_update(state: &RunnerState) -> bool {
+    state.active_pid.is_some()
+        || state.active_play_session.is_some()
+        || state.pending_play.is_some()
+        || matches!(
+            state.status.phase,
+            ProcessPhase::Running | ProcessPhase::Preloading | ProcessPhase::HelperRunning
+        )
+}
+
+/// Guardrail called by `install_launcher_update` to refuse updating/restarting while a game
+/// session or shader preload is running.
+pub fn check_self_update_allowed(state: &RunnerState) -> Result<()> {
+    if is_session_active_for_update(state) {
+        anyhow::bail!("{SELF_UPDATE_BLOCKED_WHILE_RUNNING_MSG}");
+    }
+    Ok(())
+}
+
+/// Persisted metadata for an active `MiniVI.exe` gameplay session (`active-session.json` in the
+/// launcher state directory) so a restarted launcher can re-attach to an orphaned game process.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveSessionRecord {
+    pub pid: u32,
+    pub started_at_unix: u64,
+    pub minivi_version: String,
+    pub active_profile_id: String,
+    pub log_dir: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lab_run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_label: Option<String>,
+}
+
+pub fn active_session_file_path() -> PathBuf {
+    crate::config::launcher_data_dir().join("active-session.json")
+}
+
+pub fn save_active_session_to(path: &Path, rec: &ActiveSessionRecord) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
+    }
+    let json = serde_json::to_string_pretty(rec)?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, json.as_bytes())
+        .with_context(|| format!("writing {}", tmp.display()))?;
+    if path.exists() {
+        let _ = std::fs::remove_file(path);
+    }
+    std::fs::rename(&tmp, path).with_context(|| format!("renaming to {}", path.display()))?;
+    Ok(())
+}
+
+pub fn load_active_session_from(path: &Path) -> Option<ActiveSessionRecord> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str::<ActiveSessionRecord>(&raw).ok()
+}
+
+pub fn remove_active_session_at(path: &Path) {
+    let _ = std::fs::remove_file(path);
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReconcileSessionOutcome {
+    None,
+    StaleRemoved(ActiveSessionRecord),
+    LiveAttached(ActiveSessionRecord),
+}
+
+/// Inspects `active-session.json` at `path` using `is_live_minivi`:
+/// - Missing or corrupt file: removes any corrupt remnant and returns `None`.
+/// - Stale/dead/recycled PID: deletes `active-session.json` cleanly and returns `StaleRemoved`.
+/// - Live verified `MiniVI.exe`: keeps the file and returns `LiveAttached`.
+pub fn reconcile_active_session_file_with<F>(
+    path: &Path,
+    is_live_minivi: F,
+) -> ReconcileSessionOutcome
+where
+    F: FnOnce(&ActiveSessionRecord) -> bool,
+{
+    let Some(rec) = load_active_session_from(path) else {
+        if path.exists() {
+            remove_active_session_at(path);
+        }
+        return ReconcileSessionOutcome::None;
+    };
+    if is_live_minivi(&rec) {
+        ReconcileSessionOutcome::LiveAttached(rec)
+    } else {
+        remove_active_session_at(path);
+        ReconcileSessionOutcome::StaleRemoved(rec)
+    }
+}
+
+/// Returns `true` iff a full process image path belongs to `MiniVI.exe` (or legacy `victory.exe`),
+/// strictly excluding `MiniVI-Launcher.exe` and all unrelated Windows executables.
+pub fn is_minivi_image_path(image_path: &str) -> bool {
+    let base = image_path
+        .trim()
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    base == "minivi.exe" || base == "victory.exe"
+}
+
+/// Guards against PID reuse by ensuring the OS process was not created significantly before our
+/// recorded session start (allowing 15s clock/scheduling skew).
+pub fn process_creation_matches_session(
+    process_created_unix: u64,
+    session_started_unix: u64,
+) -> bool {
+    if session_started_unix == 0 {
+        return true;
+    }
+    process_created_unix.saturating_add(15) >= session_started_unix
+}
+
+#[cfg(windows)]
+fn filetime_to_unix_secs(ft: windows::Win32::Foundation::FILETIME) -> u64 {
+    const WINDOWS_TO_UNIX_EPOCH_SECS: u64 = 11_644_473_600;
+    let ticks = ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64);
+    (ticks / 10_000_000).saturating_sub(WINDOWS_TO_UNIX_EPOCH_SECS)
+}
+
+/// Verifies on Windows that `pid` is STILL alive AND its image name is `MiniVI.exe` (or legacy
+/// `victory.exe`) AND its creation time is consistent with `started_at_unix` (preventing recycled
+/// PID false positives).
+pub fn is_pid_live_minivi_process(pid: u32, started_at_unix: Option<u64>) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::{CloseHandle, FILETIME};
+        use windows::Win32::System::Threading::{
+            GetExitCodeProcess, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW,
+            PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        const STILL_ACTIVE_CODE: u32 = 259;
+
+        unsafe {
+            let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+                return false;
+            };
+            let mut exit_code: u32 = 0;
+            let still_running = GetExitCodeProcess(handle, &mut exit_code).is_ok()
+                && exit_code == STILL_ACTIVE_CODE;
+            if !still_running {
+                let _ = CloseHandle(handle);
+                return false;
+            }
+
+            let mut buf = [0u16; 520];
+            let mut len = buf.len() as u32;
+            let name_ok = QueryFullProcessImageNameW(
+                handle,
+                PROCESS_NAME_WIN32,
+                windows::core::PWSTR(buf.as_mut_ptr()),
+                &mut len,
+            )
+            .is_ok();
+
+            let mut created_unix: Option<u64> = None;
+            if started_at_unix.is_some() {
+                let mut creation = FILETIME::default();
+                let mut exit_ft = FILETIME::default();
+                let mut kernel = FILETIME::default();
+                let mut user = FILETIME::default();
+                if GetProcessTimes(handle, &mut creation, &mut exit_ft, &mut kernel, &mut user)
+                    .is_ok()
+                {
+                    created_unix = Some(filetime_to_unix_secs(creation));
+                }
+            }
+
+            let _ = CloseHandle(handle);
+
+            if !name_ok || len == 0 {
+                return false;
+            }
+            let image_path = String::from_utf16_lossy(&buf[..len as usize]);
+            if !is_minivi_image_path(&image_path) {
+                return false;
+            }
+            if let (Some(created), Some(started)) = (created_unix, started_at_unix) {
+                if !process_creation_matches_session(created, started) {
+                    return false;
+                }
+            }
+            true
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = started_at_unix;
+        false
+    }
+}
+
+/// Blocks (intended for `tokio::task::spawn_blocking`) until the given Windows PID exits,
+/// returning its exit code if readable. Uses `OpenProcess(SYNCHRONIZE)` + `WaitForSingleObject`,
+/// falling back to 1s polling if `SYNCHRONIZE` access is restricted.
+fn wait_for_pid_exit_blocking(pid: u32, started_at_unix: Option<u64>) -> Option<i32> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, WaitForSingleObject,
+            PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        };
+        const WAIT_INFINITE: u32 = 0xFFFF_FFFF;
+        const STILL_ACTIVE_CODE: u32 = 259;
+
+        unsafe {
+            if let Ok(handle) = OpenProcess(
+                PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                false,
+                pid,
+            ) {
+                let _ = WaitForSingleObject(handle, WAIT_INFINITE);
+                let mut code: u32 = STILL_ACTIVE_CODE;
+                let got_code = GetExitCodeProcess(handle, &mut code).is_ok()
+                    && code != STILL_ACTIVE_CODE;
+                let _ = CloseHandle(handle);
+                return got_code.then_some(code as i32);
+            }
+        }
+
+        // Fallback polling if SYNCHRONIZE handle could not be opened.
+        while is_pid_live_minivi_process(pid, started_at_unix) {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (pid, started_at_unix);
+        None
+    }
+}
+
+/// Checks `active-session.json` on launcher startup. If a live `MiniVI.exe` is still running,
+/// pre-populates `runner_state` as `Running` (attached to that PID) so the UI immediately shows
+/// Running / Stop and prevents duplicate launches. Stale files are removed cleanly.
+pub fn reconcile_and_reattach_on_startup(
+    runner_state: &mut RunnerState,
+    hardware: &crate::hardware::HardwareInfo,
+) -> Option<ActiveSessionRecord> {
+    let path = active_session_file_path();
+    match reconcile_active_session_file_with(&path, |rec| {
+        is_pid_live_minivi_process(rec.pid, Some(rec.started_at_unix))
+    }) {
+        ReconcileSessionOutcome::LiveAttached(rec) => {
+            let label = rec
+                .task_label
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| format!("MiniVI {} (re-attached)", rec.minivi_version));
+            runner_state.active_pid = Some(rec.pid);
+            runner_state.last_launch_epoch_secs = Some(rec.started_at_unix);
+            runner_state.active_lab_run_id = rec.lab_run_id.clone();
+            runner_state.active_play_session = Some(ActivePlaySession {
+                started_at: rec.started_at_unix,
+                hardware: hardware.clone(),
+                killed_by_user: false,
+                launch_exe: PathBuf::from("MiniVI.exe"),
+                launch_args: Vec::new(),
+                launch_env: Vec::new(),
+                task_label: label.clone(),
+                presentmon_capture: None,
+                auto_restarts_done: MAX_AUTO_RESTARTS_PER_PLAY,
+                minivi_version: rec.minivi_version.clone(),
+                active_profile_id: rec.active_profile_id.clone(),
+            });
+            runner_state.status = ProcessStatusPayload {
+                phase: ProcessPhase::Running,
+                task_label: label,
+                exit_code: None,
+                message: format!("Re-attached to running MiniVI.exe (PID {}).", rec.pid),
+            };
+            runner_state.session_logs.push(ProcessLogLine {
+                timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
+                stream: "launcher".to_owned(),
+                text: format!(
+                    "[launcher] Re-attached to running MiniVI.exe (PID {}) from previous launcher session.",
+                    rec.pid
+                ),
+            });
+            Some(rec)
+        }
+        ReconcileSessionOutcome::StaleRemoved(_) | ReconcileSessionOutcome::None => None,
+    }
+}
+
+/// Spawns a background watcher for a re-attached `MiniVI.exe` PID so when the game exits, the
+/// launcher cleans up `active-session.json`, transitions UI state to idle/exited, parses the
+/// session's `minivi-play-*.log`, sends `game_exit` telemetry (if opted in), and opens the normal
+/// post-run Share Logs prompt.
+pub fn spawn_reattached_session_watcher(
+    app: AppHandle,
+    runner: SharedRunner,
+    rec: ActiveSessionRecord,
+) {
+    tauri::async_runtime::spawn(async move {
+        let f12_stop = crate::screenshots::start_f12_watcher(
+            app.clone(),
+            runner.clone(),
+            crate::config::victory_home_dir(),
+        );
+        let pid = rec.pid;
+        let started_at = rec.started_at_unix;
+        let exit_code = tokio::task::spawn_blocking(move || {
+            wait_for_pid_exit_blocking(pid, Some(started_at))
+        })
+        .await
+        .ok()
+        .flatten();
+
+        f12_stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        remove_active_session_at(&active_session_file_path());
+
+        let (finished_lab_run, finished_play_session) = {
+            let mut guard = runner.lock().await;
+            if guard.active_pid == Some(pid) {
+                guard.active_pid = None;
+            }
+            let finished_lab_run = guard
+                .active_lab_run_id
+                .take()
+                .map(|run_id| (run_id, exit_code));
+            let finished_play_session = guard
+                .active_play_session
+                .take()
+                .map(|session| (session, exit_code, String::new()));
+            let killed = finished_play_session
+                .as_ref()
+                .is_some_and(|(s, _, _)| s.killed_by_user);
+
+            let task_label = rec
+                .task_label
+                .clone()
+                .unwrap_or_else(|| format!("MiniVI {}", rec.minivi_version));
+            let (final_phase, message) = match exit_code {
+                Some(0) => (
+                    ProcessPhase::ExitedOk,
+                    format!("{task_label} finished cleanly."),
+                ),
+                Some(code) if code == crate::config::SILENT_RESTART_EXIT_CODE => (
+                    ProcessPhase::ExitedOk,
+                    format!("{task_label} exited cleanly for restart (code 75)."),
+                ),
+                Some(code) if killed => (
+                    ProcessPhase::ExitedOk,
+                    format!("{task_label} was stopped by user (code {code})."),
+                ),
+                Some(code) => (
+                    ProcessPhase::ExitedWithError,
+                    format!(
+                        "{task_label} exited with code {code}. Open Logs & Report for diagnosis."
+                    ),
+                ),
+                None => (
+                    ProcessPhase::ExitedOk,
+                    format!("{task_label} exited."),
+                ),
+            };
+
+            let end_line = ProcessLogLine {
+                timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
+                stream: "launcher".to_owned(),
+                text: format!("[launcher] {message}"),
+            };
+            guard.session_logs.push(end_line.clone());
+            let _ = app.emit("process-log", &end_line);
+
+            guard.status = ProcessStatusPayload {
+                phase: final_phase,
+                task_label,
+                exit_code,
+                message,
+            };
+            let _ = app.emit("process-status", &guard.status);
+            (finished_lab_run, finished_play_session)
+        };
+
+        finalize_finished_play_session(
+            &app,
+            &runner,
+            finished_lab_run,
+            finished_play_session,
+            None,
+        )
+        .await;
+    });
 }
 
 #[derive(Debug, Clone)]
@@ -857,9 +1263,12 @@ fn spawn_managed_process_inner(
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
+            remove_active_session_at(&active_session_file_path());
             let orphan_pm = {
                 let mut guard = runner.lock().await;
                 guard.preload_progress = None;
+                guard.active_play_session = None;
+                guard.active_lab_run_id = None;
                 let _ = app.emit("preload-progress", Option::<&PreloadProgressPayload>::None);
                 guard.status = ProcessStatusPayload {
                     phase: ProcessPhase::ExitedWithError,
@@ -880,9 +1289,28 @@ fn spawn_managed_process_inner(
     };
 
     let pid = child.id();
-    {
+    let active_session_to_persist: Option<ActiveSessionRecord> = {
         let mut guard = runner.lock().await;
         guard.active_pid = pid;
+        if let (Some(pid_val), Some(sess)) = (pid, guard.active_play_session.as_ref()) {
+            Some(ActiveSessionRecord {
+                pid: pid_val,
+                started_at_unix: sess.started_at,
+                minivi_version: sess.minivi_version.clone(),
+                active_profile_id: sess.active_profile_id.clone(),
+                log_dir: crate::config::victory_home_dir()
+                    .join("logs")
+                    .to_string_lossy()
+                    .into_owned(),
+                lab_run_id: guard.active_lab_run_id.clone(),
+                task_label: Some(sess.task_label.clone()),
+            })
+        } else {
+            None
+        }
+    };
+    if let Some(rec) = active_session_to_persist {
+        let _ = save_active_session_to(&active_session_file_path(), &rec);
     }
 
     // Start lightweight pass-through F12 screenshot watcher while MiniVI.exe is running
@@ -1194,287 +1622,19 @@ fn spawn_managed_process_inner(
             return;
         }
 
-        // Brief pause so MiniVI.exe finishes flushing minivi-play-*.log before parsing.
-        if finished_lab_run.is_some() || finished_play_session.is_some() {
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        if auto_launch_next.is_none() {
+            remove_active_session_at(&active_session_file_path());
         }
-
-        // Wait up to 3s for automatic PresentMon capture to flush & exit cleanly (or terminate gracefully).
-        let had_presentmon_session = finished_presentmon.is_some();
-        let captured_presentmon_csv = if let Some(pm_sess) = finished_presentmon {
-            crate::presentmon::wait_and_finalize_presentmon(pm_sess, 3000).await
-        } else {
-            None
-        };
 
         let victory_home = crate::config::victory_home_dir();
-        let lab_runs_path = crate::lab_runs::lab_runs_file_path();
-        let mut finalized_lab_record: Option<crate::lab_runs::LabRunRecord> = None;
-        if let Some((run_id, exit_code)) = finished_lab_run {
-            if let Ok(rec) = crate::lab_runs::finalize_lab_run(
-                &lab_runs_path,
-                &victory_home,
-                &run_id,
-                exit_code,
-            ) {
-                finalized_lab_record = rec;
-            }
-            if let Some(csv_path) = captured_presentmon_csv {
-                let pm_filter = crate::lab_runs::PresentMonFilter {
-                    in_world_window_secs: finalized_lab_record
-                        .as_ref()
-                        .and_then(|r| r.log_path.as_deref())
-                        .and_then(|lp| std::fs::read_to_string(lp).ok())
-                        .and_then(|log| crate::lab_runs::parse_run_log(&log).in_world_window_secs),
-                    frame_gen_on: finalized_lab_record
-                        .as_ref()
-                        .is_some_and(|r| r.settings.frame_gen != "off"),
-                };
-                let valid_frames = std::fs::read_to_string(&csv_path)
-                    .ok()
-                    .and_then(|txt| {
-                        crate::lab_runs::parse_presentmon_csv_filtered(&txt, &pm_filter).ok()
-                    })
-                    .map(|p| p.valid_frames)
-                    .unwrap_or(0);
-                if valid_frames > 0 {
-                    if let Ok(updated) = crate::lab_runs::attach_presentmon_to_run(
-                        &lab_runs_path,
-                        &victory_home,
-                        &run_id,
-                        &csv_path,
-                    ) {
-                        let shown_frames = updated
-                            .attachments
-                            .presentmon_valid_frames
-                            .unwrap_or(valid_frames);
-                        let fps_str = updated
-                            .performance
-                            .avg_fps
-                            .map(|v| format!("{v:.1} FPS avg"))
-                            .unwrap_or_else(|| "FPS recorded".to_owned());
-                        let p1_str = updated
-                            .performance
-                            .p1_low_fps
-                            .map(|v| format!(", {v:.1} FPS 1% low"))
-                            .unwrap_or_default();
-                        let pm_line = ProcessLogLine {
-                            timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
-                            stream: "launcher".to_owned(),
-                            text: format!(
-                                "[launcher] PresentMon CSV auto-attached ({shown_frames} in-world frames: {fps_str}{p1_str})."
-                            ),
-                        };
-                        {
-                            let mut guard = runner.lock().await;
-                            guard.session_logs.push(pm_line.clone());
-                        }
-                        let _ = app.emit("process-log", &pm_line);
-                        let _ = app.emit(
-                            "presentmon-status",
-                            serde_json::json!({
-                                "state": "attached",
-                                "run_id": run_id,
-                                "note": format!("PresentMon captured {valid_frames} frames ({fps_str}{p1_str})."),
-                            }),
-                        );
-                        finalized_lab_record = Some(updated);
-                    }
-                } else {
-                    let note = "PresentMon captured 0 frames (session ended before presenting or ETW blocked).".to_owned();
-                    let _ = crate::lab_runs::set_lab_run_presentmon_note(
-                        &lab_runs_path,
-                        &run_id,
-                        Some(note),
-                    );
-                }
-            } else if had_presentmon_session {
-                let note = "PresentMon finished without writing frame rows (session may have closed before presenting).".to_owned();
-                let _ = crate::lab_runs::set_lab_run_presentmon_note(
-                    &lab_runs_path,
-                    &run_id,
-                    Some(note),
-                );
-            }
-            let _ = app.emit("lab-runs-updated", ());
-        }
-
-        if let Some((session, exit_code, stderr_tail)) = finished_play_session {
-            let ended_at = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(session.started_at);
-            let cfg_path = crate::config::config_file_path();
-            let mut latest_cfg = crate::config::load_config_from(&cfg_path);
-            if crate::telemetry::ensure_telemetry_install_id(&mut latest_cfg) {
-                let _ = crate::config::save_config_to(&cfg_path, &latest_cfg);
-            }
-            let data_dir_path = latest_cfg
-                .launch_settings
-                .data_dir
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(std::path::PathBuf::from);
-            let metrics = crate::telemetry::collect_session_exit_metrics(
-                &victory_home,
-                data_dir_path.as_deref(),
-                session.started_at,
-                ended_at.max(session.started_at),
-                exit_code,
-                session.killed_by_user,
-                if stderr_tail.trim().is_empty() {
-                    None
-                } else {
-                    Some(stderr_tail.as_str())
-                },
-                finalized_lab_record.as_ref(),
-            );
-            if latest_cfg.telemetry_opt_in == Some(true) {
-                crate::telemetry::dispatch_game_exit_telemetry(
-                    &latest_cfg,
-                    &session.hardware,
-                    env!("CARGO_PKG_VERSION"),
-                    &metrics,
-                );
-            }
-
-            let session_log_path = finalized_lab_record
-                .as_ref()
-                .and_then(|r| r.log_path.clone())
-                .or_else(|| {
-                    crate::lab_runs::find_session_play_log(
-                        &victory_home,
-                        session.started_at,
-                        Some(ended_at.max(session.started_at)),
-                    )
-                    .map(|p| p.to_string_lossy().into_owned())
-                });
-            let candidate = crate::telemetry::build_perf_log_prompt_candidate(
-                &latest_cfg,
-                &metrics,
-                session_log_path.clone(),
-                finalized_lab_record.as_ref().map(|r| r.id.clone()),
-            );
-            {
-                let mut guard = runner.lock().await;
-                guard.last_perf_log_candidate = Some(candidate.clone());
-            }
-
-            if crate::telemetry::is_perf_log_prompt_eligible(
-                candidate.duration_secs,
-                &candidate.exit_status,
-            ) {
-                let share_mode = crate::config::normalize_perf_log_share_mode(
-                    &latest_cfg.perf_log_share_mode,
-                );
-                if share_mode == "always" {
-                    let live_fallback = format!("live-session-{}", session.started_at);
-                    let upload_key = crate::telemetry::canonical_perf_log_key(
-                        session_log_path.as_deref(),
-                        finalized_lab_record
-                            .as_ref()
-                            .map(|r| r.id.as_str())
-                            .or(Some(live_fallback.as_str())),
-                    );
-                    let acquired = {
-                        let mut guard = runner.lock().await;
-                        guard.perf_log_uploads.begin_upload(&upload_key).is_ok()
-                    };
-                    if acquired {
-                        let file_log_text = session_log_path
-                            .as_deref()
-                            .and_then(|p| std::fs::read_to_string(p).ok());
-                        let session_lines_owned: Vec<String> = {
-                            let guard_logs = runner.lock().await;
-                            guard_logs
-                                .session_logs
-                                .iter()
-                                .map(|l| l.text.clone())
-                                .collect()
-                        };
-                        let session_line_refs: Vec<&str> =
-                            session_lines_owned.iter().map(String::as_str).collect();
-                        let recent_crashes = crate::logs::find_latest_crashes_log(
-                            &victory_home,
-                            data_dir_path.as_deref(),
-                        )
-                        .and_then(|p| std::fs::read_to_string(p).ok())
-                        .map(|raw| {
-                            crate::logs::filter_crashes_log_since(
-                                &raw,
-                                session.started_at.saturating_sub(5),
-                            )
-                        })
-                        .filter(|s| !s.trim().is_empty());
-
-                        let raw_log_opt = crate::telemetry::assemble_perf_log_source(
-                            file_log_text.as_deref(),
-                            &session_line_refs,
-                            recent_crashes.as_deref(),
-                            Some(&candidate),
-                        );
-
-                        if let Some(raw_log) = raw_log_opt.filter(|s| !s.trim().is_empty()) {
-                            let sanitize_ctx = crate::sanitizer::SanitizeContext {
-                                title_dir: latest_cfg.title_dir.clone(),
-                                build_exe: latest_cfg.active_build().map(|b| b.exe_path.clone()),
-                                cache_dir: latest_cfg.launch_settings.cache_dir.clone(),
-                                data_dir: latest_cfg.launch_settings.data_dir.clone(),
-                                custom_terms: latest_cfg.custom_redactions.clone(),
-                                username: None,
-                                computer_name: None,
-                            };
-                            let (payload, trimmed) = crate::telemetry::build_perf_log_report_payload(
-                                &latest_cfg,
-                                &session.hardware,
-                                env!("CARGO_PKG_VERSION"),
-                                &candidate,
-                                &raw_log,
-                                None,
-                                &sanitize_ctx,
-                            );
-                            let app_upload = app.clone();
-                            let cfg_upload = latest_cfg.clone();
-                            let runner_upload = runner.clone();
-                            let key_upload = upload_key.clone();
-                            tokio::spawn(async move {
-                                match crate::telemetry::upload_performance_log_report(
-                                    &cfg_upload,
-                                    &payload,
-                                    trimmed,
-                                    key_upload.clone(),
-                                )
-                                .await
-                                {
-                                    Ok(res) => {
-                                        runner_upload
-                                            .lock()
-                                            .await
-                                            .perf_log_uploads
-                                            .mark_uploaded(&key_upload);
-                                        let _ = app_upload.emit("perf-log-shared", &res);
-                                    }
-                                    Err(e) => {
-                                        runner_upload
-                                            .lock()
-                                            .await
-                                            .perf_log_uploads
-                                            .abort_upload(&key_upload);
-                                        let _ = app_upload
-                                            .emit("perf-log-share-error", format!("{e:#}"));
-                                    }
-                                }
-                            });
-                        } else {
-                            runner.lock().await.perf_log_uploads.abort_upload(&upload_key);
-                        }
-                    }
-                } else if share_mode == "ask" {
-                    let _ = app.emit("perf-log-prompt", &candidate);
-                }
-            }
-        }
+        finalize_finished_play_session(
+            &app,
+            &runner,
+            finished_lab_run,
+            finished_play_session,
+            finished_presentmon,
+        )
+        .await;
 
         if let Some(mut play) = auto_launch_next {
             if play.warm_used_after_preload {
@@ -1658,6 +1818,296 @@ pub async fn skip_warmup_and_launch(app: AppHandle, runner: SharedRunner) -> Res
         false,
     )
     .await
+}
+
+/// Finalizes a finished gameplay session (called by both normal managed exits and re-attached
+/// orphaned-process exits): attaches PresentMon CSVs, finalizes Lab Runs, parses `minivi-play-*.log`,
+/// sends anonymous `game_exit` telemetry (if opted in), and surfaces the post-run Share Logs flow.
+async fn finalize_finished_play_session(
+    app: &AppHandle,
+    runner: &SharedRunner,
+    finished_lab_run: Option<(String, Option<i32>)>,
+    finished_play_session: Option<(ActivePlaySession, Option<i32>, String)>,
+    finished_presentmon: Option<crate::presentmon::ActivePresentMonSession>,
+) {
+    // Brief pause so MiniVI.exe finishes flushing minivi-play-*.log before parsing.
+    if finished_lab_run.is_some() || finished_play_session.is_some() {
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+
+    // Wait up to 3s for automatic PresentMon capture to flush & exit cleanly (or terminate gracefully).
+    let had_presentmon_session = finished_presentmon.is_some();
+    let captured_presentmon_csv = if let Some(pm_sess) = finished_presentmon {
+        crate::presentmon::wait_and_finalize_presentmon(pm_sess, 3000).await
+    } else {
+        None
+    };
+
+    let victory_home = crate::config::victory_home_dir();
+    let lab_runs_path = crate::lab_runs::lab_runs_file_path();
+    let mut finalized_lab_record: Option<crate::lab_runs::LabRunRecord> = None;
+    if let Some((run_id, exit_code)) = finished_lab_run {
+        if let Ok(rec) =
+            crate::lab_runs::finalize_lab_run(&lab_runs_path, &victory_home, &run_id, exit_code)
+        {
+            finalized_lab_record = rec;
+        }
+        if let Some(csv_path) = captured_presentmon_csv {
+            let pm_filter = crate::lab_runs::PresentMonFilter {
+                in_world_window_secs: finalized_lab_record
+                    .as_ref()
+                    .and_then(|r| r.log_path.as_deref())
+                    .and_then(|lp| std::fs::read_to_string(lp).ok())
+                    .and_then(|log| crate::lab_runs::parse_run_log(&log).in_world_window_secs),
+                frame_gen_on: finalized_lab_record
+                    .as_ref()
+                    .is_some_and(|r| r.settings.frame_gen != "off"),
+            };
+            let valid_frames = std::fs::read_to_string(&csv_path)
+                .ok()
+                .and_then(|txt| {
+                    crate::lab_runs::parse_presentmon_csv_filtered(&txt, &pm_filter).ok()
+                })
+                .map(|p| p.valid_frames)
+                .unwrap_or(0);
+            if valid_frames > 0 {
+                if let Ok(updated) = crate::lab_runs::attach_presentmon_to_run(
+                    &lab_runs_path,
+                    &victory_home,
+                    &run_id,
+                    &csv_path,
+                ) {
+                    let shown_frames = updated
+                        .attachments
+                        .presentmon_valid_frames
+                        .unwrap_or(valid_frames);
+                    let fps_str = updated
+                        .performance
+                        .avg_fps
+                        .map(|v| format!("{v:.1} FPS avg"))
+                        .unwrap_or_else(|| "FPS recorded".to_owned());
+                    let p1_str = updated
+                        .performance
+                        .p1_low_fps
+                        .map(|v| format!(", {v:.1} FPS 1% low"))
+                        .unwrap_or_default();
+                    let pm_line = ProcessLogLine {
+                        timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
+                        stream: "launcher".to_owned(),
+                        text: format!(
+                            "[launcher] PresentMon CSV auto-attached ({shown_frames} in-world frames: {fps_str}{p1_str})."
+                        ),
+                    };
+                    {
+                        let mut guard = runner.lock().await;
+                        guard.session_logs.push(pm_line.clone());
+                    }
+                    let _ = app.emit("process-log", &pm_line);
+                    let _ = app.emit(
+                        "presentmon-status",
+                        serde_json::json!({
+                            "state": "attached",
+                            "run_id": run_id,
+                            "note": format!("PresentMon captured {valid_frames} frames ({fps_str}{p1_str})."),
+                        }),
+                    );
+                    finalized_lab_record = Some(updated);
+                }
+            } else {
+                let note = "PresentMon captured 0 frames (session ended before presenting or ETW blocked).".to_owned();
+                let _ = crate::lab_runs::set_lab_run_presentmon_note(
+                    &lab_runs_path,
+                    &run_id,
+                    Some(note),
+                );
+            }
+        } else if had_presentmon_session {
+            let note = "PresentMon finished without writing frame rows (session may have closed before presenting).".to_owned();
+            let _ = crate::lab_runs::set_lab_run_presentmon_note(
+                &lab_runs_path,
+                &run_id,
+                Some(note),
+            );
+        }
+        let _ = app.emit("lab-runs-updated", ());
+    }
+
+    if let Some((session, exit_code, stderr_tail)) = finished_play_session {
+        let ended_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(session.started_at);
+        let cfg_path = crate::config::config_file_path();
+        let mut latest_cfg = crate::config::load_config_from(&cfg_path);
+        if crate::telemetry::ensure_telemetry_install_id(&mut latest_cfg) {
+            let _ = crate::config::save_config_to(&cfg_path, &latest_cfg);
+        }
+        let data_dir_path = latest_cfg
+            .launch_settings
+            .data_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(std::path::PathBuf::from);
+        let metrics = crate::telemetry::collect_session_exit_metrics(
+            &victory_home,
+            data_dir_path.as_deref(),
+            session.started_at,
+            ended_at.max(session.started_at),
+            exit_code,
+            session.killed_by_user,
+            if stderr_tail.trim().is_empty() {
+                None
+            } else {
+                Some(stderr_tail.as_str())
+            },
+            finalized_lab_record.as_ref(),
+        );
+        if latest_cfg.telemetry_opt_in == Some(true) {
+            crate::telemetry::dispatch_game_exit_telemetry(
+                &latest_cfg,
+                &session.hardware,
+                env!("CARGO_PKG_VERSION"),
+                &metrics,
+            );
+        }
+
+        let session_log_path = finalized_lab_record
+            .as_ref()
+            .and_then(|r| r.log_path.clone())
+            .or_else(|| {
+                crate::lab_runs::find_session_play_log(
+                    &victory_home,
+                    session.started_at,
+                    Some(ended_at.max(session.started_at)),
+                )
+                .map(|p| p.to_string_lossy().into_owned())
+            });
+        let candidate = crate::telemetry::build_perf_log_prompt_candidate(
+            &latest_cfg,
+            &metrics,
+            session_log_path.clone(),
+            finalized_lab_record.as_ref().map(|r| r.id.clone()),
+        );
+        {
+            let mut guard = runner.lock().await;
+            guard.last_perf_log_candidate = Some(candidate.clone());
+        }
+
+        if crate::telemetry::is_perf_log_prompt_eligible(
+            candidate.duration_secs,
+            &candidate.exit_status,
+        ) {
+            let share_mode = crate::config::normalize_perf_log_share_mode(
+                &latest_cfg.perf_log_share_mode,
+            );
+            if share_mode == "always" {
+                let live_fallback = format!("live-session-{}", session.started_at);
+                let upload_key = crate::telemetry::canonical_perf_log_key(
+                    session_log_path.as_deref(),
+                    finalized_lab_record
+                        .as_ref()
+                        .map(|r| r.id.as_str())
+                        .or(Some(live_fallback.as_str())),
+                );
+                let acquired = {
+                    let mut guard = runner.lock().await;
+                    guard.perf_log_uploads.begin_upload(&upload_key).is_ok()
+                };
+                if acquired {
+                    let file_log_text = session_log_path
+                        .as_deref()
+                        .and_then(|p| std::fs::read_to_string(p).ok());
+                    let session_lines_owned: Vec<String> = {
+                        let guard_logs = runner.lock().await;
+                        guard_logs
+                            .session_logs
+                            .iter()
+                            .map(|l| l.text.clone())
+                            .collect()
+                    };
+                    let session_line_refs: Vec<&str> =
+                        session_lines_owned.iter().map(String::as_str).collect();
+                    let recent_crashes = crate::logs::find_latest_crashes_log(
+                        &victory_home,
+                        data_dir_path.as_deref(),
+                    )
+                    .and_then(|p| std::fs::read_to_string(p).ok())
+                    .map(|raw| {
+                        crate::logs::filter_crashes_log_since(
+                            &raw,
+                            session.started_at.saturating_sub(5),
+                        )
+                    })
+                    .filter(|s| !s.trim().is_empty());
+
+                    let raw_log_opt = crate::telemetry::assemble_perf_log_source(
+                        file_log_text.as_deref(),
+                        &session_line_refs,
+                        recent_crashes.as_deref(),
+                        Some(&candidate),
+                    );
+
+                    if let Some(raw_log) = raw_log_opt.filter(|s| !s.trim().is_empty()) {
+                        let sanitize_ctx = crate::sanitizer::SanitizeContext {
+                            title_dir: latest_cfg.title_dir.clone(),
+                            build_exe: latest_cfg.active_build().map(|b| b.exe_path.clone()),
+                            cache_dir: latest_cfg.launch_settings.cache_dir.clone(),
+                            data_dir: latest_cfg.launch_settings.data_dir.clone(),
+                            custom_terms: latest_cfg.custom_redactions.clone(),
+                            username: None,
+                            computer_name: None,
+                        };
+                        let (payload, trimmed) = crate::telemetry::build_perf_log_report_payload(
+                            &latest_cfg,
+                            &session.hardware,
+                            env!("CARGO_PKG_VERSION"),
+                            &candidate,
+                            &raw_log,
+                            None,
+                            &sanitize_ctx,
+                        );
+                        let app_upload = app.clone();
+                        let cfg_upload = latest_cfg.clone();
+                        let runner_upload = runner.clone();
+                        let key_upload = upload_key.clone();
+                        tokio::spawn(async move {
+                            match crate::telemetry::upload_performance_log_report(
+                                &cfg_upload,
+                                &payload,
+                                trimmed,
+                                key_upload.clone(),
+                            )
+                            .await
+                            {
+                                Ok(res) => {
+                                    runner_upload
+                                        .lock()
+                                        .await
+                                        .perf_log_uploads
+                                        .mark_uploaded(&key_upload);
+                                    let _ = app_upload.emit("perf-log-shared", &res);
+                                }
+                                Err(e) => {
+                                    runner_upload
+                                        .lock()
+                                        .await
+                                        .perf_log_uploads
+                                        .abort_upload(&key_upload);
+                                    let _ = app_upload
+                                        .emit("perf-log-share-error", format!("{e:#}"));
+                                }
+                            }
+                        });
+                    } else {
+                        runner.lock().await.perf_log_uploads.abort_upload(&upload_key);
+                    }
+                }
+            } else if share_mode == "ask" {
+                let _ = app.emit("perf-log-prompt", &candidate);
+            }
+        }
+    }
 }
 
 /// Stops the currently running managed process tree (Windows `taskkill /PID <pid> /T /F`).
@@ -1861,5 +2311,102 @@ mod tests {
         assert!(env
             .iter()
             .any(|(k, v)| k == "VICTORY_RESTART_EXIT_CODE" && v == "75"));
+    }
+
+    #[test]
+    fn blocks_launcher_self_update_while_game_or_preload_is_running() {
+        let mut state = RunnerState::default();
+        assert!(check_self_update_allowed(&state).is_ok());
+
+        // Finished sessions still allow updating
+        state.status.phase = ProcessPhase::ExitedOk;
+        assert!(check_self_update_allowed(&state).is_ok());
+        state.status.phase = ProcessPhase::ExitedWithError;
+        assert!(check_self_update_allowed(&state).is_ok());
+
+        // Active PID blocks update with clear guidance message
+        state.status.phase = ProcessPhase::Idle;
+        state.active_pid = Some(12345);
+        let err = check_self_update_allowed(&state).unwrap_err().to_string();
+        assert_eq!(err, SELF_UPDATE_BLOCKED_WHILE_RUNNING_MSG);
+
+        // Running / Preloading / HelperRunning phases also block update even before PID is recorded
+        for phase in [
+            ProcessPhase::Running,
+            ProcessPhase::Preloading,
+            ProcessPhase::HelperRunning,
+        ] {
+            let mut s = RunnerState::default();
+            s.status.phase = phase;
+            let err = check_self_update_allowed(&s).unwrap_err().to_string();
+            assert_eq!(err, SELF_UPDATE_BLOCKED_WHILE_RUNNING_MSG);
+        }
+    }
+
+    #[test]
+    fn active_session_file_reconciles_live_stale_and_corrupt_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("active-session.json");
+
+        // 1. Missing file -> None
+        assert_eq!(
+            reconcile_active_session_file_with(&path, |_| true),
+            ReconcileSessionOutcome::None
+        );
+
+        // 2. Round-trip persistence and live re-attach keeps active-session.json
+        let rec = ActiveSessionRecord {
+            pid: 4242,
+            started_at_unix: 1_796_300_000,
+            minivi_version: "v2026.12.04.01".to_owned(),
+            active_profile_id: "default".to_owned(),
+            log_dir: r"C:\Users\Test\AppData\Local\victory\logs".to_owned(),
+            lab_run_id: Some("lab-1".to_owned()),
+            task_label: Some("MiniVI v2026.12.04.01".to_owned()),
+        };
+        save_active_session_to(&path, &rec).unwrap();
+        assert_eq!(load_active_session_from(&path), Some(rec.clone()));
+        assert_eq!(
+            reconcile_active_session_file_with(&path, |r| r.pid == 4242),
+            ReconcileSessionOutcome::LiveAttached(rec.clone())
+        );
+        assert!(path.is_file(), "live session file should remain on disk");
+
+        // 3. Stale PID (process exited or recycled) -> cleans up file gracefully
+        assert_eq!(
+            reconcile_active_session_file_with(&path, |_| false),
+            ReconcileSessionOutcome::StaleRemoved(rec)
+        );
+        assert!(!path.exists(), "stale active-session.json must be removed");
+
+        // 4. Corrupt JSON file -> cleaned up gracefully
+        std::fs::write(&path, "{ not valid json").unwrap();
+        assert_eq!(
+            reconcile_active_session_file_with(&path, |_| true),
+            ReconcileSessionOutcome::None
+        );
+        assert!(!path.exists(), "corrupt active-session.json must be removed");
+    }
+
+    #[test]
+    fn verifies_minivi_image_paths_creation_time_and_rejects_non_minivi_pids() {
+        // Image name matching: strictly MiniVI.exe / legacy victory.exe
+        assert!(is_minivi_image_path(r"C:\Users\Player\AppData\Roaming\MiniVI-Launcher\builds\MiniVI.exe"));
+        assert!(is_minivi_image_path(r"D:/builds/minivi.exe"));
+        assert!(is_minivi_image_path(r"C:\legacy\victory.exe"));
+        assert!(!is_minivi_image_path(r"C:\Apps\MiniVI-Launcher.exe"));
+        assert!(!is_minivi_image_path(r"C:\Apps\MiniVI-Launcher-portable.exe"));
+        assert!(!is_minivi_image_path(r"C:\Windows\System32\notepad.exe"));
+        assert!(!is_minivi_image_path(""));
+
+        // Creation-time anti-PID-reuse check
+        assert!(process_creation_matches_session(1_796_300_000, 1_796_300_000));
+        assert!(process_creation_matches_session(1_796_300_045, 1_796_300_000));
+        assert!(process_creation_matches_session(1_796_299_990, 1_796_300_000));
+        assert!(!process_creation_matches_session(1_796_299_000, 1_796_300_000));
+
+        // Live OS PID check: PID 0 and the current Rust test runner process are NEVER MiniVI.exe
+        assert!(!is_pid_live_minivi_process(0, None));
+        assert!(!is_pid_live_minivi_process(std::process::id(), None));
     }
 }

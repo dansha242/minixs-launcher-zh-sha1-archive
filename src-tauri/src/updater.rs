@@ -15,7 +15,9 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
 use crate::config::{file_sha256, launcher_data_dir, looks_like_title_executable, InstalledBuild};
-use crate::runner::{ProcessLogLine, ProcessPhase, ProcessStatusPayload, SharedRunner};
+use crate::runner::{
+    check_self_update_allowed, ProcessLogLine, ProcessPhase, ProcessStatusPayload, SharedRunner,
+};
 
 pub const GITHUB_REPO_URL: &str = "https://github.com/Androtim/MiniVI.git";
 pub const GITHUB_RELEASES_API: &str = "https://api.github.com/repos/Androtim/MiniVI/releases";
@@ -1698,10 +1700,17 @@ impl Drop for UpdateInProgressGuard {
 
 /// Downloads the latest MiniVI Launcher release asset, verifies its SHA-256 against `SHA256SUMS.txt`,
 /// spawns the hidden updater helper (`CREATE_NO_WINDOW` only), and exits so the updated version relaunches.
+/// Refuses to update/restart while a managed MiniVI or preload session is active.
 pub async fn install_launcher_update(
     app: &AppHandle,
+    runner: &SharedRunner,
     update: &LauncherUpdateInfo,
 ) -> Result<()> {
+    {
+        let runner_guard = runner.lock().await;
+        check_self_update_allowed(&runner_guard)?;
+    }
+
     if SELF_UPDATE_IN_PROGRESS.swap(true, Ordering::SeqCst) {
         anyhow::bail!("An update is already in progress.");
     }
@@ -1835,6 +1844,12 @@ pub async fn install_launcher_update(
     }
     std::fs::rename(&part_path, &final_path)
         .with_context(|| format!("moving verified update to {}", final_path.display()))?;
+
+    // Re-check right before spawning the restart script so a game launched mid-download is never orphaned.
+    {
+        let runner_guard = runner.lock().await;
+        check_self_update_allowed(&runner_guard)?;
+    }
 
     emit(
         "installing",

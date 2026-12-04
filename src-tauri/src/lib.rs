@@ -55,7 +55,8 @@ use crate::report::{
     SendReportResult, REPORT_ENDPOINT_URL,
 };
 use crate::runner::{
-    skip_warmup_and_launch, spawn_managed_process, spawn_managed_process_with_followup,
+    reconcile_and_reattach_on_startup, skip_warmup_and_launch, spawn_managed_process,
+    spawn_managed_process_with_followup, spawn_reattached_session_watcher,
     start_presentmon_for_run, stop_active_process, ActivePlaySession, PendingPlayLaunch,
     PendingPresentMonCapture, PreloadProgressPayload, ProcessLogLine, ProcessPhase,
     ProcessStatusPayload, RunnerState, SharedRunner,
@@ -229,8 +230,9 @@ async fn check_self_update(force: Option<bool>) -> Result<Option<LauncherUpdateI
 async fn install_self_update(
     update: LauncherUpdateInfo,
     app: AppHandle,
+    state: State<'_, AppState>,
 ) -> Result<(), String> {
-    install_launcher_update(&app, &update)
+    install_launcher_update(&app, &state.runner, &update)
         .await
         .map_err(|e| format!("{e:#}"))
 }
@@ -748,6 +750,8 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
         task_label: play_label.clone(),
         presentmon_capture: presentmon_capture.clone(),
         auto_restarts_done: 0,
+        minivi_version: build.version.clone(),
+        active_profile_id: cfg.active_profile_id.clone(),
     };
 
     if should_auto_warm {
@@ -1871,11 +1875,14 @@ pub fn run() {
     let startup_cfg = cfg.clone();
     let startup_hw = hardware.clone();
 
+    let mut initial_runner = RunnerState::default();
+    let reattached_session = reconcile_and_reattach_on_startup(&mut initial_runner, &hardware);
+
     let state = AppState {
         hardware,
         recommendation,
         config: Mutex::new(cfg),
-        runner: Arc::new(Mutex::new(RunnerState::default())),
+        runner: Arc::new(Mutex::new(initial_runner)),
     };
 
     tauri::Builder::default()
@@ -1883,9 +1890,16 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(state)
         .setup(move |app| {
+            let has_reattached = reattached_session.is_some();
+            if let Some(rec) = reattached_session {
+                let app_handle = app.handle().clone();
+                let runner = app.state::<AppState>().runner.clone();
+                spawn_reattached_session_watcher(app_handle, runner, rec);
+            }
+
             let relaunched_after_update = std::env::args().any(|a| a == "--updated");
             let show_startup_updater =
-                startup_cfg.auto_update_launcher && !relaunched_after_update;
+                startup_cfg.auto_update_launcher && !relaunched_after_update && !has_reattached;
 
             if show_startup_updater {
                 let updater_res = WebviewWindowBuilder::new(
