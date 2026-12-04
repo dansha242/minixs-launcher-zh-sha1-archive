@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Send, ShieldCheck, X } from "lucide-react";
+import { AlertTriangle, Send, ShieldCheck, X } from "lucide-react";
 
 import type { PerfLogPromptCandidate } from "../types/launcher";
 
@@ -14,6 +14,7 @@ export interface PerfLogShareTarget {
 interface PerfLogShareModalProps {
   target: PerfLogShareTarget;
   submitting: boolean;
+  error?: string | null;
   onShare: (note: string, alwaysShare: boolean) => Promise<void>;
   onDismiss: () => void;
   onDontAskAgain: () => Promise<void>;
@@ -22,6 +23,7 @@ interface PerfLogShareModalProps {
 export function PerfLogShareModal({
   target,
   submitting,
+  error,
   onShare,
   onDismiss,
   onDontAskAgain,
@@ -115,6 +117,13 @@ export function PerfLogShareModal({
           <span className="perf-share-char-count mono">{note.length}/240</span>
         </div>
 
+        {error && (
+          <div className="perf-share-error" role="alert">
+            <AlertTriangle size={14} strokeWidth={1.75} />
+            <span>{error}</span>
+          </div>
+        )}
+
         <div className="perf-share-actions">
           <button
             type="button"
@@ -123,7 +132,7 @@ export function PerfLogShareModal({
             onClick={() => onShare(note, false)}
           >
             <Send size={13} />
-            <span>{submitting ? "Sharing..." : "Share Log"}</span>
+            <span>{submitting ? "Sharing..." : error ? "Retry Share" : "Share Log"}</span>
           </button>
 
           {isPrompt ? (

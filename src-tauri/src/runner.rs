@@ -1369,32 +1369,53 @@ fn spawn_managed_process_inner(
                     &latest_cfg.perf_log_share_mode,
                 );
                 if share_mode == "always" {
+                    let live_fallback = format!("live-session-{}", session.started_at);
                     let upload_key = crate::telemetry::canonical_perf_log_key(
                         session_log_path.as_deref(),
                         finalized_lab_record
                             .as_ref()
                             .map(|r| r.id.as_str())
-                            .or(Some("live-session")),
+                            .or(Some(live_fallback.as_str())),
                     );
                     let acquired = {
                         let mut guard = runner.lock().await;
                         guard.perf_log_uploads.begin_upload(&upload_key).is_ok()
                     };
                     if acquired {
-                        let raw_log = session_log_path
+                        let file_log_text = session_log_path
                             .as_deref()
-                            .and_then(|p| std::fs::read_to_string(p).ok())
-                            .filter(|s| !s.trim().is_empty())
-                            .unwrap_or({
-                                let guard_logs = runner.lock().await;
-                                guard_logs
-                                    .session_logs
-                                    .iter()
-                                    .map(|l| l.text.as_str())
-                                    .collect::<Vec<_>>()
-                                    .join("\n")
-                            });
-                        if !raw_log.trim().is_empty() {
+                            .and_then(|p| std::fs::read_to_string(p).ok());
+                        let session_lines_owned: Vec<String> = {
+                            let guard_logs = runner.lock().await;
+                            guard_logs
+                                .session_logs
+                                .iter()
+                                .map(|l| l.text.clone())
+                                .collect()
+                        };
+                        let session_line_refs: Vec<&str> =
+                            session_lines_owned.iter().map(String::as_str).collect();
+                        let recent_crashes = crate::logs::find_latest_crashes_log(
+                            &victory_home,
+                            data_dir_path.as_deref(),
+                        )
+                        .and_then(|p| std::fs::read_to_string(p).ok())
+                        .map(|raw| {
+                            crate::logs::filter_crashes_log_since(
+                                &raw,
+                                session.started_at.saturating_sub(5),
+                            )
+                        })
+                        .filter(|s| !s.trim().is_empty());
+
+                        let raw_log_opt = crate::telemetry::assemble_perf_log_source(
+                            file_log_text.as_deref(),
+                            &session_line_refs,
+                            recent_crashes.as_deref(),
+                            Some(&candidate),
+                        );
+
+                        if let Some(raw_log) = raw_log_opt.filter(|s| !s.trim().is_empty()) {
                             let sanitize_ctx = crate::sanitizer::SanitizeContext {
                                 title_dir: latest_cfg.title_dir.clone(),
                                 build_exe: latest_cfg.active_build().map(|b| b.exe_path.clone()),
@@ -1434,12 +1455,14 @@ fn spawn_managed_process_inner(
                                             .mark_uploaded(&key_upload);
                                         let _ = app_upload.emit("perf-log-shared", &res);
                                     }
-                                    Err(_) => {
+                                    Err(e) => {
                                         runner_upload
                                             .lock()
                                             .await
                                             .perf_log_uploads
                                             .abort_upload(&key_upload);
+                                        let _ = app_upload
+                                            .emit("perf-log-share-error", format!("{e:#}"));
                                     }
                                 }
                             });

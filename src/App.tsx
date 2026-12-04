@@ -25,6 +25,7 @@ import type {
   LogAnalysis,
   MiniViReleaseInfo,
   NavTab,
+  PerfLogPromptCandidate,
   PresentMonStatus,
   ReportPreview,
   ScreenshotInfo,
@@ -83,7 +84,8 @@ export default function App() {
   const [sendingReport, setSendingReport] = useState(false);
   const autoSendReportsRef = useRef(false);
 
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ message: string; tone: "info" | "error" } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
   const [savingInputMode, setSavingInputMode] = useState(false);
 
   const [labRuns, setLabRuns] = useState<LabRunRecord[]>([]);
@@ -99,6 +101,9 @@ export default function App() {
   const [savingConsent, setSavingConsent] = useState(false);
   const consentInitializedRef = useRef(false);
   const [perfLogShareTarget, setPerfLogShareTarget] = useState<PerfLogShareTarget | null>(null);
+  const [perfLogShareError, setPerfLogShareError] = useState<string | null>(null);
+  const [lastPerfCandidate, setLastPerfCandidate] = useState<PerfLogPromptCandidate | null>(null);
+  const [liveSessionUploaded, setLiveSessionUploaded] = useState(false);
   const [sharingPerfLog, setSharingPerfLog] = useState(false);
   const perfLogShareLockRef = useRef(false);
   const [uploadedLogKeys, setUploadedLogKeys] = useState<Set<string>>(() => new Set());
@@ -121,11 +126,18 @@ export default function App() {
     });
   }, []);
 
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    setTimeout(() => {
-      setToast((prev) => (prev === msg ? null : prev));
-    }, 4200);
+  const showToast = useCallback((msg: string, tone: "info" | "error" = "info") => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    setToast({ message: msg, tone });
+    toastTimerRef.current = window.setTimeout(
+      () => {
+        setToast((prev) => (prev?.message === msg ? null : prev));
+        toastTimerRef.current = null;
+      },
+      tone === "error" ? 7500 : 4200
+    );
   }, []);
 
   const refreshLabRuns = useCallback(async () => {
@@ -412,12 +424,15 @@ export default function App() {
 
       unlisteners.push(
         await api.onPerfLogPrompt((candidate) => {
+          setLastPerfCandidate(candidate);
+          setLiveSessionUploaded(false);
           const candKey = candidate.log_path?.trim()
             ? candidate.log_path.trim().split(/[\\/]/).pop()?.toLowerCase() ?? ""
             : candidate.lab_run_id?.toLowerCase() ?? "";
           if (candKey && uploadedLogKeysRef.current.has(candKey)) {
             return;
           }
+          setPerfLogShareError(null);
           setPerfLogShareTarget({
             mode: "prompt",
             candidate,
@@ -431,9 +446,20 @@ export default function App() {
         await api.onPerfLogShared((res) => {
           if (res.log_key) {
             markLogKeyUploaded(res.log_key);
+            if (res.log_key.toLowerCase().startsWith("live-session")) {
+              setLiveSessionUploaded(true);
+            }
           }
           if (res.message) {
             showToast(res.message);
+          }
+        })
+      );
+
+      unlisteners.push(
+        await api.onPerfLogShareError((errMsg) => {
+          if (errMsg) {
+            showToast(`Could not auto-share performance log: ${errMsg}`, "error");
           }
         })
       );
@@ -730,6 +756,8 @@ export default function App() {
 
   const handleLaunchPlay = async () => {
     try {
+      setLastPerfCandidate(null);
+      setLiveSessionUploaded(false);
       await api.launchPlay();
       setState((prev) => {
         if (!prev) return prev;
@@ -1407,7 +1435,8 @@ export default function App() {
               onOpenExternalUrl={(url) => api.openExternalUrl(url).catch(() => {})}
               uploadedLogKeys={uploadedLogKeys}
               sharingPerfLog={sharingPerfLog}
-              onSharePerfLog={(run) =>
+              onSharePerfLog={(run) => {
+                setPerfLogShareError(null);
                 setPerfLogShareTarget({
                   mode: "manual",
                   labRunId: run.id,
@@ -1415,8 +1444,8 @@ export default function App() {
                   sourceLabel: `${run.settings_summary.minivi_version} · ${
                     run.preset === "portwatch-rt" ? "RT On" : "RT Off"
                   } Lab run`,
-                })
-              }
+                });
+              }}
               onDeleteRun={async (runId) => {
                 try {
                   const next = await api.deleteLabRun(runId);
@@ -1449,11 +1478,16 @@ export default function App() {
                   const key = selectedLogPath.split(/[\\/]/).pop()?.toLowerCase() ?? "";
                   return Boolean(key && uploadedLogKeys.has(key));
                 }
+                if (lastPerfCandidate?.log_path?.trim()) {
+                  const candKey =
+                    lastPerfCandidate.log_path.trim().split(/[\\/]/).pop()?.toLowerCase() ?? "";
+                  return Boolean(candKey && uploadedLogKeys.has(candKey));
+                }
+                if (state.session_logs.length > 0 || lastPerfCandidate) {
+                  return liveSessionUploaded;
+                }
                 const newest = state.victory_logs[0]?.name?.toLowerCase() ?? "";
-                return (
-                  (Boolean(newest) && uploadedLogKeys.has(newest)) ||
-                  uploadedLogKeys.has("live-session")
-                );
+                return Boolean(newest) && uploadedLogKeys.has(newest);
               })()}
               onSelectLogSource={handleSelectLogSource}
               onRefreshLogs={async () => {
@@ -1470,10 +1504,13 @@ export default function App() {
               onOpenScreenshotsFolder={() => api.openScreenshotsFolder().catch(() => {})}
               onSendReport={handleSendReport}
               onSharePerfLog={() => {
+                setPerfLogShareError(null);
                 const selectedFile = state.victory_logs.find((f) => f.path === selectedLogPath);
+                const attachCandidate = !selectedLogPath ? lastPerfCandidate ?? undefined : undefined;
                 setPerfLogShareTarget({
                   mode: "manual",
-                  logPath: selectedLogPath || null,
+                  candidate: attachCandidate,
+                  logPath: selectedLogPath || attachCandidate?.log_path || null,
                   sourceLabel: selectedFile
                     ? selectedFile.name
                     : `Live Session (${state.session_logs.length} lines)`,
@@ -1516,7 +1553,14 @@ export default function App() {
         </div>
       </footer>
 
-      {toast && <div className="toast">{toast}</div>}
+      {toast && (
+        <div
+          className={`toast${toast.tone === "error" ? " toast-error" : ""}`}
+          role={toast.tone === "error" ? "alert" : "status"}
+        >
+          {toast.message}
+        </div>
+      )}
 
       {splashState === "gone" && !state.config.input_mode_chosen && (
         <div
@@ -1743,15 +1787,21 @@ export default function App() {
         <PerfLogShareModal
           target={perfLogShareTarget}
           submitting={sharingPerfLog}
-          onDismiss={() => setPerfLogShareTarget(null)}
+          error={perfLogShareError}
+          onDismiss={() => {
+            setPerfLogShareError(null);
+            setPerfLogShareTarget(null);
+          }}
           onDontAskAgain={async () => {
             try {
               const config = await api.setPerfLogShareMode("never");
               setState((prev) => (prev ? { ...prev, config } : prev));
               showToast("Won't ask again. You can still share manually from Logs or Lab Runs.");
             } catch (e) {
-              showToast(`Could not save preference: ${e}`);
+              const errMsg = e instanceof Error ? e.message : String(e);
+              showToast(`Could not save preference: ${errMsg}`, "error");
             } finally {
+              setPerfLogShareError(null);
               setPerfLogShareTarget(null);
             }
           }}
@@ -1759,6 +1809,7 @@ export default function App() {
             if (perfLogShareLockRef.current) return;
             perfLogShareLockRef.current = true;
             setSharingPerfLog(true);
+            setPerfLogShareError(null);
             try {
               const c = perfLogShareTarget.candidate;
               const targetLogPath = perfLogShareTarget.logPath ?? c?.log_path ?? null;
@@ -1779,6 +1830,12 @@ export default function App() {
                 preset: c?.preset ?? null,
               });
               markLogKeyUploaded(res.log_key, targetLogPath, targetLabRunId);
+              if (
+                (!targetLogPath && !targetLabRunId) ||
+                res.log_key?.toLowerCase().startsWith("live-session")
+              ) {
+                setLiveSessionUploaded(true);
+              }
               if (alwaysShare) {
                 setState((prev) =>
                   prev
@@ -1790,9 +1847,12 @@ export default function App() {
                 );
               }
               showToast(res.message);
+              setPerfLogShareError(null);
               setPerfLogShareTarget(null);
             } catch (e) {
-              showToast(`Could not share log: ${e}`);
+              const errMsg = e instanceof Error ? e.message : String(e);
+              setPerfLogShareError(errMsg);
+              showToast(`Could not share log: ${errMsg}`, "error");
             } finally {
               perfLogShareLockRef.current = false;
               setSharingPerfLog(false);

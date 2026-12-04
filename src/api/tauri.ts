@@ -223,4 +223,7 @@ export const api = {
 
   onPerfLogShared: (cb: (res: SharePerfLogResult) => void): Promise<UnlistenFn> =>
     listen<SharePerfLogResult>("perf-log-shared", (e) => cb(e.payload)),
+
+  onPerfLogShareError: (cb: (message: string) => void): Promise<UnlistenFn> =>
+    listen<string>("perf-log-share-error", (e) => cb(e.payload)),
 };

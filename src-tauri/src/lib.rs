@@ -41,8 +41,8 @@ use crate::lab_runs::{
     LabRunRecord,
 };
 use crate::logs::{
-    analyze_log, list_victory_logs, read_log_for_analysis, read_log_tail, LogAnalysis,
-    LogFileSummary,
+    analyze_log, filter_crashes_log_since, find_latest_crashes_log, list_victory_logs,
+    read_log_for_analysis, read_log_tail, LogAnalysis, LogFileSummary,
 };
 use crate::preflight::{run_preflight, PreflightReport};
 use crate::presentmon::{
@@ -66,9 +66,9 @@ use crate::screenshots::{
     ScreenshotInfo,
 };
 use crate::telemetry::{
-    build_perf_log_report_payload, build_telemetry_preview, canonical_perf_log_key,
-    classify_exit_status, dispatch_telemetry_ping, ensure_telemetry_install_id,
-    extract_crash_diagnostics, fetch_online_count, generate_uuid_v4,
+    assemble_perf_log_source, build_perf_log_report_payload, build_telemetry_preview,
+    canonical_perf_log_key, classify_exit_status, dispatch_telemetry_ping,
+    ensure_telemetry_install_id, extract_crash_diagnostics, fetch_online_count, generate_uuid_v4,
     upload_performance_log_report, PerfLogPromptCandidate, SharePerfLogResult, TelemetryEventKind,
     TelemetryPreview,
 };
@@ -1321,36 +1321,68 @@ async fn share_performance_log(
             }
         });
 
-    let raw_log = if let Some(ref lp) = effective_log_path {
-        std::fs::read_to_string(lp)
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| {
-                if !session_logs.is_empty() {
-                    Some(
-                        session_logs
-                            .iter()
-                            .map(|l| l.text.as_str())
-                            .collect::<Vec<_>>()
-                            .join("\n"),
-                    )
+    let matching_candidate = last_candidate.as_ref().filter(|c| {
+        if let Some(ref lp) = effective_log_path {
+            c.log_path.as_deref() == Some(lp.as_str())
+        } else {
+            req.lab_run_id.is_none()
+        }
+    });
+
+    let file_log_text: Option<String> = if let Some(ref lp) = effective_log_path {
+        std::fs::read_to_string(lp).ok()
+    } else if session_logs.is_empty() && matching_candidate.is_none() {
+        list_victory_logs()
+            .first()
+            .and_then(|newest| std::fs::read_to_string(&newest.path).ok())
+    } else {
+        None
+    };
+
+    let include_live_context = req.log_path.as_deref().map(str::trim).unwrap_or("").is_empty()
+        || matching_candidate.is_some();
+    let session_line_refs: Vec<&str> = if include_live_context {
+        session_logs.iter().map(|l| l.text.as_str()).collect()
+    } else {
+        Vec::new()
+    };
+    let recent_crashes_log: Option<String> = if include_live_context {
+        let victory_home = victory_home_dir();
+        let data_dir_path = cfg
+            .launch_settings
+            .data_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let since_epoch = last_launch_epoch.unwrap_or(0).saturating_sub(5);
+        find_latest_crashes_log(&victory_home, data_dir_path.as_deref())
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .map(|raw| {
+                if since_epoch > 0 {
+                    filter_crashes_log_since(&raw, since_epoch)
                 } else {
-                    None
+                    raw
                 }
             })
-            .ok_or_else(|| format!("Could not read log file at {lp}."))?
-    } else if !session_logs.is_empty() {
-        session_logs
-            .iter()
-            .map(|l| l.text.as_str())
-            .collect::<Vec<_>>()
-            .join("\n")
-    } else if let Some(newest) = list_victory_logs().first() {
-        std::fs::read_to_string(&newest.path)
-            .map_err(|e| format!("Could not read latest log file: {e}"))?
+            .filter(|s| !s.trim().is_empty())
     } else {
-        return Err("No session or saved log file is available to share yet.".to_owned());
+        None
     };
+
+    let raw_log = assemble_perf_log_source(
+        file_log_text.as_deref(),
+        &session_line_refs,
+        recent_crashes_log.as_deref(),
+        matching_candidate,
+    )
+    .ok_or_else(|| {
+        if let Some(ref lp) = effective_log_path {
+            format!("Could not read log file at {lp}, and no live session output is available.")
+        } else {
+            "No session or saved log file is available to share yet.".to_owned()
+        }
+    })?;
 
     let default_res = if cfg.launch_settings.console_profile == "series-s" {
         format!("{}p", cfg.launch_settings.series_s_res.trim())
@@ -1481,9 +1513,19 @@ async fn share_performance_log(
         };
         let is_crash = exit_status == "crash" || exit_status == "device_removed";
         let (crash_kind, crash_sig) = if is_crash {
-            let (k, s) =
-                extract_crash_diagnostics(None, Some(&raw_log), None, None, dred, dev_rem);
-            (Some(k), Some(s))
+            if let Some(mc) = matching_candidate.filter(|c| c.crash_kind.is_some()) {
+                (mc.crash_kind.clone(), mc.crash_sig.clone())
+            } else {
+                let (k, s) = extract_crash_diagnostics(
+                    recent_crashes_log.as_deref(),
+                    Some(&raw_log),
+                    None,
+                    None,
+                    dred,
+                    dev_rem,
+                );
+                (Some(k), Some(s))
+            }
         } else {
             (None, None)
         };

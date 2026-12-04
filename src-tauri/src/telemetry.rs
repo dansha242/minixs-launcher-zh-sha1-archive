@@ -13,8 +13,11 @@ use crate::lab_runs::{find_session_play_log, parse_run_log, LabRunRecord};
 use crate::logs::{filter_crashes_log_since, find_latest_crashes_log};
 use crate::sanitizer::{
     build_high_signal_log_slice, sanitize_performance_log, sanitize_text, SanitizeContext,
-    PERF_LOG_MAX_BYTES,
+    PERF_LOG_MAX_BYTES, PERF_LOG_MAX_CHARS,
 };
+
+/// Minimum non-whitespace character count accepted by the Cloudflare `/report-log` Worker.
+pub const PERF_LOG_MIN_CHARS: usize = 32;
 
 /// Compiled-in default telemetry/presence endpoint (overridable at build time via
 /// `MINIVI_TELEMETRY_ENDPOINT`, or at runtime in Settings -> Telemetry Endpoint URL).
@@ -1478,6 +1481,127 @@ pub fn build_perf_log_report_payload(
     (payload, trimmed)
 }
 
+/// Assembles the richest available diagnostic log text for `/report-log` uploads, ensuring
+/// quick early crashes (where `minivi-play-*.log` may be missing, empty, or tiny) still carry
+/// launcher stdout/stderr lines, `crashes.log` entries, and crash metadata.
+pub fn assemble_perf_log_source(
+    file_log: Option<&str>,
+    session_lines: &[&str],
+    crashes_log: Option<&str>,
+    candidate: Option<&PerfLogPromptCandidate>,
+) -> Option<String> {
+    let file_text = file_log.map(str::trim).filter(|s| !s.is_empty());
+    let session_joined: String = session_lines
+        .iter()
+        .map(|s| s.trim_end())
+        .filter(|s| !s.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let session_text = (!session_joined.trim().is_empty()).then_some(session_joined.as_str());
+    let crash_text = crashes_log.map(str::trim).filter(|s| !s.is_empty());
+
+    // Cap appended `crashes.log` tail to 8 KB so it never crowds out the play log.
+    let crash_tail = crash_text.map(|ct| {
+        const MAX_CRASH_BYTES: usize = 8 * 1024;
+        if ct.len() <= MAX_CRASH_BYTES {
+            ct
+        } else {
+            let mut start = ct.len() - MAX_CRASH_BYTES;
+            while start < ct.len() && !ct.is_char_boundary(start) {
+                start += 1;
+            }
+            &ct[start..]
+        }
+    });
+
+    // Normal case: we have a substantial play log file (>= 64 chars).
+    if let Some(ft) = file_text {
+        if ft.chars().count() >= 64 {
+            if let Some(ct) = crash_tail {
+                let is_crash_candidate = candidate
+                    .map(|c| matches!(c.exit_status.as_str(), "crash" | "device_removed"))
+                    .unwrap_or(false);
+                if is_crash_candidate && !ft.contains(ct) {
+                    return Some(format!("{ft}\n--- [crashes.log] ---\n{ct}"));
+                }
+            }
+            return Some(ft.to_owned());
+        }
+    }
+
+    // Quick early crash / short-log fallback: combine whatever sources exist so we never lose
+    // early stderr, launcher exit diagnostics, or `crashes.log` entries.
+    let mut sections: Vec<String> = Vec::new();
+    if let Some(c) = candidate {
+        let mut summary = format!(
+            "[launcher] session summary: version={} res={} rt={} preset={} duration={}s exit={}",
+            c.minivi_version, c.res, c.rt_mode, c.preset, c.duration_secs, c.exit_status
+        );
+        if let Some(ref k) = c.crash_kind {
+            summary.push_str(&format!(" crash_kind={k}"));
+        }
+        if let Some(ref s) = c.crash_sig {
+            summary.push_str(&format!(" crash_sig={s}"));
+        }
+        sections.push(summary);
+    }
+    if let Some(ft) = file_text {
+        sections.push(ft.to_owned());
+    }
+    if let Some(st) = session_text {
+        if sections.is_empty() {
+            sections.push(st.to_owned());
+        } else {
+            sections.push(format!("--- [launcher session output] ---\n{st}"));
+        }
+    }
+    if let Some(ct) = crash_tail {
+        sections.push(format!("--- [crashes.log] ---\n{ct}"));
+    }
+
+    if sections.is_empty() {
+        None
+    } else {
+        Some(sections.join("\n"))
+    }
+}
+
+/// Formats a non-2xx HTTP response from `/report-log` into a clear user-facing error message.
+pub fn format_perf_log_http_error(status_code: u16, err_body: &str) -> String {
+    let parsed_code = serde_json::from_str::<serde_json::Value>(err_body)
+        .ok()
+        .and_then(|v| {
+            v.get("error")
+                .or_else(|| v.get("message"))
+                .and_then(|e| e.as_str())
+                .map(str::to_owned)
+        });
+    let detail = parsed_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| err_body.trim());
+
+    match (status_code, detail) {
+        (429, _) | (_, "rate_limited") => {
+            format!("Daily log share limit reached (HTTP {status_code}). Please try again tomorrow.")
+        }
+        (_, "empty_or_too_short_log") => format!(
+            "Diagnostic log is too short to share (HTTP {status_code} — needs at least {PERF_LOG_MIN_CHARS} characters)."
+        ),
+        (413, _) | (_, "log_too_large") | (_, "payload_too_large") => {
+            format!("Log exceeded server size limit (HTTP {status_code}).")
+        }
+        _ if detail.is_empty() => {
+            format!("Log upload failed (HTTP {status_code}): server returned an error.")
+        }
+        _ => {
+            let brief: String = detail.chars().take(180).collect();
+            format!("Log upload failed (HTTP {status_code}): {brief}")
+        }
+    }
+}
+
 /// Uploads the redacted performance diagnostic log to `POST {telemetry_base}/report-log`
 /// with zero auth header needed.
 pub async fn upload_performance_log_report(
@@ -1489,8 +1613,17 @@ pub async fn upload_performance_log_report(
     let url = resolve_report_log_url(cfg).ok_or_else(|| {
         anyhow::anyhow!("Telemetry endpoint URL is not configured (must start with https://).")
     })?;
-    if payload.log_text.trim().is_empty() {
-        anyhow::bail!("No diagnostic log text was found for this session yet.");
+    let trimmed_chars = payload.log_text.trim().chars().count();
+    if trimmed_chars < PERF_LOG_MIN_CHARS {
+        anyhow::bail!(
+            "Not enough diagnostic log data yet (got {trimmed_chars} chars, need at least {PERF_LOG_MIN_CHARS}). Run MiniVI or pick a saved log file first."
+        );
+    }
+    let total_chars = payload.log_text.chars().count();
+    if total_chars > PERF_LOG_MAX_CHARS {
+        anyhow::bail!(
+            "Diagnostic log exceeded the {PERF_LOG_MAX_CHARS}-character safety cap ({total_chars} chars)."
+        );
     }
 
     let client = reqwest::Client::builder()
@@ -1498,15 +1631,19 @@ pub async fn upload_performance_log_report(
         .user_agent(format!("MiniVI-Launcher/{}", payload.launcher_version))
         .build()?;
 
-    let resp = client.post(&url).json(payload).send().await?;
+    let resp = client
+        .post(&url)
+        .json(payload)
+        .send()
+        .await
+        .map_err(|e| anyhow::anyhow!("Could not reach log server (network error): {e}"))?;
     let status = resp.status();
     let status_code = status.as_u16();
     let bytes_sent = payload.log_text.len();
 
     if !status.is_success() {
         let err_body = resp.text().await.unwrap_or_default();
-        let brief: String = err_body.trim().chars().take(180).collect();
-        anyhow::bail!("Log upload failed (HTTP {status_code}): {brief}");
+        anyhow::bail!("{}", format_perf_log_http_error(status_code, &err_body));
     }
 
     let kb = ((bytes_sent as f64) / 1024.0).max(1.0).round() as usize;
@@ -2271,5 +2408,72 @@ mod tests {
         assert_eq!(payload.exit_status.as_deref(), Some("clean"));
         assert_eq!(payload.crash_kind, None);
         assert_eq!(payload.crash_sig, None);
+    }
+
+    #[test]
+    fn quick_early_crash_assembles_valid_shareable_log_and_formats_http_errors() {
+        let candidate = PerfLogPromptCandidate {
+            duration_secs: 2,
+            avg_fps: None,
+            exit_status: "crash".to_owned(),
+            crash_kind: Some("access_violation".to_owned()),
+            crash_sig: Some("0xc0000005@+0x12ab".to_owned()),
+            minivi_version: "v2026.12.04.01".to_owned(),
+            res: "1440p".to_owned(),
+            rt_mode: "off".to_owned(),
+            preset: "recommended".to_owned(),
+            log_path: None,
+            lab_run_id: None,
+        };
+        assert!(is_perf_log_prompt_eligible(
+            candidate.duration_secs,
+            &candidate.exit_status
+        ));
+
+        // Simulate a 2-second early crash where play log is tiny (< 32 chars) and real crash
+        // context lives in launcher stderr + crashes.log.
+        let assembled = assemble_perf_log_source(
+            Some("init"),
+            &[
+                "[launcher] Launching MiniVI.exe --fullscreen",
+                "stderr: fatal unhandled exception 0xC0000005 during early D3D12 init",
+            ],
+            Some("2026-12-04T15:00:02Z EXCEPTION 0xC0000005 at MiniVI.exe+0x12ab"),
+            Some(&candidate),
+        )
+        .expect("early crash should assemble non-empty diagnostic log");
+
+        assert!(assembled.trim().chars().count() >= PERF_LOG_MIN_CHARS);
+        assert!(assembled.contains("session summary:"));
+        assert!(assembled.contains("0xC0000005"));
+        assert!(assembled.contains("--- [crashes.log] ---"));
+
+        let mut cfg = LauncherConfig::default();
+        ensure_telemetry_install_id(&mut cfg);
+        let hw = sample_hw();
+        let sanitize_ctx = SanitizeContext::default();
+        let (payload, _trimmed) = build_perf_log_report_payload(
+            &cfg,
+            &hw,
+            "0.1.42",
+            &candidate,
+            &assembled,
+            Some("crashed 2s after splash"),
+            &sanitize_ctx,
+        );
+        assert_eq!(payload.exit_status, "crash");
+        assert_eq!(payload.crash_kind.as_deref(), Some("access_violation"));
+        assert!(payload.log_text.trim().chars().count() >= PERF_LOG_MIN_CHARS);
+        assert!(payload.log_text.chars().count() <= PERF_LOG_MAX_CHARS);
+
+        // Verify non-2xx HTTP error formatter produces clear user-visible error messages
+        let rate_err = format_perf_log_http_error(429, r#"{"error":"rate_limited"}"#);
+        assert!(rate_err.contains("429") && rate_err.to_lowercase().contains("limit"));
+        let short_err = format_perf_log_http_error(400, r#"{"error":"empty_or_too_short_log"}"#);
+        assert!(short_err.contains("400") && short_err.contains("32"));
+        let size_err = format_perf_log_http_error(413, r#"{"error":"log_too_large"}"#);
+        assert!(size_err.contains("413") && size_err.to_lowercase().contains("size"));
+        let raw_err = format_perf_log_http_error(502, "Bad Gateway");
+        assert!(raw_err.contains("502") && raw_err.contains("Bad Gateway"));
     }
 }

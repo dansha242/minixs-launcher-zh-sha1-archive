@@ -189,6 +189,9 @@ pub fn sanitize_text(input: &str, ctx: &SanitizeContext) -> String {
 
 /// Maximum byte size allowed for an uploaded anonymized performance diagnostic log (190 KB).
 pub const PERF_LOG_MAX_BYTES: usize = 190 * 1024;
+/// Strict maximum UTF-8 character count allowed for an uploaded diagnostic log
+/// (safely below the Cloudflare Worker's 200,000-character rejection threshold).
+pub const PERF_LOG_MAX_CHARS: usize = 195_000;
 const PERF_LOG_HEAD_LINES: usize = 60;
 const PERF_LOG_TAIL_LINES: usize = 160;
 const PERF_LOG_MIDDLE_MAX_BYTES: usize = 50 * 1024;
@@ -443,9 +446,11 @@ fn format_trim_marker(skipped_lines: usize) -> String {
 ///   3. **Tail (always keep):** Last 160 lines before exit/crash (preserving the full 96-event
 ///      `when the host device went` ring buffer and final crash/error lines intact).
 pub fn build_high_signal_log_slice(redacted: &str, max_bytes: usize) -> (String, bool) {
-    if redacted.len() <= max_bytes {
+    let effective_max_bytes = max_bytes.min(PERF_LOG_MAX_CHARS);
+    if redacted.len() <= effective_max_bytes && redacted.chars().count() <= PERF_LOG_MAX_CHARS {
         return (redacted.to_owned(), false);
     }
+    let max_bytes = effective_max_bytes;
 
     let lines: Vec<&str> = redacted.lines().collect();
     let total_lines = lines.len();
@@ -690,6 +695,18 @@ pub fn build_high_signal_log_slice(redacted: &str, max_bytes: usize) -> (String,
     if out.len() > max_bytes {
         let start = ceil_utf8_boundary(&out, out.len() - max_bytes);
         out = out[start..].to_owned();
+    }
+
+    // Strict UTF-8 character cap guard (<= 195,000 chars) so the Cloudflare Worker never rejects
+    // an upload for exceeding its 200,000-character limit.
+    if out.chars().count() > PERF_LOG_MAX_CHARS {
+        let keep_from = out
+            .char_indices()
+            .rev()
+            .nth(PERF_LOG_MAX_CHARS.saturating_sub(1))
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+        out = out[keep_from..].to_owned();
     }
 
     (out, true)
@@ -1029,5 +1046,27 @@ mod tests {
         let p_late = sliced.find("late-session residency pressure spike").unwrap();
         let p_tail = sliced.find("when the host device went").unwrap();
         assert!(p_head < p_early && p_early < p_mid && p_mid < p_late && p_late < p_tail);
+        assert!(sliced.chars().count() <= PERF_LOG_MAX_CHARS);
+    }
+
+    #[test]
+    fn high_signal_slice_strictly_caps_utf8_chars_at_195k_even_for_larger_max_bytes() {
+        let mut raw = String::with_capacity(260_000);
+        for i in 0..2_600 {
+            raw.push_str(&format!(
+                "2026-12-04T15:00:00Z INFO frame={i:05} — fps=60.0 vram=6100 MB payload=abcdefghijklmnopqrstuvwxyz0123456789\n"
+            ));
+        }
+        assert!(raw.chars().count() > 200_000);
+
+        // Even if a caller passes a larger byte limit (e.g. 250 KB), the hard 195,000-char
+        // Worker safety cap must always hold.
+        let (sliced, trimmed) = build_high_signal_log_slice(&raw, 250_000);
+        assert!(trimmed);
+        assert!(
+            sliced.chars().count() <= PERF_LOG_MAX_CHARS,
+            "sliced char count {} exceeded PERF_LOG_MAX_CHARS ({PERF_LOG_MAX_CHARS})",
+            sliced.chars().count()
+        );
     }
 }
