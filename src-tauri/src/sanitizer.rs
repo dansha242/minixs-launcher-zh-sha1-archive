@@ -569,29 +569,54 @@ pub fn build_high_signal_log_slice(redacted: &str, max_bytes: usize) -> (String,
             }
             return;
         }
-        let avg_cost = (total_cost / entries.len()).max(1);
-        let max_items = (budget / avg_cost).max(2).min(entries.len());
+        // Always pin both endpoints (earliest + latest before crash/exit) so the full timeline
+        // span is guaranteed, then evenly sample interior entries into the remaining budget.
         let mut local_used = 0usize;
+        let first_cost = entries[0].1.len() + 1 + MARKER_BYTES_EST;
         let last_i = entries.len() - 1;
-        let mut last_picked: Option<usize> = None;
-        for sample_idx in 0..max_items {
-            let pos = if max_items == 1 {
-                0
-            } else {
-                (sample_idx * last_i) / (max_items - 1)
-            };
-            if last_picked == Some(pos) {
-                continue;
+        let last_cost = entries[last_i].1.len() + 1 + MARKER_BYTES_EST;
+
+        if entries.len() >= 2 && first_cost + last_cost <= budget {
+            out.push(entries[0].clone());
+            out.push(entries[last_i].clone());
+            local_used += first_cost + last_cost;
+            *used += first_cost + last_cost;
+
+            let interior = &entries[1..last_i];
+            let rem_budget = budget.saturating_sub(local_used);
+            if !interior.is_empty() && rem_budget > 0 {
+                let interior_cost: usize = interior
+                    .iter()
+                    .map(|(_, l)| l.len() + 1 + MARKER_BYTES_EST)
+                    .sum();
+                let avg_cost = (interior_cost / interior.len()).max(1);
+                let max_interior = (rem_budget / avg_cost).min(interior.len());
+                if max_interior > 0 {
+                    let mut last_picked: Option<usize> = None;
+                    for s in 0..max_interior {
+                        let pos = ((s * 2 + 1) * interior.len()) / (max_interior * 2);
+                        let pos = pos.min(interior.len() - 1);
+                        if last_picked == Some(pos) {
+                            continue;
+                        }
+                        let item = &interior[pos];
+                        let cost = item.1.len() + 1 + MARKER_BYTES_EST;
+                        if local_used + cost > budget {
+                            continue;
+                        }
+                        out.push(item.clone());
+                        local_used += cost;
+                        *used += cost;
+                        last_picked = Some(pos);
+                    }
+                }
             }
-            let item = &entries[pos];
-            let cost = item.1.len() + 1 + MARKER_BYTES_EST;
-            if local_used + cost > budget {
-                continue;
-            }
-            out.push(item.clone());
-            local_used += cost;
-            *used += cost;
-            last_picked = Some(pos);
+        } else if first_cost <= budget {
+            out.push(entries[0].clone());
+            *used += first_cost;
+        } else if last_cost <= budget {
+            out.push(entries[last_i].clone());
+            *used += last_cost;
         }
     };
 
