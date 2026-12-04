@@ -10,10 +10,12 @@ import {
   ExternalLink,
   FlaskConical,
   FolderOpen,
+  Info,
   Play,
   Sparkles,
   Square,
   Trash2,
+  X,
 } from "lucide-react";
 
 import { PreloadProgressBar } from "./PreloadProgressBar";
@@ -77,6 +79,7 @@ interface PlayViewProps {
   presentMonStatus: PresentMonStatus | null;
   hasUnreadWhatsNew: boolean;
   onOpenWhatsNew: (tab?: "launcher" | "minivi") => void;
+  onDismissColdLaunchNotice: (version: string) => void;
 }
 
 function statusMeta(
@@ -138,6 +141,7 @@ export function PlayView({
   presentMonStatus,
   hasUnreadWhatsNew,
   onOpenWhatsNew,
+  onDismissColdLaunchNotice,
 }: PlayViewProps) {
   const [paneMode, setPaneMode] = useState<"releases" | "source">("releases");
   const [selectedTag, setSelectedTag] = useState<string>("");
@@ -148,6 +152,8 @@ export function PlayView({
   const [buildsExpanded, setBuildsExpanded] = useState(false);
   const [versionPickerOpen, setVersionPickerOpen] = useState(false);
   const [labNoticeCompact, setLabNoticeCompact] = useState(false);
+  const [dismissedColdNoticeFor, setDismissedColdNoticeFor] = useState<string | null>(null);
+  const [dontShowColdForVersion, setDontShowColdForVersion] = useState(false);
 
   const isLabPresetActive =
     config.active_profile_id === "portwatch-lab" ||
@@ -159,6 +165,15 @@ export function PlayView({
     processStatus.phase === "helper_running";
 
   const activeBuild = config.builds.find((b) => b.id === config.active_build_id) ?? null;
+  const activeBuildVersion = activeBuild?.version?.trim() || null;
+  const showColdLaunchNotice =
+    Boolean(activeBuildVersion) &&
+    config.last_warmed_minivi_version !== activeBuildVersion &&
+    dismissedColdNoticeFor !== activeBuildVersion;
+  const isLowVramOrArc =
+    (hardware.gpu.vram_mb > 0 && hardware.gpu.vram_mb <= 9216) ||
+    hardware.gpu.vendor === "intel" ||
+    hardware.gpu.name.toLowerCase().includes("arc");
 
   // Merge live remote advisories (`advisories.json`) with release metadata so broken/recalled
   // builds or SHA-256 hashes can be flagged instantly without shipping a launcher update.
@@ -814,6 +829,89 @@ export function PlayView({
           )}
         </div>
       </section>
+
+      {showColdLaunchNotice && activeBuildVersion && (
+        <div className="cold-warmup-wrap">
+          <section
+            className="cold-warmup-banner"
+            aria-label="First-launch shader warmup notice"
+          >
+            <div className="cold-warmup-head">
+              <div className="cold-warmup-title-row">
+                <Info size={16} strokeWidth={2} className="cold-warmup-icon" />
+                <strong className="cold-warmup-title">
+                  First launch after an update rebuilds shaders &amp; pipelines.
+                </strong>
+                <span className="cold-warmup-ver mono">{activeBuildVersion}</span>
+              </div>
+              <button
+                type="button"
+                className="icon-btn"
+                title="Dismiss notice"
+                aria-label="Dismiss shader warmup notice"
+                onClick={() => {
+                  if (dontShowColdForVersion) {
+                    onDismissColdLaunchNotice(activeBuildVersion);
+                  } else {
+                    setDismissedColdNoticeFor(activeBuildVersion);
+                  }
+                }}
+              >
+                <X size={14} />
+              </button>
+            </div>
+            <p className="cold-warmup-body">
+              Rapidly changing intro cutscenes may briefly show a{" "}
+              <strong>black/dark screen (with audio/subtitles only)</strong> or heavy stutter for
+              the first <strong>1–3 minutes</strong> while pipelines compile in the background. Let
+              it run a couple of minutes or <strong>relaunch once</strong> — compiled pipelines are
+              saved automatically to disk so subsequent launches load cleanly.
+            </p>
+            {isLowVramOrArc && (
+              <p className="cold-warmup-lowvram">
+                <strong>6–8 GB VRAM / Intel Arc tip:</strong> On 6–8 GB VRAM GPUs (or Intel Arc),
+                the first 1–2 runs can feel extra choppy while shaders build — running{" "}
+                <strong>Preload Shaders</strong> once and letting the intro warm up helps
+                significantly.
+              </p>
+            )}
+            <div className="cold-warmup-footer">
+              <label className="cold-warmup-check">
+                <input
+                  type="checkbox"
+                  checked={dontShowColdForVersion}
+                  onChange={(e) => setDontShowColdForVersion(e.target.checked)}
+                />
+                <span>Don&apos;t show again for this version (auto-hides after 2 launches)</span>
+              </label>
+              <div className="cold-warmup-actions">
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ height: 26, padding: "0 10px", fontSize: 11.5 }}
+                  onClick={() => onNavigate("setup")}
+                >
+                  Preload Shaders
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ height: 26, padding: "0 11px", fontSize: 11.5 }}
+                  onClick={() => {
+                    if (dontShowColdForVersion) {
+                      onDismissColdLaunchNotice(activeBuildVersion);
+                    } else {
+                      setDismissedColdNoticeFor(activeBuildVersion);
+                    }
+                  }}
+                >
+                  Got it
+                </button>
+              </div>
+            </div>
+          </section>
+        </div>
+      )}
 
       {advisories?.global_banner?.message && (
         <div style={{ padding: "10px 24px 0" }}>

@@ -170,6 +170,31 @@ pub struct LauncherConfig {
     pub last_seen_minivi_tag: Option<String>,
     /// Post-run opt-in anonymized performance log sharing preference: `"ask"` (default), `"always"`, or `"never"`.
     pub perf_log_share_mode: String,
+    /// Last MiniVI version for which the cold-launch shader warmup notice was dismissed or
+    /// automatically retired after 2 launches.
+    pub last_warmed_minivi_version: Option<String>,
+    /// MiniVI version currently tracked by `cold_launch_count`.
+    pub cold_launch_tracked_version: Option<String>,
+    /// Number of Play launches completed on `cold_launch_tracked_version` (auto-dismisses at >= 2).
+    pub cold_launch_count: u32,
+}
+
+/// Records a Play launch on `minivi_version` and automatically marks `last_warmed_minivi_version`
+/// once the user has launched that version at least 2 times.
+pub fn record_minivi_version_launch(cfg: &mut LauncherConfig, minivi_version: &str) {
+    let ver = minivi_version.trim();
+    if ver.is_empty() {
+        return;
+    }
+    if cfg.cold_launch_tracked_version.as_deref() == Some(ver) {
+        cfg.cold_launch_count = cfg.cold_launch_count.saturating_add(1);
+    } else {
+        cfg.cold_launch_tracked_version = Some(ver.to_owned());
+        cfg.cold_launch_count = 1;
+    }
+    if cfg.cold_launch_count >= 2 {
+        cfg.last_warmed_minivi_version = Some(ver.to_owned());
+    }
 }
 
 pub fn normalize_perf_log_share_mode(raw: &str) -> &'static str {
@@ -213,6 +238,9 @@ impl Default for LauncherConfig {
             last_seen_launcher_version: None,
             last_seen_minivi_tag: None,
             perf_log_share_mode: "ask".to_owned(),
+            last_warmed_minivi_version: None,
+            cold_launch_tracked_version: None,
+            cold_launch_count: 0,
         }
     }
 }
@@ -1616,5 +1644,37 @@ mod tests {
         assert!(version_supports_hw_rt("v2026.12.03.08"));
         assert!(version_supports_hw_rt("v2026.12.03.12"));
         assert!(version_supports_hw_rt("local"));
+    }
+
+    #[test]
+    fn cold_launch_notice_auto_dismisses_after_two_launches_per_version() {
+        let mut cfg = LauncherConfig::default();
+        assert_eq!(cfg.last_warmed_minivi_version, None);
+
+        record_minivi_version_launch(&mut cfg, "v2026.12.03.08");
+        assert_eq!(cfg.cold_launch_count, 1);
+        assert_eq!(cfg.last_warmed_minivi_version, None);
+
+        record_minivi_version_launch(&mut cfg, "v2026.12.03.08");
+        assert_eq!(cfg.cold_launch_count, 2);
+        assert_eq!(
+            cfg.last_warmed_minivi_version.as_deref(),
+            Some("v2026.12.03.08")
+        );
+
+        // Updating to a newer MiniVI build triggers the notice again until 2 launches on the new version
+        record_minivi_version_launch(&mut cfg, "v2026.12.03.09");
+        assert_eq!(cfg.cold_launch_count, 1);
+        assert_eq!(
+            cfg.last_warmed_minivi_version.as_deref(),
+            Some("v2026.12.03.08")
+        );
+
+        record_minivi_version_launch(&mut cfg, "v2026.12.03.09");
+        assert_eq!(cfg.cold_launch_count, 2);
+        assert_eq!(
+            cfg.last_warmed_minivi_version.as_deref(),
+            Some("v2026.12.03.09")
+        );
     }
 }

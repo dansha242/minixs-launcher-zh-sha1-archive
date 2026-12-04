@@ -1180,6 +1180,9 @@ pub fn finalize_lab_run(
     record.stability.exit_code = exit_code;
     record.stability.exit_status = match exit_code {
         Some(0) => "Clean Exit (0)".to_owned(),
+        Some(c) if c == crate::config::SILENT_RESTART_EXIT_CODE => {
+            "Clean Restart (75)".to_owned()
+        }
         Some(c) => format!("Exited with Error ({c})"),
         None => "Stopped / Unknown".to_owned(),
     };

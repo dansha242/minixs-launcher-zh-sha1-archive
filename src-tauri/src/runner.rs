@@ -1102,6 +1102,11 @@ fn spawn_managed_process_inner(
                         st.code(),
                         format!("{task_label} finished cleanly."),
                     ),
+                    Ok(st) if st.code() == Some(crate::config::SILENT_RESTART_EXIT_CODE) => (
+                        ProcessPhase::ExitedOk,
+                        st.code(),
+                        format!("{task_label} exited cleanly for restart (code 75)."),
+                    ),
                     Ok(st) => {
                         let code = st.code().unwrap_or(-1);
                         (

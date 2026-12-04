@@ -494,9 +494,19 @@ fn round_opt_f64(v: Option<f64>) -> Option<f64> {
         .map(|n| (n * 100.0).round() / 100.0)
 }
 
-/// Returns `true` ONLY for genuine crashes/GPU resets — NEVER when stopped by the user or
-/// when the process exited cleanly (`exit_code == Some(0)`) with 0 DRED, 0 Device Removed,
-/// and 0 fatal errors.
+/// Returns `true` for intentional clean process exit codes: `0` (normal exit) and `75`
+/// (`SILENT_RESTART_EXIT_CODE`, used by MiniVI when restarting cleanly after saving F1 settings
+/// or finishing first-launch warmup).
+pub fn is_clean_exit_code(exit_code: Option<i32>) -> bool {
+    matches!(
+        exit_code,
+        Some(0) | Some(crate::config::SILENT_RESTART_EXIT_CODE)
+    )
+}
+
+/// Returns `true` ONLY for genuine crashes/GPU resets — NEVER when stopped by the user,
+/// NEVER on clean restart exit code `75`, and NEVER when the process exited cleanly
+/// (`exit_code == Some(0)`) with 0 DRED, 0 Device Removed, and 0 fatal errors.
 pub fn is_session_crash(
     exit_code: Option<i32>,
     killed_by_user: bool,
@@ -504,7 +514,7 @@ pub fn is_session_crash(
     device_removed_count: u64,
     fatal_error_count: u64,
 ) -> bool {
-    if killed_by_user {
+    if killed_by_user || exit_code == Some(crate::config::SILENT_RESTART_EXIT_CODE) {
         return false;
     }
     if exit_code == Some(0)
@@ -525,7 +535,16 @@ fn log_indicates_clean_code_zero_exit(play_log: Option<&str>) -> bool {
     })
 }
 
+fn log_indicates_clean_restart_exit(play_log: Option<&str>) -> bool {
+    play_log.is_some_and(|txt| {
+        let lower = txt.to_ascii_lowercase();
+        lower.contains("exiting for parent launcher restart code=75")
+            || lower.contains("parent launcher restart code=75")
+    })
+}
+
 /// Normalizes process exit status into `"clean" | "crash" | "device_removed" | "killed"`.
+/// Clean restart exit code `75` is always classified as `"clean"`.
 pub fn classify_exit_status(
     exit_code: Option<i32>,
     killed_by_user: bool,
@@ -534,6 +553,8 @@ pub fn classify_exit_status(
 ) -> String {
     if killed_by_user {
         "killed".to_owned()
+    } else if exit_code == Some(crate::config::SILENT_RESTART_EXIT_CODE) {
+        "clean".to_owned()
     } else if device_removed_count > 0 || dred_count > 0 {
         "device_removed".to_owned()
     } else if exit_code == Some(0) {
@@ -824,11 +845,14 @@ pub fn collect_session_exit_metrics(
                 .and_then(|p| std::fs::read_to_string(p).ok())
         });
 
-    let effective_exit_code = if exit_code.is_none()
-        && !killed_by_user
-        && log_indicates_clean_code_zero_exit(play_log_content.as_deref())
-    {
-        Some(0)
+    let effective_exit_code = if exit_code.is_none() && !killed_by_user {
+        if log_indicates_clean_restart_exit(play_log_content.as_deref()) {
+            Some(crate::config::SILENT_RESTART_EXIT_CODE)
+        } else if log_indicates_clean_code_zero_exit(play_log_content.as_deref()) {
+            Some(0)
+        } else {
+            None
+        }
     } else {
         exit_code
     };
@@ -932,7 +956,8 @@ pub fn collect_session_exit_metrics(
     let fatal = metrics.fatal_error_count.unwrap_or(0);
     let is_crash = is_session_crash(effective_exit_code, killed_by_user, dred, dev_rem, fatal);
 
-    if is_crash {
+    // Never scan logs for OOM/DirectStorage/crash signatures on clean exit codes (`0` or `75`).
+    if is_crash && !is_clean_exit_code(effective_exit_code) {
         let session_crashes = find_latest_crashes_log(victory_home, data_dir)
             .and_then(|p| std::fs::read_to_string(p).ok())
             .map(|raw| filter_crashes_log_since(&raw, started_at.saturating_sub(5)))
@@ -2171,5 +2196,80 @@ mod tests {
         assert!(payload
             .log_text
             .contains("2026-12-03T19:00:00Z INFO victory_gpu::host: 13.3 fps, 2400 draws/frame"));
+    }
+
+    #[test]
+    fn clean_restart_exit_code_75_is_never_classified_as_crash_or_oom() {
+        // Direct helper checks: code 75 is always clean and never a crash
+        assert_eq!(classify_exit_status(Some(75), false, 0, 0), "clean");
+        assert_eq!(classify_exit_status(Some(75), false, 1, 1), "clean");
+        assert!(!is_session_crash(Some(75), false, 0, 0, 0));
+        assert!(!is_session_crash(Some(75), false, 1, 1, 2));
+        assert!(is_clean_exit_code(Some(0)));
+        assert!(is_clean_exit_code(Some(75)));
+        assert!(!is_clean_exit_code(Some(1)));
+
+        // Realistic log containing a non-fatal E_OUTOFMEMORY warning earlier in the session,
+        // followed by MiniVI's intentional F1 settings / warmup restart exit (code=75).
+        let dir = tempfile::tempdir().unwrap();
+        let logs_dir = dir.path().join("logs");
+        std::fs::create_dir_all(&logs_dir).unwrap();
+        let log_path = logs_dir.join("minivi-play-20261204-120000.log");
+        std::fs::write(
+            &log_path,
+            concat!(
+                "2026-12-04T12:00:05Z INFO victory_gpu::host: 14.2 fps, 70.4 ms/frame, 1800 draws/frame\n",
+                "2026-12-04T12:00:20Z WARN victory_gpu: transient allocation returned 0x8007000E (E_OUTOFMEMORY), falling back to shared pool\n",
+                "2026-12-04T12:00:30Z INFO settings menu: exiting for parent launcher restart code=75\n",
+            ),
+        )
+        .unwrap();
+
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+
+        // 1. Explicit exit_code = Some(75) -> clean, NO crash_kind, NO crash_sig (never "oom" or "exit_code:75")
+        let metrics = collect_session_exit_metrics(
+            dir.path(),
+            None,
+            now.saturating_sub(35),
+            now,
+            Some(75),
+            false,
+            None,
+            None,
+        );
+        assert_eq!(metrics.exit_status.as_deref(), Some("clean"));
+        assert_eq!(metrics.crash_kind, None);
+        assert_eq!(metrics.crash_sig, None);
+
+        // 2. Even if OS exit_code was None, the log line `exiting for parent launcher restart code=75`
+        //    resolves to clean restart code 75 with NO crash tagging
+        let metrics_from_log = collect_session_exit_metrics(
+            dir.path(),
+            None,
+            now.saturating_sub(35),
+            now,
+            None,
+            false,
+            None,
+            None,
+        );
+        assert_eq!(metrics_from_log.exit_status.as_deref(), Some("clean"));
+        assert_eq!(metrics_from_log.crash_kind, None);
+        assert_eq!(metrics_from_log.crash_sig, None);
+
+        // 3. Serialized game_exit telemetry payload stays clean with null/omitted crash fields
+        let hw = sample_hw();
+        let mut cfg = LauncherConfig::default();
+        ensure_telemetry_install_id(&mut cfg);
+        cfg.telemetry_opt_in = Some(true);
+        let payload =
+            build_authorized_game_exit_payload(&cfg, &hw, "0.1.40", &metrics).unwrap();
+        assert_eq!(payload.exit_status.as_deref(), Some("clean"));
+        assert_eq!(payload.crash_kind, None);
+        assert_eq!(payload.crash_sig, None);
     }
 }

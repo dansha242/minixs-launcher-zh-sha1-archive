@@ -24,7 +24,8 @@ use crate::config::{
     config_file_path, default_cache_dir, default_data_dir, discover_save_folders,
     effective_env_prefix, ensure_builtin_profiles, is_builtin_profile_id,
     is_minivi_or_launcher_exe_name, is_shader_cache_cold_for_build, load_config_from,
-    migrate_config_rt_modes, normalize_perf_log_share_mode, sanitize_extra_vars, save_config_to,
+    migrate_config_rt_modes, normalize_perf_log_share_mode, record_minivi_version_launch,
+    sanitize_extra_vars, save_config_to,
     sync_victory_menu_file, update_custom_profile_in_config, version_supports_hw_rt,
     victory_home_dir, LaunchProfile, LaunchSettings, LauncherConfig, SaveFolderInfo,
 };
@@ -666,6 +667,11 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
 
     let runtime_home = victory_home_dir();
     let _ = sync_victory_menu_file(&runtime_home, &cfg.launch_settings);
+    {
+        let mut cfg_guard = state.config.lock().await;
+        record_minivi_version_launch(&mut cfg_guard, &build.version);
+        let _ = save_config_to(&config_file_path(), &cfg_guard);
+    }
     let prefix = effective_env_prefix(&cfg.launch_settings, &runtime_home);
 
     let play_args = build_play_args_with_prefix(&title_exe, &cfg.launch_settings, prefix);
@@ -1389,8 +1395,9 @@ async fn share_performance_log(
             dev_rem,
             fatal,
         );
-        let (crash_kind, crash_sig) = if is_crash {
-            let (k, s) = extract_crash_diagnostics(
+        let (crash_kind, crash_sig) =
+            if is_crash && !crate::telemetry::is_clean_exit_code(run.stability.exit_code) {
+                let (k, s) = extract_crash_diagnostics(
                 None,
                 Some(&raw_log),
                 None,
@@ -1580,6 +1587,20 @@ async fn share_performance_log(
 #[tauri::command]
 async fn list_uploaded_perf_logs(state: State<'_, AppState>) -> Result<Vec<String>, String> {
     Ok(state.runner.lock().await.perf_log_uploads.list_uploaded())
+}
+
+#[tauri::command]
+async fn dismiss_cold_launch_notice(
+    version: String,
+    state: State<'_, AppState>,
+) -> Result<LauncherConfig, String> {
+    let clean = version.trim().to_owned();
+    let mut cfg = state.config.lock().await;
+    if !clean.is_empty() && cfg.last_warmed_minivi_version.as_deref() != Some(clean.as_str()) {
+        cfg.last_warmed_minivi_version = Some(clean);
+        save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+    }
+    Ok(cfg.clone())
 }
 
 #[tauri::command]
@@ -1985,6 +2006,7 @@ pub fn run() {
             set_perf_log_share_mode,
             share_performance_log,
             list_uploaded_perf_logs,
+            dismiss_cold_launch_notice,
             get_online_count,
             mark_whats_new_seen,
             list_lab_runs,

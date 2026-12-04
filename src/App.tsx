@@ -731,8 +731,51 @@ export default function App() {
   const handleLaunchPlay = async () => {
     try {
       await api.launchPlay();
+      setState((prev) => {
+        if (!prev) return prev;
+        const activeBuild = prev.config.builds.find(
+          (b) => b.id === prev.config.active_build_id
+        );
+        const ver = activeBuild?.version?.trim();
+        if (!ver) return prev;
+        const prevCount =
+          prev.config.cold_launch_tracked_version === ver
+            ? prev.config.cold_launch_count ?? 0
+            : 0;
+        const nextCount = prevCount + 1;
+        return {
+          ...prev,
+          config: {
+            ...prev.config,
+            cold_launch_tracked_version: ver,
+            cold_launch_count: nextCount,
+            last_warmed_minivi_version:
+              nextCount >= 2 ? ver : prev.config.last_warmed_minivi_version ?? null,
+          },
+        };
+      });
     } catch (e) {
       showToast(`Launch failed: ${e}`);
+    }
+  };
+
+  const handleDismissColdLaunchNotice = async (version: string) => {
+    setState((prev) =>
+      prev
+        ? {
+            ...prev,
+            config: {
+              ...prev.config,
+              last_warmed_minivi_version: version,
+            },
+          }
+        : prev
+    );
+    try {
+      const config = await api.dismissColdLaunchNotice(version);
+      setState((prev) => (prev ? { ...prev, config } : prev));
+    } catch {
+      // Non-fatal
     }
   };
 
@@ -1118,6 +1161,7 @@ export default function App() {
               presentMonStatus={presentMonStatus}
               hasUnreadWhatsNew={hasUnreadWhatsNew}
               onOpenWhatsNew={handleOpenWhatsNew}
+              onDismissColdLaunchNotice={handleDismissColdLaunchNotice}
             />
           )}
 
