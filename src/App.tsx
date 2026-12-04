@@ -92,6 +92,7 @@ export default function App() {
   const [telemetryPreview, setTelemetryPreview] = useState<TelemetryPreview | null>(null);
   const [onlineCount, setOnlineCount] = useState<number | null>(null);
   const [refreshingOnline, setRefreshingOnline] = useState(false);
+  const lastOnlineFetchRef = useRef(0);
   const [consentPresence, setConsentPresence] = useState(false);
   const [consentTelemetry, setConsentTelemetry] = useState(false);
   const [consentPreviewOpen, setConsentPreviewOpen] = useState(false);
@@ -155,6 +156,11 @@ export default function App() {
   }, []);
 
   const refreshOnlineCount = useCallback(async (manual = false) => {
+    const now = Date.now();
+    if (!manual && now - lastOnlineFetchRef.current < 60 * 1000) {
+      return;
+    }
+    lastOnlineFetchRef.current = now;
     if (manual) setRefreshingOnline(true);
     try {
       const count = await api.getOnlineCount();
@@ -478,7 +484,7 @@ export default function App() {
     }, 10 * 60 * 1000);
     const onlinePollId = window.setInterval(() => {
       refreshOnlineCount();
-    }, 30 * 1000);
+    }, 180 * 1000);
 
     return () => {
       active = false;
