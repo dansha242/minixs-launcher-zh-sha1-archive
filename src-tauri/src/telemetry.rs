@@ -1147,20 +1147,47 @@ pub fn build_telemetry_preview(
     }
 }
 
-/// Fire-and-forget async POST with 3-second timeout. Silent on offline/errors; never blocks UI
-/// startup or game launch.
-pub fn dispatch_telemetry_ping(
+/// Heartbeat interval (4 minutes) — safely inside the Worker's 5-minute (300s) ONLINE NOW window.
+pub const TELEMETRY_HEARTBEAT_INTERVAL_SECS: u64 = 240;
+/// Standalone `GET /online` fallback interval (5 minutes) — used only when opted out & window visible.
+pub const ONLINE_POLL_INTERVAL_SECS: u64 = 300;
+
+#[derive(Debug, Clone, Deserialize)]
+struct PingResponse {
+    #[serde(default)]
+    online: Option<u64>,
+}
+
+/// Extracts an optional piggybacked `online` integer from a `POST /ping` JSON response body
+/// (e.g. `{"ok": true, "online": 25}`). Gracefully returns `None` when absent, null, or invalid
+/// JSON so older Worker deployments remain 100% backwards-compatible.
+pub fn parse_ping_response_online(body: &str) -> Option<u64> {
+    serde_json::from_str::<PingResponse>(body).ok()?.online
+}
+
+/// Returns `true` only when a standalone `GET /online` poll tick should run:
+/// - Skips if the user is opted into presence or telemetry (their 240s `POST /ping` heartbeat
+///   already receives the piggybacked `online` count with zero extra requests).
+/// - Skips if the main window is hidden or minimized.
+pub fn should_poll_standalone_online(
+    cfg: &LauncherConfig,
+    window_visible: bool,
+    window_minimized: bool,
+) -> bool {
+    let opted_in = cfg.presence_opt_in == Some(true) || cfg.telemetry_opt_in == Some(true);
+    !opted_in && window_visible && !window_minimized
+}
+
+/// Sends a single authorized telemetry/presence `POST /ping` (3-second timeout) and returns
+/// the piggybacked `online` count if the Worker included one in its JSON response.
+pub async fn send_telemetry_ping(
     cfg: &LauncherConfig,
     hw: &HardwareInfo,
     app_version: &str,
     event: TelemetryEventKind,
-) {
-    let Some(endpoint) = resolve_telemetry_endpoint(cfg) else {
-        return;
-    };
-    let Some(payload) = build_authorized_payload(cfg, hw, app_version, event) else {
-        return;
-    };
+) -> Option<u64> {
+    let endpoint = resolve_telemetry_endpoint(cfg)?;
+    let payload = build_authorized_payload(cfg, hw, app_version, event)?;
 
     let url = if endpoint.ends_with("/ping") {
         endpoint
@@ -1168,15 +1195,45 @@ pub fn dispatch_telemetry_ping(
         format!("{}/ping", endpoint.trim_end_matches('/'))
     };
 
-    tokio::spawn(async move {
-        let Ok(client) = reqwest::Client::builder()
-            .timeout(Duration::from_secs(TELEMETRY_TIMEOUT_SECS))
-            .user_agent(format!("MiniVI-Launcher/{}", payload.launcher_version))
-            .build()
-        else {
-            return;
-        };
-        let _ = client.post(url).json(&payload).send().await;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(TELEMETRY_TIMEOUT_SECS))
+        .user_agent(format!("MiniVI-Launcher/{}", payload.launcher_version))
+        .build()
+        .ok()?;
+    let resp = client.post(url).json(&payload).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body = resp.text().await.ok()?;
+    parse_ping_response_online(&body)
+}
+
+/// Fire-and-forget async `POST /ping` with 3-second timeout. Silent on offline/errors; never blocks
+/// UI startup or game launch. If the Worker's JSON response includes an integer `online` field and
+/// `app` is provided, immediately emits `"online-count-updated"` with that count.
+pub fn dispatch_telemetry_ping(
+    app: Option<tauri::AppHandle>,
+    cfg: &LauncherConfig,
+    hw: &HardwareInfo,
+    app_version: &str,
+    event: TelemetryEventKind,
+) {
+    if resolve_telemetry_endpoint(cfg).is_none()
+        || build_authorized_payload(cfg, hw, app_version, event).is_none()
+    {
+        return;
+    }
+    let cfg_owned = cfg.clone();
+    let hw_owned = hw.clone();
+    let ver_owned = app_version.to_owned();
+
+    tauri::async_runtime::spawn(async move {
+        if let Some(online) = send_telemetry_ping(&cfg_owned, &hw_owned, &ver_owned, event).await {
+            if let Some(handle) = app {
+                use tauri::Emitter;
+                let _ = handle.emit("online-count-updated", online);
+            }
+        }
     });
 }
 
@@ -2475,5 +2532,38 @@ mod tests {
         assert!(size_err.contains("413") && size_err.to_lowercase().contains("size"));
         let raw_err = format_perf_log_http_error(502, "Bad Gateway");
         assert!(raw_err.contains("502") && raw_err.contains("Bad Gateway"));
+    }
+
+    #[test]
+    fn parses_optional_online_count_from_ping_response_and_gates_standalone_polling() {
+        // 1. Piggybacked `online` integer present in POST /ping response
+        assert_eq!(
+            parse_ping_response_online(r#"{"ok": true, "online": 25}"#),
+            Some(25)
+        );
+        assert_eq!(parse_ping_response_online(r#"{"ok": true, "online": 0}"#), Some(0));
+
+        // 2. Backwards compatibility when `online` is absent, null, or malformed
+        assert_eq!(parse_ping_response_online(r#"{"ok": true}"#), None);
+        assert_eq!(parse_ping_response_online(r#"{"ok": true, "online": null}"#), None);
+        assert_eq!(parse_ping_response_online(""), None);
+        assert_eq!(parse_ping_response_online("not-json"), None);
+
+        // 3. Interval constants stay well inside Worker 300s online window while cutting quota
+        assert_eq!(TELEMETRY_HEARTBEAT_INTERVAL_SECS, 240);
+        assert_eq!(ONLINE_POLL_INTERVAL_SECS, 300);
+
+        // 4. Standalone GET /online tick skips opted-in users and hidden/minimized windows
+        let mut cfg = LauncherConfig::default();
+        assert!(should_poll_standalone_online(&cfg, true, false));
+        assert!(!should_poll_standalone_online(&cfg, false, false));
+        assert!(!should_poll_standalone_online(&cfg, true, true));
+
+        cfg.presence_opt_in = Some(true);
+        assert!(!should_poll_standalone_online(&cfg, true, false));
+
+        cfg.presence_opt_in = Some(false);
+        cfg.telemetry_opt_in = Some(true);
+        assert!(!should_poll_standalone_online(&cfg, true, false));
     }
 }

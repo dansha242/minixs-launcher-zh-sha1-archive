@@ -491,35 +491,23 @@ export default function App() {
     };
     window.addEventListener("keydown", onKeyDown);
 
-    // Automatically refresh online count + re-check launcher updates when refocusing or
-    // returning from background so WebView2 throttling never leaves the badge stale.
+    // Re-check launcher updates when refocusing (online count is updated automatically by Rust:
+    // piggybacked on the 240s POST /ping heartbeat for opted-in users, or 300s visible fallback).
     const onWindowFocus = () => {
-      refreshOnlineCount();
       if (Date.now() - lastUpdateCheckRef.current >= 2 * 60 * 1000) {
         silentCheckForUpdate(false, false);
       }
     };
-    const onVisibilityChange = () => {
-      if (!document.hidden) {
-        refreshOnlineCount();
-      }
-    };
     window.addEventListener("focus", onWindowFocus);
-    document.addEventListener("visibilitychange", onVisibilityChange);
     const updatePollId = window.setInterval(() => {
       silentCheckForUpdate(false, false);
     }, 10 * 60 * 1000);
-    const onlinePollId = window.setInterval(() => {
-      refreshOnlineCount();
-    }, 180 * 1000);
 
     return () => {
       active = false;
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("focus", onWindowFocus);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
       window.clearInterval(updatePollId);
-      window.clearInterval(onlinePollId);
       unlisteners.forEach((u) => u());
     };
   }, [

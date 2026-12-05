@@ -70,8 +70,9 @@ use crate::telemetry::{
     assemble_perf_log_source, build_perf_log_report_payload, build_telemetry_preview,
     canonical_perf_log_key, classify_exit_status, dispatch_telemetry_ping,
     ensure_telemetry_install_id, extract_crash_diagnostics, fetch_online_count, generate_uuid_v4,
-    upload_performance_log_report, PerfLogPromptCandidate, SharePerfLogResult, TelemetryEventKind,
-    TelemetryPreview,
+    send_telemetry_ping, should_poll_standalone_online, upload_performance_log_report,
+    PerfLogPromptCandidate, SharePerfLogResult, TelemetryEventKind, TelemetryPreview,
+    ONLINE_POLL_INTERVAL_SECS, TELEMETRY_HEARTBEAT_INTERVAL_SECS,
 };
 use crate::updater::{
     check_build_toolchain, check_launcher_update, fetch_minivi_releases, fetch_recent_commits,
@@ -684,6 +685,7 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
 
     // Fire-and-forget opt-in anonymous presence/telemetry ping (never blocks launch).
     dispatch_telemetry_ping(
+        Some(app.clone()),
         &cfg,
         &state.hardware,
         env!("CARGO_PKG_VERSION"),
@@ -1149,6 +1151,7 @@ async fn get_telemetry_preview(state: State<'_, AppState>) -> Result<TelemetryPr
 async fn save_telemetry_consent(
     presence_opt_in: bool,
     telemetry_opt_in: bool,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<LauncherConfig, String> {
     let mut cfg = state.config.lock().await;
@@ -1161,6 +1164,7 @@ async fn save_telemetry_consent(
     drop(cfg);
 
     dispatch_telemetry_ping(
+        Some(app),
         &snapshot,
         &state.hardware,
         env!("CARGO_PKG_VERSION"),
@@ -1174,6 +1178,7 @@ async fn set_telemetry_preferences(
     presence_opt_in: bool,
     telemetry_opt_in: bool,
     telemetry_endpoint_url: Option<String>,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<LauncherConfig, String> {
     let mut cfg = state.config.lock().await;
@@ -1190,6 +1195,7 @@ async fn set_telemetry_preferences(
 
     if snapshot.presence_opt_in == Some(true) || snapshot.telemetry_opt_in == Some(true) {
         dispatch_telemetry_ping(
+            Some(app),
             &snapshot,
             &state.hardware,
             env!("CARGO_PKG_VERSION"),
@@ -1965,43 +1971,72 @@ pub fn run() {
             }
 
             // Fire-and-forget app_open presence/telemetry ping (only if user opted in).
+            // Piggybacks `online` from the POST /ping response when available.
             let startup_hw_hb = startup_hw.clone();
+            let startup_app_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                dispatch_telemetry_ping(
+                if let Some(count) = send_telemetry_ping(
                     &startup_cfg,
                     &startup_hw,
                     env!("CARGO_PKG_VERSION"),
                     TelemetryEventKind::AppOpen,
-                );
+                )
+                .await
+                {
+                    let _ = startup_app_handle.emit("online-count-updated", count);
+                }
             });
 
-            // Lightweight 2-minute heartbeat while the launcher is open (only sends when opted in).
+            // Lightweight 4-minute (240s) heartbeat while the launcher is open (only sends when
+            // opted in) — safely inside the Worker's 5-minute (300s) ONLINE NOW window, and
+            // piggybacks the live `online` count from POST /ping with zero extra GET /online calls.
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                let mut ticker = tokio::time::interval(std::time::Duration::from_secs(120));
+                let mut ticker = tokio::time::interval(std::time::Duration::from_secs(
+                    TELEMETRY_HEARTBEAT_INTERVAL_SECS,
+                ));
                 ticker.tick().await; // skip immediate tick (covered by AppOpen above)
                 loop {
                     ticker.tick().await;
                     let cfg_snapshot = handle.state::<AppState>().config.lock().await.clone();
-                    dispatch_telemetry_ping(
+                    if let Some(count) = send_telemetry_ping(
                         &cfg_snapshot,
                         &startup_hw_hb,
                         env!("CARGO_PKG_VERSION"),
                         TelemetryEventKind::Heartbeat,
-                    );
+                    )
+                    .await
+                    {
+                        let _ = handle.emit("online-count-updated", count);
+                    }
                 }
             });
 
-            // Drive live online count refreshes from Rust every 30s so WebView2 background timer
-            // throttling never leaves the online badge stale.
+            // Low-frequency 5-minute (300s) GET /online fallback strictly for opted-out users
+            // while the main window is visible and not minimized (opted-in users receive `online`
+            // directly from their 240s POST /ping heartbeat).
             let online_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                let mut ticker = tokio::time::interval(std::time::Duration::from_secs(30));
+                let mut ticker = tokio::time::interval(std::time::Duration::from_secs(
+                    ONLINE_POLL_INTERVAL_SECS,
+                ));
                 ticker.tick().await; // initial fetch is triggered immediately by the frontend
                 loop {
                     ticker.tick().await;
                     let cfg_snapshot =
                         online_handle.state::<AppState>().config.lock().await.clone();
+                    let (is_visible, is_minimized) = online_handle
+                        .get_webview_window("main")
+                        .map(|w| {
+                            (
+                                w.is_visible().unwrap_or(false),
+                                w.is_minimized().unwrap_or(false),
+                            )
+                        })
+                        .unwrap_or((false, true));
+                    if !should_poll_standalone_online(&cfg_snapshot, is_visible, is_minimized) {
+                        continue;
+                    }
                     if let Some(count) =
                         fetch_online_count(&cfg_snapshot, env!("CARGO_PKG_VERSION")).await
                     {
