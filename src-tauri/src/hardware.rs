@@ -449,8 +449,8 @@ pub fn recommend_settings(hw: &HardwareInfo) -> HardwareRecommendation {
 /// - Render 2560x1440 -> Output 3840x2160 (`series-x` + `--res 4k`)
 /// - Upscaler on Quality (`DLSS Quality` on NVIDIA RTX, `FSR` 67% on AMD/Intel)
 /// - Frame Generation strictly Off (no DLSS FG / FSR FG / framegen-ready)
-/// - Fullscreen On (`3840x2160` output) + F3 FPS Overlay On (`VICTORY_OVERLAY=1`)
-/// - Uncapped FPS (`1000`) + DRED Off (accurate performance telemetry)
+/// - Windowed or Borderless Fullscreen (unlocked — defaults to fullscreen, toggle freely for 21:9/32:9 ultrawide)
+/// - F3 FPS Overlay On (`VICTORY_OVERLAY=1`) + Uncapped FPS (`1000`) + DRED Off
 pub fn portwatch_lab_settings(hw: &HardwareInfo) -> LaunchSettings {
     let mut settings = LaunchSettings::default();
     settings.console_profile = "series-x".to_owned();
@@ -489,7 +489,7 @@ pub fn portwatch_lab_profile(hw: &HardwareInfo) -> LaunchProfile {
         id: PORTWATCH_LAB_PROFILE_ID.to_owned(),
         name: "PortWatch Lab Report".to_owned(),
         description: format!(
-            "Exact PortWatch Lab test specs: 1440p -> 4K (3840x2160), {upscaler_label}, Frame Gen Off, Fullscreen, F3 FPS Overlay On, DRED Off, Uncapped FPS."
+            "Exact PortWatch Lab test specs: 1440p -> 4K (3840x2160), {upscaler_label}, Frame Gen Off, Windowed or Fullscreen, F3 FPS Overlay On, DRED Off, Uncapped FPS."
         ),
         settings: portwatch_lab_settings(hw),
     }
@@ -526,7 +526,7 @@ pub fn portwatch_lab_rt_profile(hw: &HardwareInfo) -> LaunchProfile {
         id: PORTWATCH_LAB_RT_PROFILE_ID.to_owned(),
         name: "PortWatch Lab Report (RT On)".to_owned(),
         description: format!(
-            "Exact PortWatch Lab RT test specs: 1440p -> 4K (3840x2160), {upscaler_label}, Ray Tracing On, Frame Gen Off, Fullscreen, F3 FPS Overlay On, DRED Off."
+            "Exact PortWatch Lab RT test specs: 1440p -> 4K (3840x2160), {upscaler_label}, Ray Tracing On, Frame Gen Off, Windowed or Fullscreen, F3 FPS Overlay On, DRED Off."
         ),
         settings: portwatch_lab_rt_settings(hw),
     }
@@ -538,6 +538,30 @@ pub fn is_portwatch_lab_profile(profile_id: &str) -> bool {
         profile_id,
         PORTWATCH_LAB_PROFILE_ID | PORTWATCH_LAB_RT_PROFILE_ID
     )
+}
+
+/// Returns `true` when `settings` satisfies all locked PortWatch Lab benchmark rules for
+/// `active_profile_id` (`portwatch-lab` / `portwatch-lab-rt`).
+/// Notably, `fullscreen` is intentionally unlocked (both Windowed and Borderless Fullscreen are
+/// compliant so 21:9 / 32:9 ultrawide monitors avoid 16:9 stretching).
+pub fn is_portwatch_lab_compliant(active_profile_id: &str, settings: &LaunchSettings) -> bool {
+    let is_rt_preset = active_profile_id == PORTWATCH_LAB_RT_PROFILE_ID;
+    let upscaler_ok = (settings.upscaler == "dlss" && settings.dlss_mode == "quality")
+        || settings.upscaler == "fsr";
+    let rt_ok = if is_rt_preset {
+        classify_rt_mode(settings) != "off"
+    } else {
+        classify_rt_mode(settings) == "off"
+    };
+    settings.console_profile == "series-x"
+        && settings.resolution == "4k"
+        && upscaler_ok
+        && settings.frame_gen == "off"
+        && !settings.frame_gen_ready
+        && settings.fps_limit >= 1000
+        && settings.stats_overlay
+        && settings.dred_mode == "off"
+        && rt_ok
 }
 
 /// Classifies the active ray-tracing mode (`"off"`, `"hw"`, or `"sw"`) from launch settings.
@@ -999,6 +1023,51 @@ mod tests {
         assert!(amd_prof.settings.fullscreen);
         assert!(amd_prof.settings.stats_overlay);
         assert!(amd_prof.settings.auto_capture_presentmon);
+
+        // Fullscreen is unlocked on PortWatch Lab presets (windowed or fullscreen both compliant)
+        let mut nv_windowed = nv_prof.settings.clone();
+        nv_windowed.fullscreen = false;
+        assert!(is_portwatch_lab_compliant(PORTWATCH_LAB_PROFILE_ID, &nv_prof.settings));
+        assert!(is_portwatch_lab_compliant(PORTWATCH_LAB_PROFILE_ID, &nv_windowed));
+        assert_eq!(
+            classify_preset_slug(PORTWATCH_LAB_PROFILE_ID, &nv_windowed),
+            "portwatch-normal"
+        );
+
+        let mut rt_windowed = rt_prof.settings.clone();
+        rt_windowed.fullscreen = false;
+        assert!(is_portwatch_lab_compliant(PORTWATCH_LAB_RT_PROFILE_ID, &rt_prof.settings));
+        assert!(is_portwatch_lab_compliant(PORTWATCH_LAB_RT_PROFILE_ID, &rt_windowed));
+        assert_eq!(
+            classify_preset_slug(PORTWATCH_LAB_RT_PROFILE_ID, &rt_windowed),
+            "portwatch-rt"
+        );
+
+        // Locked benchmark specs remain strictly enforced
+        let mut bad_res = nv_windowed.clone();
+        bad_res.resolution = "1440".to_owned();
+        assert!(!is_portwatch_lab_compliant(PORTWATCH_LAB_PROFILE_ID, &bad_res));
+
+        let mut bad_console = nv_windowed.clone();
+        bad_console.console_profile = "series-s".to_owned();
+        assert!(!is_portwatch_lab_compliant(PORTWATCH_LAB_PROFILE_ID, &bad_console));
+
+        let mut bad_upscaler = nv_windowed.clone();
+        bad_upscaler.dlss_mode = "performance".to_owned();
+        assert!(!is_portwatch_lab_compliant(PORTWATCH_LAB_PROFILE_ID, &bad_upscaler));
+
+        let mut bad_fg = nv_windowed.clone();
+        bad_fg.frame_gen = "2x".to_owned();
+        assert!(!is_portwatch_lab_compliant(PORTWATCH_LAB_PROFILE_ID, &bad_fg));
+
+        let mut bad_fps = nv_windowed.clone();
+        bad_fps.fps_limit = 60;
+        assert!(!is_portwatch_lab_compliant(PORTWATCH_LAB_PROFILE_ID, &bad_fps));
+
+        let mut bad_rt = rt_windowed.clone();
+        bad_rt.ray_tracing = false;
+        bad_rt.ray_tracing_mode = "off".to_owned();
+        assert!(!is_portwatch_lab_compliant(PORTWATCH_LAB_RT_PROFILE_ID, &bad_rt));
     }
 
     #[test]

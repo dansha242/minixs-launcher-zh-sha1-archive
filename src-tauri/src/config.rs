@@ -589,7 +589,9 @@ pub fn is_builtin_profile_id(profile_id: &str) -> bool {
 /// Applies new launch settings to `cfg`:
 /// - Always updates `cfg.launch_settings` so the active session uses the new settings.
 /// - If the active profile is a custom profile, automatically saves the settings into it.
-/// - Never overwrites protected built-in profiles (`default`, `portwatch-lab`, `portwatch-lab-rt`).
+/// - Never overwrites locked specs on protected built-in profiles (`default`, `portwatch-lab`,
+///   `portwatch-lab-rt`), except persisting the unlocked `fullscreen` preference on PortWatch Lab
+///   presets so ultrawide users can stay in Windowed mode cleanly across Lab preset switches.
 pub fn apply_launch_settings_to_config(cfg: &mut LauncherConfig, mut settings: LaunchSettings) {
     let mode = effective_ray_tracing_mode(&settings);
     settings.ray_tracing_mode = mode.to_owned();
@@ -600,6 +602,12 @@ pub fn apply_launch_settings_to_config(cfg: &mut LauncherConfig, mut settings: L
     if !is_builtin_profile_id(&active_pid) {
         if let Some(p) = cfg.profiles.iter_mut().find(|p| p.id == active_pid) {
             p.settings = settings;
+        }
+    } else if active_pid == "portwatch-lab" || active_pid == "portwatch-lab-rt" {
+        for p in &mut cfg.profiles {
+            if p.id == "portwatch-lab" || p.id == "portwatch-lab-rt" {
+                p.settings.fullscreen = settings.fullscreen;
+            }
         }
     }
 }
@@ -1661,14 +1669,23 @@ mod tests {
         );
 
         cfg.active_profile_id = "portwatch-lab".to_owned();
+        tweaked.fullscreen = false;
         apply_launch_settings_to_config(&mut cfg, tweaked.clone());
+        let pw_lab = cfg.profiles.iter().find(|p| p.id == "portwatch-lab").unwrap();
+        // Locked specs (ray_tracing, resolution, fps_limit) must remain untouched
+        assert!(!pw_lab.settings.ray_tracing);
+        assert_eq!(pw_lab.settings.resolution, "4k");
+        assert_eq!(pw_lab.settings.fps_limit, 1000);
+        // Unlocked fullscreen toggle persists cleanly across PortWatch Lab presets
+        assert!(!pw_lab.settings.fullscreen);
         assert!(!cfg
             .profiles
             .iter()
-            .find(|p| p.id == "portwatch-lab")
+            .find(|p| p.id == "portwatch-lab-rt")
             .unwrap()
             .settings
-            .ray_tracing);
+            .fullscreen);
+        assert_eq!(cfg.active_profile_id, "portwatch-lab");
 
         // 2. Explicit update_custom_profile_in_config must reject all built-in profiles
         assert!(update_custom_profile_in_config(&mut cfg, "default", None).is_err());

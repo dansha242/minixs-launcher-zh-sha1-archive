@@ -255,16 +255,19 @@ export function SettingsView({
   const isCustomProfile = !isBuiltinProfile(activeProfileId);
   const customProfiles = profiles.filter((p) => !isBuiltinProfile(p.id));
   const activeProfile = profiles.find((p) => p.id === activeProfileId) ?? null;
+  const isPortWatchLab =
+    activeProfileId === "portwatch-lab" || activeProfileId === "portwatch-lab-rt";
+  const isPortWatchRt = activeProfileId === "portwatch-lab-rt";
   const settingsDifferFromActiveProfile = activeProfile
-    ? JSON.stringify(activeProfile.settings) !== JSON.stringify(settings)
+    ? isPortWatchLab
+      ? JSON.stringify({ ...activeProfile.settings, fullscreen: settings.fullscreen }) !==
+        JSON.stringify(settings)
+      : JSON.stringify(activeProfile.settings) !== JSON.stringify(settings)
     : false;
   const effectiveUpdateTargetId = customProfiles.some((p) => p.id === updateTargetId)
     ? updateTargetId
     : customProfiles[0]?.id ?? "";
 
-  const isPortWatchLab =
-    activeProfileId === "portwatch-lab" || activeProfileId === "portwatch-lab-rt";
-  const isPortWatchRt = activeProfileId === "portwatch-lab-rt";
   const isPortWatchCompliant =
     settings.console_profile === "series-x" &&
     settings.resolution === "4k" &&
@@ -272,7 +275,7 @@ export function SettingsView({
       settings.upscaler === "fsr") &&
     settings.frame_gen === "off" &&
     !settings.frame_gen_ready &&
-    settings.fullscreen &&
+    settings.fps_limit >= 1000 &&
     settings.stats_overlay &&
     settings.dred_mode === "off" &&
     (!isPortWatchRt || effectiveRtMode !== "off");
@@ -459,7 +462,7 @@ export function SettingsView({
             )}
           </div>
           <span style={{ color: "var(--text-secondary)", fontSize: 12 }}>
-            Locked to Quality Upscaler (DLSS/FSR Quality) · Frame Generation Off · Fullscreen · F3 FPS Overlay On · Uncapped FPS · DRED Off · No driver upscaling (RSR/NIS). Select Software RT or Hardware RT (DXR 1.1) below if submitting a Series X RT test.
+            Locked to 1440p &rarr; 4K · Quality Upscaler (DLSS/FSR Quality) · Frame Generation Off · F3 FPS Overlay On · Uncapped FPS · DRED Off · No driver upscaling (RSR/NIS). Windowed or Borderless Fullscreen can be toggled freely below (ideal for 21:9 / 32:9 ultrawide monitors). Select Software RT or Hardware RT (DXR 1.1) below if submitting a Series X RT test.
           </span>
           <span style={{ color: "var(--text-muted)", fontSize: 11.5 }}>
             On a 1440p or 1080p display, enable NVIDIA DSR (2.25× DL / 4.00×) or AMD VSR and set Windows Display resolution to 3840×2160, then press F12 in-world for a 3840×2160 screenshot for #evidence.
@@ -721,7 +724,11 @@ export function SettingsView({
           <div className="flat-row">
             <div className="flat-row-main">
               <span className="flat-row-title">Fullscreen</span>
-              <span className="flat-row-sub">Launch in fullscreen instead of windowed mode.</span>
+              <span className="flat-row-sub">
+                {isPortWatchLab
+                  ? "Launch in borderless fullscreen instead of windowed mode. Unlocked on PortWatch Lab presets — use Windowed on 21:9 / 32:9 ultrawide monitors to avoid 16:9 stretching."
+                  : "Launch in fullscreen instead of windowed mode."}
+              </span>
             </div>
             <label className="switch">
               <input

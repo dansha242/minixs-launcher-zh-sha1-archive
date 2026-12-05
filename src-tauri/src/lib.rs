@@ -323,12 +323,17 @@ async fn select_profile(
     state: State<'_, AppState>,
 ) -> Result<LauncherConfig, String> {
     let mut cfg = state.config.lock().await;
-    let found = cfg
+    let prev_fullscreen = cfg.launch_settings.fullscreen;
+    let was_lab = is_portwatch_lab_profile(&cfg.active_profile_id);
+    let mut found = cfg
         .profiles
         .iter()
         .find(|p| p.id == profile_id)
         .cloned()
         .ok_or_else(|| "Profile not found".to_owned())?;
+    if was_lab && is_portwatch_lab_profile(&found.id) {
+        found.settings.fullscreen = prev_fullscreen;
+    }
     cfg.active_profile_id = found.id;
     cfg.launch_settings = found.settings;
     save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
@@ -395,10 +400,12 @@ async fn delete_profile(
 async fn reset_to_recommended(state: State<'_, AppState>) -> Result<LauncherConfig, String> {
     let mut cfg = state.config.lock().await;
     let prev_mnk = cfg.launch_settings.mouse_keyboard;
+    let prev_fullscreen = cfg.launch_settings.fullscreen;
     let prev_cache = cfg.launch_settings.cache_dir.clone();
     let prev_data = cfg.launch_settings.data_dir.clone();
 
     let active_ver = cfg.active_build().map(|b| b.version.clone());
+    let is_lab = is_portwatch_lab_profile(&cfg.active_profile_id);
     let mut rec = if cfg.active_profile_id == PORTWATCH_LAB_RT_PROFILE_ID {
         portwatch_lab_rt_settings_for_version(&state.hardware, active_ver.as_deref())
     } else if cfg.active_profile_id == PORTWATCH_LAB_PROFILE_ID {
@@ -407,6 +414,9 @@ async fn reset_to_recommended(state: State<'_, AppState>) -> Result<LauncherConf
         state.recommendation.settings.clone()
     };
     rec.mouse_keyboard = prev_mnk;
+    if is_lab {
+        rec.fullscreen = prev_fullscreen;
+    }
     rec.cache_dir = prev_cache;
     rec.data_dir = prev_data;
 
