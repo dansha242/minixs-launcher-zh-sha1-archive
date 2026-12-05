@@ -128,6 +128,7 @@ export interface LauncherConfig {
   tester_key?: string | null;
   tester_name?: string | null;
   tester_show_name_default?: boolean;
+  tester_application_id?: number | null;
 }
 
 export type CheckStatus = "ok" | "warning" | "missing" | "corrupt" | "optional";
@@ -563,6 +564,23 @@ export interface TesterVerifyResult {
 export interface TesterVerifyCommandResult {
   verify: TesterVerifyResult;
   config: LauncherConfig | null;
+}
+
+export interface TesterApplicationInput {
+  contact_handle: string;
+  desired_name: string;
+  builds_tested: number;
+  tests_run: number;
+  portwatch_reports: number;
+  has_run_minivi: boolean;
+  reason: string;
+}
+
+export interface TesterApplicationResult {
+  ok: boolean;
+  id: number | null;
+  status: string | null;
+  error: string | null;
 }
 
 export type FeedbackLogSourceMode = "none" | "latest" | "lab_run" | "log_file";

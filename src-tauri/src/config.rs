@@ -188,6 +188,10 @@ pub struct LauncherConfig {
     /// (`false` by default = shown publicly as `"Verified Tester"`).
     #[serde(default)]
     pub tester_show_name_default: bool,
+    /// Remembered pending tester application ID returned by `POST /tester/apply`, used to show a
+    /// clean confirmation state and prevent accidental double-submission across restarts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tester_application_id: Option<u64>,
 }
 
 /// Records a Play launch on `minivi_version` and automatically marks `last_warmed_minivi_version`
@@ -255,6 +259,7 @@ impl Default for LauncherConfig {
             tester_key: None,
             tester_name: None,
             tester_show_name_default: false,
+            tester_application_id: None,
         }
     }
 }

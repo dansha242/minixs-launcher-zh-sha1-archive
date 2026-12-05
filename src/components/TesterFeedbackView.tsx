@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   Check,
@@ -15,6 +15,7 @@ import {
   RefreshCw,
   Send,
   ShieldCheck,
+  UserPlus,
   X,
 } from "lucide-react";
 
@@ -26,6 +27,8 @@ import type {
   PerfLogPromptCandidate,
   PublicQaFeedResult,
   PublicQaReportItem,
+  TesterApplicationInput,
+  TesterApplicationResult,
   TesterFeedbackCategory,
   TesterFeedbackInput,
   TesterFeedbackRepro,
@@ -39,6 +42,9 @@ import type {
 interface TesterFeedbackViewProps {
   testerName: string | null;
   testerShowNameDefault: boolean;
+  appliedApplicationId: number | null;
+  autoOpenApplication: boolean;
+  onConsumeAutoOpenApplication: () => void;
   hardware: HardwareInfo;
   activeBuildVersion: string | null;
   activeProfileId: string;
@@ -48,6 +54,7 @@ interface TesterFeedbackViewProps {
   onVerifyTesterKey: (key: string) => Promise<TesterVerifyCommandResult>;
   onClearTesterKey: () => Promise<void>;
   onUpdateTesterName: (name: string) => Promise<void>;
+  onSubmitTesterApplication: (input: TesterApplicationInput) => Promise<TesterApplicationResult>;
   onSaveShowNameDefault: (showName: boolean) => Promise<void>;
   onFetchPublicFeed: () => Promise<PublicQaFeedResult>;
   onFetchMyReports: () => Promise<TesterMyReportsResult>;
@@ -218,6 +225,9 @@ function normalizeMyReportItem(r: TesterReportSummary, testerName: string): Unif
 export function TesterFeedbackView({
   testerName,
   testerShowNameDefault,
+  appliedApplicationId,
+  autoOpenApplication,
+  onConsumeAutoOpenApplication,
   hardware,
   activeBuildVersion,
   activeProfileId,
@@ -227,6 +237,7 @@ export function TesterFeedbackView({
   onVerifyTesterKey,
   onClearTesterKey,
   onUpdateTesterName,
+  onSubmitTesterApplication,
   onSaveShowNameDefault,
   onFetchPublicFeed,
   onFetchMyReports,
@@ -234,11 +245,27 @@ export function TesterFeedbackView({
   onPickLogFile,
   onSubmitFeedback,
 }: TesterFeedbackViewProps) {
-  // Inline tester key unlock bar state
+  // Inline tester key unlock bar & guest application tab state
+  const [guestMode, setGuestMode] = useState<"key" | "apply">(() =>
+    autoOpenApplication ? "apply" : "key"
+  );
+  const applySectionRef = useRef<HTMLDivElement | null>(null);
   const [keyDraft, setKeyDraft] = useState("");
   const [verifyingKey, setVerifyingKey] = useState(false);
   const [keyError, setKeyError] = useState<string | null>(null);
   const [signingOut, setSigningOut] = useState(false);
+
+  // Tester application form state
+  const [applyContact, setApplyContact] = useState("");
+  const [applyDesiredName, setApplyDesiredName] = useState("");
+  const [applyBuildsTested, setApplyBuildsTested] = useState("0");
+  const [applyTestsRun, setApplyTestsRun] = useState("0");
+  const [applyPortwatchReports, setApplyPortwatchReports] = useState("0");
+  const [applyHasRunMiniVi, setApplyHasRunMiniVi] = useState<boolean>(true);
+  const [applyReason, setApplyReason] = useState("");
+  const [submittingApplication, setSubmittingApplication] = useState(false);
+  const [applyError, setApplyError] = useState<string | null>(null);
+  const [submittedAppId, setSubmittedAppId] = useState<number | null>(appliedApplicationId);
 
   // Inline display name rename state
   const [editingName, setEditingName] = useState(false);
@@ -280,6 +307,21 @@ export function TesterFeedbackView({
   useEffect(() => {
     setShowName(testerShowNameDefault);
   }, [testerShowNameDefault]);
+
+  useEffect(() => {
+    if (appliedApplicationId != null) {
+      setSubmittedAppId(appliedApplicationId);
+    }
+  }, [appliedApplicationId]);
+
+  useEffect(() => {
+    if (!autoOpenApplication || testerName) return;
+    setGuestMode("apply");
+    onConsumeAutoOpenApplication();
+    window.requestAnimationFrame(() => {
+      applySectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  }, [autoOpenApplication, testerName, onConsumeAutoOpenApplication]);
 
   const loadPublicFeed = useCallback(async () => {
     setLoadingFeed(true);
@@ -366,6 +408,63 @@ export function TesterFeedbackView({
       setKeyError(err instanceof Error ? err.message : String(err));
     } finally {
       setVerifyingKey(false);
+    }
+  };
+
+  const parseNonNegInt = (raw: string): number => {
+    const n = Number.parseInt(raw.trim(), 10);
+    return Number.isFinite(n) && n >= 0 ? Math.min(n, 999999) : 0;
+  };
+
+  const applyContactTrimmed = applyContact.trim();
+  const applyDesiredNameTrimmed = applyDesiredName.trim();
+  const applyReasonTrimmed = applyReason.trim();
+  const canSubmitApplication =
+    !submittingApplication &&
+    applyContactTrimmed.length >= 2 &&
+    applyContactTrimmed.length <= 64 &&
+    applyDesiredNameTrimmed.length >= 2 &&
+    applyDesiredNameTrimmed.length <= 40 &&
+    applyReasonTrimmed.length >= 10 &&
+    applyReasonTrimmed.length <= 1500;
+
+  const handleSubmitApplication = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (submittingApplication) return;
+    if (applyContactTrimmed.length < 2 || applyContactTrimmed.length > 64) {
+      setApplyError("Contact username must be between 2 and 64 characters.");
+      return;
+    }
+    if (applyDesiredNameTrimmed.length < 2 || applyDesiredNameTrimmed.length > 40) {
+      setApplyError("Desired display name must be between 2 and 40 characters.");
+      return;
+    }
+    if (applyReasonTrimmed.length < 10 || applyReasonTrimmed.length > 1500) {
+      setApplyError("Please tell us why you want to become a tester (10–1500 characters).");
+      return;
+    }
+    setSubmittingApplication(true);
+    setApplyError(null);
+    try {
+      const res = await onSubmitTesterApplication({
+        contact_handle: applyContactTrimmed,
+        desired_name: applyDesiredNameTrimmed,
+        builds_tested: parseNonNegInt(applyBuildsTested),
+        tests_run: parseNonNegInt(applyTestsRun),
+        portwatch_reports: parseNonNegInt(applyPortwatchReports),
+        has_run_minivi: applyHasRunMiniVi,
+        reason: applyReasonTrimmed,
+      });
+      if (res.ok) {
+        setSubmittedAppId(res.id ?? 0);
+        setApplyError(null);
+      } else {
+        setApplyError(res.error ?? "Could not submit your tester application.");
+      }
+    } catch (err) {
+      setApplyError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSubmittingApplication(false);
     }
   };
 
@@ -655,44 +754,255 @@ export function TesterFeedbackView({
             </div>
           </div>
         ) : (
-          <div className="qa-access-guest">
-            <div className="qa-access-guest-copy">
-              <div className="qa-access-guest-title">
-                <KeyRound size={14} />
-                <span>Selected Tester Program</span>
+          <div className="qa-access-guest" ref={applySectionRef}>
+            <div className="qa-access-guest-head">
+              <div className="qa-access-guest-copy">
+                <div className="qa-access-guest-title">
+                  {guestMode === "apply" ? <UserPlus size={14} /> : <KeyRound size={14} />}
+                  <span>Selected Tester Program</span>
+                </div>
+                <p className="qa-access-guest-sub">
+                  Everyone can follow live issues and developer updates below. Enter your invite key
+                  or apply to help test MiniVI v2.0 builds across different GPUs.
+                </p>
               </div>
-              <p className="qa-access-guest-sub">
-                Everyone can follow live issues and developer updates below. Selected testers are{" "}
-                <strong>manually hand-picked &amp; invited by the dev</strong> from helpful
-                community members (no applications or DM requests).
-              </p>
+              <div className="qa-guest-tabs" role="tablist" aria-label="Tester access options">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={guestMode === "key"}
+                  className={`qa-guest-tab ${guestMode === "key" ? "active" : ""}`}
+                  onClick={() => setGuestMode("key")}
+                >
+                  <KeyRound size={12} />
+                  <span>Enter Invite Key</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={guestMode === "apply"}
+                  className={`qa-guest-tab ${guestMode === "apply" ? "active" : ""}`}
+                  onClick={() => setGuestMode("apply")}
+                >
+                  <UserPlus size={12} />
+                  <span>Apply to Become a Tester</span>
+                </button>
+              </div>
             </div>
-            <form className="qa-unlock-bar" onSubmit={handleUnlockKey}>
-              <input
-                type="password"
-                className="input mono qa-unlock-input"
-                autoComplete="off"
-                spellCheck={false}
-                placeholder="Paste invite key (mvi_t_...)"
-                value={keyDraft}
-                onChange={(e) => {
-                  setKeyDraft(e.target.value);
-                  if (keyError) setKeyError(null);
-                }}
-              />
-              <button
-                type="submit"
-                className="btn btn-primary"
-                disabled={!keyDraft.trim() || verifyingKey}
-              >
-                {verifyingKey ? "Verifying..." : "Unlock"}
-              </button>
-            </form>
-            {keyError && (
-              <div className="tester-alert error" role="alert" style={{ marginTop: 8 }}>
-                <AlertCircle size={14} />
-                <span>{keyError}</span>
+
+            {guestMode === "key" ? (
+              <>
+                <form className="qa-unlock-bar" onSubmit={handleUnlockKey}>
+                  <input
+                    type="password"
+                    className="input mono qa-unlock-input"
+                    autoComplete="off"
+                    spellCheck={false}
+                    placeholder="Paste invite key (mvi_t_...)"
+                    value={keyDraft}
+                    onChange={(e) => {
+                      setKeyDraft(e.target.value);
+                      if (keyError) setKeyError(null);
+                    }}
+                  />
+                  <button
+                    type="submit"
+                    className="btn btn-primary"
+                    disabled={!keyDraft.trim() || verifyingKey}
+                  >
+                    {verifyingKey ? "Verifying..." : "Unlock"}
+                  </button>
+                </form>
+                {keyError && (
+                  <div className="tester-alert error" role="alert" style={{ marginTop: 8 }}>
+                    <AlertCircle size={14} />
+                    <span>{keyError}</span>
+                  </div>
+                )}
+              </>
+            ) : submittedAppId != null ? (
+              <div className="qa-apply-confirmed" role="status">
+                <CheckCircle2 size={18} className="qa-apply-confirmed-icon" />
+                <div className="qa-apply-confirmed-body">
+                  <div className="qa-apply-confirmed-title">
+                    <strong>Application submitted</strong>
+                    <span className="qa-status-pill triaged mono">
+                      {submittedAppId > 0 ? `#${submittedAppId} · PENDING` : "PENDING"}
+                    </span>
+                  </div>
+                  <p className="qa-apply-confirmed-sub">
+                    Thanks for applying! Your application is in review. If selected, the dev will
+                    reach out via your contact username with your{" "}
+                    <span className="mono">mvi_t_...</span> invite key — once you have it, switch to{" "}
+                    <strong>Enter Invite Key</strong> above.
+                  </p>
+                </div>
               </div>
+            ) : (
+              <form className="qa-apply-form" onSubmit={handleSubmitApplication}>
+                <div className="qa-apply-grid-2">
+                  <label className="qa-field">
+                    <span className="qa-field-label">
+                      Contact Username <span className="qa-req">*</span>{" "}
+                      <span className="qa-field-hint">(Discord / Fluxer / GitHub handle)</span>
+                    </span>
+                    <input
+                      type="text"
+                      className="input qa-control"
+                      maxLength={64}
+                      required
+                      disabled={submittingApplication}
+                      placeholder="e.g. @yourhandle on Discord, Fluxer, or GitHub"
+                      value={applyContact}
+                      onChange={(e) => {
+                        setApplyContact(e.target.value);
+                        if (applyError) setApplyError(null);
+                      }}
+                    />
+                  </label>
+
+                  <label className="qa-field">
+                    <span className="qa-field-label">
+                      Desired Display Name <span className="qa-req">*</span>
+                    </span>
+                    <input
+                      type="text"
+                      className="input qa-control"
+                      maxLength={40}
+                      required
+                      disabled={submittingApplication}
+                      placeholder="Name shown on QA reports (2–40 chars)"
+                      value={applyDesiredName}
+                      onChange={(e) => {
+                        setApplyDesiredName(e.target.value);
+                        if (applyError) setApplyError(null);
+                      }}
+                    />
+                  </label>
+                </div>
+
+                <div className="qa-grid-3">
+                  <label className="qa-field">
+                    <span className="qa-field-label">Builds tested</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={999999}
+                      step={1}
+                      className="input qa-control mono"
+                      disabled={submittingApplication}
+                      value={applyBuildsTested}
+                      onChange={(e) => setApplyBuildsTested(e.target.value)}
+                    />
+                  </label>
+
+                  <label className="qa-field">
+                    <span className="qa-field-label">Test runs completed</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={999999}
+                      step={1}
+                      className="input qa-control mono"
+                      disabled={submittingApplication}
+                      value={applyTestsRun}
+                      onChange={(e) => setApplyTestsRun(e.target.value)}
+                    />
+                  </label>
+
+                  <label className="qa-field">
+                    <span className="qa-field-label">PortWatch reports uploaded</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={999999}
+                      step={1}
+                      className="input qa-control mono"
+                      disabled={submittingApplication}
+                      value={applyPortwatchReports}
+                      onChange={(e) => setApplyPortwatchReports(e.target.value)}
+                    />
+                  </label>
+                </div>
+
+                <div className="qa-apply-bool-row">
+                  <span className="qa-field-label">Have you ever run MiniVI before?</span>
+                  <div className="qa-yesno-group" role="radiogroup" aria-label="Have you ever run MiniVI before?">
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={applyHasRunMiniVi}
+                      disabled={submittingApplication}
+                      className={`qa-yesno-btn ${applyHasRunMiniVi ? "active" : ""}`}
+                      onClick={() => setApplyHasRunMiniVi(true)}
+                    >
+                      Yes
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={!applyHasRunMiniVi}
+                      disabled={submittingApplication}
+                      className={`qa-yesno-btn ${!applyHasRunMiniVi ? "active" : ""}`}
+                      onClick={() => setApplyHasRunMiniVi(false)}
+                    >
+                      No
+                    </button>
+                  </div>
+                </div>
+
+                <label className="qa-field">
+                  <span className="qa-field-label">
+                    Why do you want to become a tester? <span className="qa-req">*</span>{" "}
+                    <span className="qa-field-hint mono">
+                      ({applyReasonTrimmed.length}/1500, min 10)
+                    </span>
+                  </span>
+                  <textarea
+                    className="qa-textarea"
+                    rows={4}
+                    maxLength={1500}
+                    required
+                    disabled={submittingApplication}
+                    placeholder="Share your testing experience, what hardware/scenarios you can test, and how you can help evaluate MiniVI v2.0..."
+                    value={applyReason}
+                    onChange={(e) => {
+                      setApplyReason(e.target.value);
+                      if (applyError) setApplyError(null);
+                    }}
+                  />
+                </label>
+
+                <div className="qa-apply-hw-note">
+                  <ShieldCheck size={13} />
+                  <span>
+                    Your GPU/RAM/OS specs (
+                    <span className="mono">
+                      {hardware.gpu.name} · {vramGb} GB · {hardware.system_ram_gb_label} ·{" "}
+                      {hardware.os_name.replace(/\s*\(Build\s+\d+\)/i, "")}
+                    </span>
+                    ) are attached automatically so we can balance hardware coverage.
+                  </span>
+                </div>
+
+                {applyError && (
+                  <div className="tester-alert error" role="alert">
+                    <AlertCircle size={14} />
+                    <span>{applyError}</span>
+                  </div>
+                )}
+
+                <div className="qa-apply-actions">
+                  <button
+                    type="submit"
+                    className="btn btn-primary"
+                    disabled={!canSubmitApplication}
+                  >
+                    <Send size={13} />
+                    <span>{submittingApplication ? "Submitting..." : "Submit Application"}</span>
+                  </button>
+                </div>
+              </form>
             )}
           </div>
         )}

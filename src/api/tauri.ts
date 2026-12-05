@@ -37,6 +37,8 @@ import type {
   SourceBuildProgress,
   SourceCommitInfo,
   TelemetryPreview,
+  TesterApplicationInput,
+  TesterApplicationResult,
   TesterFeedbackInput,
   TesterFeedbackSubmitResult,
   TesterMyReportsResult,
@@ -216,6 +218,8 @@ export const api = {
     invoke<LauncherConfig>("set_tester_show_name_default", { showName }),
   updateTesterName: (name: string) =>
     invoke<LauncherConfig>("update_tester_name", { name }),
+  submitTesterApplication: (input: TesterApplicationInput) =>
+    invoke<TesterApplicationResult>("submit_tester_application", { input }),
   fetchPublicQaFeed: () => invoke<PublicQaFeedResult>("fetch_public_qa_feed"),
   listFeedbackLogChoices: () => invoke<FeedbackLogChoice[]>("list_feedback_log_choices"),
   submitTesterFeedback: (input: TesterFeedbackInput) =>

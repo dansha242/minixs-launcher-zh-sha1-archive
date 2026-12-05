@@ -98,6 +98,7 @@ export default function App() {
 
   const [labRuns, setLabRuns] = useState<LabRunRecord[]>([]);
   const [focusedLabRunId, setFocusedLabRunId] = useState<string | null>(null);
+  const [autoOpenTesterApp, setAutoOpenTesterApp] = useState(false);
   const [labRunReady, setLabRunReady] = useState<LabRunReadyEvent | null>(null);
   const [presentMonStatus, setPresentMonStatus] = useState<PresentMonStatus | null>(null);
   const [presentMonRecording, setPresentMonRecording] = useState<PresentMonRecordingState>({
@@ -1314,6 +1315,10 @@ export default function App() {
               onOpenWhatsNew={handleOpenWhatsNew}
               onDismissColdLaunchNotice={handleDismissColdLaunchNotice}
               isVerifiedTester={isVerifiedTester}
+              onApplyForTester={() => {
+                setAutoOpenTesterApp(true);
+                setActiveTab("tester");
+              }}
             />
           )}
 
@@ -1659,6 +1664,9 @@ export default function App() {
             <TesterFeedbackView
               testerName={testerName}
               testerShowNameDefault={Boolean(state.config.tester_show_name_default)}
+              appliedApplicationId={state.config.tester_application_id ?? null}
+              autoOpenApplication={autoOpenTesterApp}
+              onConsumeAutoOpenApplication={() => setAutoOpenTesterApp(false)}
               hardware={state.hardware}
               activeBuildVersion={activeBuild?.version ?? null}
               activeProfileId={state.config.active_profile_id}
@@ -1686,6 +1694,24 @@ export default function App() {
                 const config = await api.updateTesterName(name);
                 setState((prev) => (prev ? { ...prev, config } : prev));
                 showToast("Display name updated.");
+              }}
+              onSubmitTesterApplication={async (input) => {
+                const res = await api.submitTesterApplication(input);
+                if (res.ok) {
+                  setState((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          config: {
+                            ...prev.config,
+                            tester_application_id: res.id ?? 0,
+                          },
+                        }
+                      : prev
+                  );
+                  showToast("Tester application submitted — pending review.");
+                }
+                return res;
               }}
               onSaveShowNameDefault={async (showName) => {
                 const config = await api.setTesterShowNameDefault(showName);

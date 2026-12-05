@@ -69,14 +69,16 @@ use crate::screenshots::{
 };
 use crate::telemetry::{
     assemble_perf_log_source, build_perf_log_report_payload, build_telemetry_preview,
-    build_tester_feedback_payload_with_selected, canonical_perf_log_key, classify_exit_status,
-    dispatch_telemetry_ping, ensure_telemetry_install_id, extract_crash_diagnostics,
-    extract_lab_run_metadata, extract_selected_log_metadata, fetch_my_tester_reports_remote,
-    fetch_online_count, fetch_public_qa_feed_remote, generate_uuid_v4, send_telemetry_ping,
-    should_poll_standalone_online, submit_tester_feedback_remote, update_tester_name_remote,
-    upload_performance_log_report, verify_tester_key_remote, FeedbackLogChoice,
-    PerfLogPromptCandidate, PublicQaFeedResult, SelectedRunMetadata, SharePerfLogResult,
-    TelemetryEventKind, TelemetryPreview, TesterFeedbackInput, TesterFeedbackSubmitResult,
+    build_tester_application_payload, build_tester_feedback_payload_with_selected,
+    canonical_perf_log_key, classify_exit_status, dispatch_telemetry_ping,
+    ensure_telemetry_install_id, extract_crash_diagnostics, extract_lab_run_metadata,
+    extract_selected_log_metadata, fetch_my_tester_reports_remote, fetch_online_count,
+    fetch_public_qa_feed_remote, generate_uuid_v4, send_telemetry_ping,
+    should_poll_standalone_online, submit_tester_application_remote, submit_tester_feedback_remote,
+    update_tester_name_remote, upload_performance_log_report, verify_tester_key_remote,
+    FeedbackLogChoice, PerfLogPromptCandidate, PublicQaFeedResult, SelectedRunMetadata,
+    SharePerfLogResult, TelemetryEventKind, TelemetryPreview, TesterApplicationInput,
+    TesterApplicationResult, TesterFeedbackInput, TesterFeedbackSubmitResult,
     TesterMyReportsResult, TesterVerifyResult, ONLINE_POLL_INTERVAL_SECS,
     TELEMETRY_HEARTBEAT_INTERVAL_SECS,
 };
@@ -1801,6 +1803,42 @@ async fn update_tester_name(
 }
 
 #[tauri::command]
+async fn submit_tester_application(
+    input: TesterApplicationInput,
+    state: State<'_, AppState>,
+) -> Result<TesterApplicationResult, String> {
+    let cfg_snapshot = {
+        let mut cfg = state.config.lock().await;
+        if cfg.telemetry_install_id.trim().is_empty() {
+            ensure_telemetry_install_id(&mut cfg);
+            let _ = save_config_to(&config_file_path(), &cfg);
+        }
+        cfg.clone()
+    };
+
+    let sanitize_ctx = build_sanitize_context(&cfg_snapshot);
+    let payload = build_tester_application_payload(
+        &cfg_snapshot,
+        &state.hardware,
+        env!("CARGO_PKG_VERSION"),
+        &input,
+        &sanitize_ctx,
+    )?;
+
+    let res = submit_tester_application_remote(&cfg_snapshot, env!("CARGO_PKG_VERSION"), &payload)
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+
+    if res.ok {
+        let mut cfg = state.config.lock().await;
+        cfg.tester_application_id = Some(res.id.unwrap_or(0));
+        let _ = save_config_to(&config_file_path(), &cfg);
+    }
+
+    Ok(res)
+}
+
+#[tauri::command]
 async fn fetch_public_qa_feed(state: State<'_, AppState>) -> Result<PublicQaFeedResult, String> {
     let cfg_snapshot = state.config.lock().await.clone();
     fetch_public_qa_feed_remote(&cfg_snapshot, env!("CARGO_PKG_VERSION"))
@@ -2590,6 +2628,7 @@ pub fn run() {
             clear_tester_key,
             set_tester_show_name_default,
             update_tester_name,
+            submit_tester_application,
             fetch_public_qa_feed,
             list_feedback_log_choices,
             submit_tester_feedback,

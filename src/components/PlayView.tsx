@@ -4,7 +4,6 @@ import {
   AlertTriangle,
   ArrowUpCircle,
   Camera,
-  Check,
   ChevronDown,
   ChevronRight,
   Download,
@@ -13,6 +12,7 @@ import {
   FolderOpen,
   Info,
   Play,
+  ShieldCheck,
   Sparkles,
   Square,
   Trash2,
@@ -93,6 +93,7 @@ interface PlayViewProps {
   onOpenWhatsNew: (tab?: "launcher" | "minivi") => void;
   onDismissColdLaunchNotice: (version: string) => void;
   isVerifiedTester: boolean;
+  onApplyForTester: () => void;
 }
 
 function statusMeta(
@@ -151,7 +152,7 @@ export function PlayView({
   onRefreshToolchain,
   onOpenExternalUrl,
   onNavigate,
-  presentMonStatus,
+  presentMonStatus: _presentMonStatus,
   presentMonRecording,
   togglingPresentMon,
   onStartPresentMon,
@@ -163,6 +164,7 @@ export function PlayView({
   onOpenWhatsNew,
   onDismissColdLaunchNotice,
   isVerifiedTester,
+  onApplyForTester,
 }: PlayViewProps) {
   const [paneMode, setPaneMode] = useState<"releases" | "source">("releases");
   const [selectedTag, setSelectedTag] = useState<string>("");
@@ -172,7 +174,7 @@ export function PlayView({
   const [preflightExpanded, setPreflightExpanded] = useState(false);
   const [buildsExpanded, setBuildsExpanded] = useState(false);
   const [versionPickerOpen, setVersionPickerOpen] = useState(false);
-  const [labNoticeCompact, setLabNoticeCompact] = useState(false);
+  const [dismissedV2Notice, setDismissedV2Notice] = useState(false);
   const [dismissedColdNoticeFor, setDismissedColdNoticeFor] = useState<string | null>(null);
   const [dontShowColdForVersion, setDontShowColdForVersion] = useState(false);
   const [dismissedCommitWarn, setDismissedCommitWarn] = useState(false);
@@ -197,10 +199,6 @@ export function PlayView({
 
   const lowCommitWarning =
     preflight.items.find((i) => i.id === "windows_commit" && i.status === "warning") ?? null;
-
-  const isLabPresetActive =
-    config.active_profile_id === "portwatch-lab" ||
-    config.active_profile_id === "portwatch-lab-rt";
 
   const isBusy =
     processStatus.phase === "running" ||
@@ -690,120 +688,72 @@ export function PlayView({
         </div>
       )}
 
-      {/* High-Visibility Green Notice Banner: PortWatch Lab Testing & Reporting Guide */}
-      <div className="lab-notice-wrap">
-        <section
-          className={`lab-notice-banner ${labNoticeCompact ? "compact" : ""}`}
-          aria-label="PortWatch Lab Testing Notice"
-        >
-          <div className="lab-notice-head">
-            <div className="lab-notice-title-block">
-              <div className="lab-notice-title-row">
-                <FlaskConical size={22} strokeWidth={1.9} className="lab-notice-icon" />
-                <span className="lab-notice-tag mono">PORTWATCH LAB · TESTERS NEEDED</span>
-                <strong className="lab-notice-title">
-                  {isLabPresetActive
-                    ? config.active_profile_id === "portwatch-lab-rt"
-                      ? "PortWatch Lab (RT On) active — play 5m+, then copy your results in Lab Runs"
-                      : "PortWatch Lab preset active — play 5m+, then copy your results in Lab Runs"
-                    : "Help Benchmark MiniVI — Test With the Lab Preset & Submit to PortWatch Lab!"}
+      {/* MiniVI v2.0 Development Notice Banner */}
+      {!dismissedV2Notice && (
+        <div className="v2-dev-notice-wrap">
+          <section
+            className="v2-dev-notice-banner"
+            role="status"
+            aria-label="MiniVI v2.0 Development Notice"
+          >
+            <div className="v2-dev-notice-main">
+              <div className="v2-dev-notice-head">
+                <span className="v2-dev-notice-tag mono">
+                  {isVerifiedTester ? (
+                    <>
+                      <ShieldCheck size={12} strokeWidth={2} />
+                      <span>MINIVI V2.0 · EARLY ACCESS</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles size={12} strokeWidth={2} />
+                      <span>MINIVI V2.0 · IN DEVELOPMENT</span>
+                    </>
+                  )}
+                </span>
+                <strong className="v2-dev-notice-title">
+                  MiniVI v2.0 is in development — there won&apos;t be regular updates for a few days
+                  while we build and test a major new version.
                 </strong>
               </div>
-              {!labNoticeCompact && !isLabPresetActive && (
-                <p className="lab-notice-subtitle">
-                  Every new MiniVI update needs community benchmarks across GPUs. One quick Lab run
-                  automatically captures PresentMon FPS, VRAM/RAM, and 4K evidence for PortWatch Lab.
+              {isVerifiedTester && (
+                <p className="v2-dev-notice-sub">
+                  You already have early access to v2.0 pre-release builds in the version picker
+                  below — report findings anytime in <strong>QA &amp; Feedback</strong>.
                 </p>
               )}
             </div>
-
-            <div className="lab-notice-actions">
-              {isLabPresetActive ? (
-                <span className="lab-notice-active-pill">
-                  <Check size={14} strokeWidth={2.2} />
-                  <span>Lab Preset Active</span>
-                </span>
+            <div className="v2-dev-notice-actions">
+              {isVerifiedTester ? (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => onNavigate("tester")}
+                >
+                  Open QA &amp; Feedback
+                </button>
               ) : (
-                <>
-                  <button
-                    type="button"
-                    className="btn btn-ok lab-notice-cta"
-                    disabled={isBusy}
-                    onClick={() => onSelectProfile("portwatch-lab")}
-                  >
-                    Use Lab Preset
-                  </button>
-                  <button
-                    type="button"
-                    className="btn lab-notice-cta"
-                    disabled={isBusy}
-                    onClick={() => onSelectProfile("portwatch-lab-rt")}
-                  >
-                    Use Lab (RT On)
-                  </button>
-                </>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={onApplyForTester}
+                >
+                  Apply to become a tester
+                </button>
               )}
-              <button type="button" className="btn lab-notice-cta" onClick={() => onNavigate("lab")}>
-                Open Lab Runs
-              </button>
               <button
                 type="button"
-                className="btn btn-ghost"
-                onClick={() => setLabNoticeCompact((v) => !v)}
+                className="icon-btn"
+                onClick={() => setDismissedV2Notice(true)}
+                title="Dismiss notice"
+                aria-label="Dismiss MiniVI v2.0 development notice"
               >
-                {labNoticeCompact ? "Expand" : "Minimize"}
+                <X size={14} />
               </button>
             </div>
-          </div>
-
-          {!labNoticeCompact && (
-            <div className="lab-notice-steps">
-              <div className="lab-notice-step">
-                <span className="lab-step-num mono">1</span>
-                <span>
-                  <strong>Launch with a Lab preset:</strong> Pick{" "}
-                  <strong>PortWatch Lab Report</strong> (or <strong>RT On</strong>) below so the
-                  standardized 1440p &rarr; 4K Quality, FG Off, F3 overlay settings are applied and
-                  logged automatically.
-                </span>
-              </div>
-              <div className="lab-notice-step">
-                <span className="lab-step-num mono">2</span>
-                <span>
-                  <strong>Capture evidence once in-world:</strong> Wait until you&apos;re loaded
-                  into the game world, then press <strong className="mono">F9</strong> (or click{" "}
-                  <strong>Start Capture</strong>) to record a clean 60s+ PresentMon CSV, and press{" "}
-                  <strong className="mono">F12</strong> for a 4K screenshot.{" "}
-                  <button
-                    type="button"
-                    className={`lab-inline-pill ${
-                      presentMonStatus?.binary_path && presentMonStatus?.etw_ready ? "ok" : ""
-                    }`}
-                    onClick={() => onNavigate("settings")}
-                    title={
-                      presentMonStatus?.status_note ??
-                      "Configure PresentMon capture in Settings"
-                    }
-                  >
-                    {presentMonStatus?.binary_path && presentMonStatus?.etw_ready
-                      ? "Silent ETW Ready"
-                      : "Setup PresentMon"}
-                  </button>
-                </span>
-              </div>
-              <div className="lab-notice-step">
-                <span className="lab-step-num mono">3</span>
-                <span>
-                  <strong>Copy to PortWatch Lab:</strong> After exiting, open{" "}
-                  <strong>Lab Runs</strong> in the left sidebar — hardware, FPS, frametimes, peak
-                  VRAM/RAM, and stability are pre-filled with <strong>1-click Copy</strong> on every
-                  field and <strong>Copy Objective Report</strong> for PortWatch Lab.
-                </span>
-              </div>
-            </div>
-          )}
-        </section>
-      </div>
+          </section>
+        </div>
+      )}
 
       {/* Editorial Full-Bleed Launcher Cover */}
       <section className="play-cover">

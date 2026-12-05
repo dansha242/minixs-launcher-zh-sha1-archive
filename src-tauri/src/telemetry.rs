@@ -1417,6 +1417,7 @@ pub fn normalize_telemetry_base_url(endpoint: &str) -> Option<String> {
         .or_else(|| trimmed.strip_suffix("/tester/feedback"))
         .or_else(|| trimmed.strip_suffix("/tester/my-reports"))
         .or_else(|| trimmed.strip_suffix("/tester/profile"))
+        .or_else(|| trimmed.strip_suffix("/tester/apply"))
         .or_else(|| trimmed.strip_suffix("/tester/public-feed"))
         .unwrap_or(trimmed);
     Some(base.trim_end_matches('/').to_owned())
@@ -2064,6 +2065,188 @@ pub fn format_tester_api_error(status_code: u16, body: &str) -> String {
 
 pub const TESTER_NAME_MIN_CHARS: usize = 2;
 pub const TESTER_NAME_MAX_CHARS: usize = 40;
+pub const TESTER_APPLY_HANDLE_MIN_CHARS: usize = 2;
+pub const TESTER_APPLY_HANDLE_MAX_CHARS: usize = 64;
+pub const TESTER_APPLY_REASON_MIN_CHARS: usize = 10;
+pub const TESTER_APPLY_REASON_MAX_CHARS: usize = 1500;
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TesterApplicationInput {
+    pub contact_handle: String,
+    pub desired_name: String,
+    pub builds_tested: u32,
+    pub tests_run: u32,
+    pub portwatch_reports: u32,
+    pub has_run_minivi: bool,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TesterApplicationPayload {
+    pub contact_handle: String,
+    pub desired_name: String,
+    pub builds_tested: u32,
+    pub tests_run: u32,
+    pub portwatch_reports: u32,
+    pub has_run_minivi: bool,
+    pub reason: String,
+    pub gpu: String,
+    pub vram_gb: u64,
+    pub ram_gb: u64,
+    pub cpu: String,
+    pub os: String,
+    pub launcher_version: String,
+    pub install_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TesterApplicationResult {
+    pub ok: bool,
+    pub id: Option<u64>,
+    pub status: Option<String>,
+    pub error: Option<String>,
+}
+
+/// Validates and builds the `POST /tester/apply` payload, automatically attaching non-sensitive
+/// hardware specs (`gpu`, `vram_gb`, `ram_gb`, `cpu`, `os`), `launcher_version`, and `install_id`.
+pub fn build_tester_application_payload(
+    cfg: &LauncherConfig,
+    hw: &HardwareInfo,
+    app_version: &str,
+    input: &TesterApplicationInput,
+    sanitize_ctx: &SanitizeContext,
+) -> Result<TesterApplicationPayload, String> {
+    let contact_handle = sanitize_text(input.contact_handle.trim(), sanitize_ctx)
+        .trim()
+        .to_owned();
+    let handle_len = contact_handle.chars().count();
+    if handle_len < TESTER_APPLY_HANDLE_MIN_CHARS {
+        return Err(format!(
+            "Contact username must be at least {TESTER_APPLY_HANDLE_MIN_CHARS} characters."
+        ));
+    }
+    if handle_len > TESTER_APPLY_HANDLE_MAX_CHARS {
+        return Err(format!(
+            "Contact username must be {TESTER_APPLY_HANDLE_MAX_CHARS} characters or fewer."
+        ));
+    }
+
+    let desired_name = sanitize_text(input.desired_name.trim(), sanitize_ctx)
+        .trim()
+        .to_owned();
+    let name_len = desired_name.chars().count();
+    if name_len < TESTER_NAME_MIN_CHARS {
+        return Err(format!(
+            "Desired display name must be at least {TESTER_NAME_MIN_CHARS} characters."
+        ));
+    }
+    if name_len > TESTER_NAME_MAX_CHARS {
+        return Err(format!(
+            "Desired display name must be {TESTER_NAME_MAX_CHARS} characters or fewer."
+        ));
+    }
+
+    let reason = sanitize_text(input.reason.trim(), sanitize_ctx)
+        .trim()
+        .to_owned();
+    let reason_len = reason.chars().count();
+    if reason_len < TESTER_APPLY_REASON_MIN_CHARS {
+        return Err(format!(
+            "Please explain why you want to become a tester (at least {TESTER_APPLY_REASON_MIN_CHARS} characters)."
+        ));
+    }
+    if reason_len > TESTER_APPLY_REASON_MAX_CHARS {
+        return Err(format!(
+            "Application reason must be {TESTER_APPLY_REASON_MAX_CHARS} characters or fewer."
+        ));
+    }
+
+    let gpu = sanitize_telemetry_field(&hw.gpu.name, 96);
+    let cpu = sanitize_telemetry_field(&hw.cpu_name, 96);
+    let vram_gb = ((hw.gpu.vram_mb as f64) / 1024.0).round() as u64;
+    let ram_gb = ((hw.system_ram_mb as f64) / 1024.0).round() as u64;
+    let install_id = sanitize_telemetry_field(&cfg.telemetry_install_id, 64);
+
+    Ok(TesterApplicationPayload {
+        contact_handle,
+        desired_name,
+        builds_tested: input.builds_tested,
+        tests_run: input.tests_run,
+        portwatch_reports: input.portwatch_reports,
+        has_run_minivi: input.has_run_minivi,
+        reason,
+        gpu: if gpu.is_empty() {
+            "Unknown GPU".to_owned()
+        } else {
+            gpu
+        },
+        vram_gb,
+        ram_gb,
+        cpu: if cpu.is_empty() {
+            "Unknown CPU".to_owned()
+        } else {
+            cpu
+        },
+        os: short_os_label(hw),
+        launcher_version: sanitize_telemetry_field(app_version, 24),
+        install_id,
+    })
+}
+
+pub fn parse_tester_application_response(status_code: u16, body: &str) -> TesterApplicationResult {
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(body) {
+        let ok = (200..300).contains(&status_code)
+            && v.get("ok").and_then(|b| b.as_bool()).unwrap_or(false);
+        if ok {
+            let id = v.get("id").and_then(|n| n.as_u64());
+            let status = v
+                .get("status")
+                .and_then(|s| s.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .or_else(|| Some("pending".to_owned()));
+            return TesterApplicationResult {
+                ok: true,
+                id,
+                status,
+                error: None,
+            };
+        }
+    }
+
+    let parsed_code = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| {
+            v.get("error")
+                .or_else(|| v.get("message"))
+                .and_then(|e| e.as_str())
+                .map(str::to_owned)
+        });
+    let detail = parsed_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("");
+    let error = match (status_code, detail) {
+        (_, "rate_limited") | (429, _) => {
+            "Too many applications submitted recently (HTTP 429). Please wait before trying again."
+                .to_owned()
+        }
+        (_, "already_applied") | (_, "duplicate_application") => {
+            "An application from this launcher install or username is already pending review."
+                .to_owned()
+        }
+        _ => format_tester_api_error(status_code, body),
+    };
+
+    TesterApplicationResult {
+        ok: false,
+        id: None,
+        status: None,
+        error: Some(error),
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TesterProfileUpdateResult {
@@ -2855,6 +3038,32 @@ pub async fn submit_tester_feedback_remote(
         log_attached,
         log_trimmed,
     ))
+}
+
+/// Calls `POST {base}/tester/apply` with the validated tester application payload (10s timeout,
+/// strictly on-demand, no auth header required).
+pub async fn submit_tester_application_remote(
+    cfg: &LauncherConfig,
+    app_version: &str,
+    payload: &TesterApplicationPayload,
+) -> anyhow::Result<TesterApplicationResult> {
+    let url = resolve_tester_endpoint_url(cfg, "tester/apply").ok_or_else(|| {
+        anyhow::anyhow!("Telemetry endpoint URL is not configured (must start with https://).")
+    })?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(TESTER_API_TIMEOUT_SECS))
+        .user_agent(format!("MiniVI-Launcher/{app_version}"))
+        .build()?;
+
+    let resp = client
+        .post(&url)
+        .json(payload)
+        .send()
+        .await
+        .map_err(|e| anyhow::anyhow!("Could not reach tester application server: {e}"))?;
+    let status_code = resp.status().as_u16();
+    let body = resp.text().await.unwrap_or_default();
+    Ok(parse_tester_application_response(status_code, &body))
 }
 
 /// Calls `PATCH {base}/tester/profile` with header `X-Tester-Key` and `{ "tester_name": ... }`
@@ -4078,5 +4287,132 @@ mod tests {
             .as_deref()
             .unwrap_or("")
             .contains("revoked"));
+    }
+
+    #[test]
+    fn submit_tester_application_validates_builds_payload_and_parses_responses() {
+        let mut cfg = LauncherConfig::default();
+        ensure_telemetry_install_id(&mut cfg);
+        cfg.telemetry_endpoint_url =
+            Some("https://minivi-launcher-telemetry.example.workers.dev/tester/apply/".to_owned());
+        assert_eq!(
+            resolve_tester_endpoint_url(&cfg, "tester/apply").as_deref(),
+            Some("https://minivi-launcher-telemetry.example.workers.dev/tester/apply")
+        );
+
+        let hw = sample_hw();
+        let sanitize_ctx = SanitizeContext {
+            username: Some("Alice".to_owned()),
+            title_dir: Some(r"D:\SecretGames\Title".to_owned()),
+            victory_dir: None,
+            extra_terms: Vec::new(),
+        };
+
+        let valid_input = TesterApplicationInput {
+            contact_handle: "  @alice_dev  ".to_owned(),
+            desired_name: "  AliceLab  ".to_owned(),
+            builds_tested: 7,
+            tests_run: 24,
+            portwatch_reports: 5,
+            has_run_minivi: true,
+            reason: "  I test daily on RTX 4060 Ti and log frame pacing from C:\\Users\\Alice\\logs  "
+                .to_owned(),
+        };
+
+        // 1. Validation failures
+        let mut bad = valid_input.clone();
+        bad.contact_handle = "a".to_owned();
+        assert!(build_tester_application_payload(&cfg, &hw, "0.1.48", &bad, &sanitize_ctx).is_err());
+
+        let mut bad = valid_input.clone();
+        bad.contact_handle = "u".repeat(65);
+        assert!(build_tester_application_payload(&cfg, &hw, "0.1.48", &bad, &sanitize_ctx).is_err());
+
+        let mut bad = valid_input.clone();
+        bad.desired_name = "x".to_owned();
+        assert!(build_tester_application_payload(&cfg, &hw, "0.1.48", &bad, &sanitize_ctx).is_err());
+
+        let mut bad = valid_input.clone();
+        bad.desired_name = "n".repeat(41);
+        assert!(build_tester_application_payload(&cfg, &hw, "0.1.48", &bad, &sanitize_ctx).is_err());
+
+        let mut bad = valid_input.clone();
+        bad.reason = "too short".to_owned();
+        assert!(build_tester_application_payload(&cfg, &hw, "0.1.48", &bad, &sanitize_ctx).is_err());
+
+        let mut bad = valid_input.clone();
+        bad.reason = "r".repeat(1501);
+        assert!(build_tester_application_payload(&cfg, &hw, "0.1.48", &bad, &sanitize_ctx).is_err());
+
+        // 2. Valid payload building & auto-populated hardware/install metadata
+        let payload =
+            build_tester_application_payload(&cfg, &hw, "0.1.48", &valid_input, &sanitize_ctx)
+                .expect("valid tester application payload");
+        assert_eq!(payload.contact_handle, "@alice_dev");
+        assert_eq!(payload.desired_name, "AliceLab");
+        assert_eq!(payload.builds_tested, 7);
+        assert_eq!(payload.tests_run, 24);
+        assert_eq!(payload.portwatch_reports, 5);
+        assert!(payload.has_run_minivi);
+        assert!(!payload.reason.contains("C:\\Users\\Alice"));
+        assert_eq!(payload.gpu, "NVIDIA GeForce RTX 4060 Ti");
+        assert_eq!(payload.vram_gb, 8);
+        assert_eq!(payload.ram_gb, 32);
+        assert_eq!(payload.cpu, "Intel Core i7-13700F");
+        assert_eq!(payload.os, "Windows 11 (26100)");
+        assert_eq!(payload.launcher_version, "0.1.48");
+        assert_eq!(payload.install_id, cfg.telemetry_install_id);
+
+        let serialized = serde_json::to_value(&payload).expect("json serialize");
+        for key in [
+            "contact_handle",
+            "desired_name",
+            "builds_tested",
+            "tests_run",
+            "portwatch_reports",
+            "has_run_minivi",
+            "reason",
+            "gpu",
+            "vram_gb",
+            "ram_gb",
+            "cpu",
+            "os",
+            "launcher_version",
+            "install_id",
+        ] {
+            assert!(serialized.get(key).is_some(), "missing JSON key {key}");
+        }
+
+        // 3. Response parsing: 200 ok, 429 rate_limited, 400 validation error
+        let ok = parse_tester_application_response(
+            200,
+            r#"{"ok":true,"id":42,"status":"pending"}"#,
+        );
+        assert!(ok.ok);
+        assert_eq!(ok.id, Some(42));
+        assert_eq!(ok.status.as_deref(), Some("pending"));
+        assert!(ok.error.is_none());
+
+        let rate_limited = parse_tester_application_response(
+            429,
+            r#"{"ok":false,"error":"rate_limited"}"#,
+        );
+        assert!(!rate_limited.ok);
+        assert!(rate_limited
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("429"));
+
+        let bad_req = parse_tester_application_response(
+            400,
+            r#"{"ok":false,"error":"reason must be at least 10 characters"}"#,
+        );
+        assert!(!bad_req.ok);
+        assert!(bad_req
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("reason must be at least 10 characters"));
     }
 }
