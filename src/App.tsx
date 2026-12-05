@@ -2,7 +2,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, Gamepad2, Keyboard, X } from "lucide-react";
 
 import { api } from "./api/tauri";
-import { findNewerStableMiniViRelease } from "./utils/updates";
+import {
+  filterVisibleMiniViReleases,
+  findNewerStableMiniViRelease,
+  pickRecommendedStableRelease,
+} from "./utils/updates";
 import { LabRunsView } from "./components/LabRunsView";
 import { LogsReportView } from "./components/LogsReportView";
 import { PlayView } from "./components/PlayView";
@@ -1080,12 +1084,14 @@ export default function App() {
   const activeBuild = state.config.builds.find(
     (b) => b.id === state.config.active_build_id
   );
-  const testerName = state.config.tester_key?.trim()
+  const isVerifiedTester = Boolean(state.config.tester_key?.trim());
+  const testerName = isVerifiedTester
     ? state.config.tester_name?.trim() || "Tester"
     : null;
   const isSourceBuild = activeBuild?.source === "source";
+  const visibleReleases = filterVisibleMiniViReleases(releases, isVerifiedTester);
   const miniViUpdateRelease = findNewerStableMiniViRelease(
-    releases,
+    visibleReleases,
     activeBuild ?? null,
     advisories
   );
@@ -1175,14 +1181,14 @@ export default function App() {
 
   const latestMiniViRelease =
     miniViUpdateRelease ??
-    releases.find((r) => activeBuild && r.tag_name === activeBuild.version) ??
-    releases[0] ??
+    visibleReleases.find((r) => activeBuild && r.tag_name === activeBuild.version) ??
+    pickRecommendedStableRelease(visibleReleases, advisories) ??
+    visibleReleases[0] ??
     null;
   const currentLauncherVerForSeen = latestLauncherRelease?.update_available
     ? latestLauncherRelease.latest_version
     : state.launcher_version;
-  const currentMiniViTagForSeen =
-    latestMiniViRelease?.tag_name ?? activeBuild?.version ?? null;
+  const currentMiniViTagForSeen = latestMiniViRelease?.tag_name ?? null;
   const hasUnreadLauncher =
     state.config.last_seen_launcher_version !== currentLauncherVerForSeen;
   const hasUnreadMiniVi = Boolean(
@@ -1307,6 +1313,7 @@ export default function App() {
               hasUnreadWhatsNew={hasUnreadWhatsNew}
               onOpenWhatsNew={handleOpenWhatsNew}
               onDismissColdLaunchNotice={handleDismissColdLaunchNotice}
+              isVerifiedTester={isVerifiedTester}
             />
           )}
 

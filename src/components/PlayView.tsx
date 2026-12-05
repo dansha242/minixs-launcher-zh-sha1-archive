@@ -22,7 +22,9 @@ import {
 import { PreloadProgressBar } from "./PreloadProgressBar";
 import {
   extractReleaseSummaryLine,
+  filterVisibleMiniViReleases,
   findNewerStableMiniViRelease,
+  pickRecommendedStableRelease,
 } from "../utils/updates";
 import type {
   BuildToolchainStatus,
@@ -90,6 +92,7 @@ interface PlayViewProps {
   hasUnreadWhatsNew: boolean;
   onOpenWhatsNew: (tab?: "launcher" | "minivi") => void;
   onDismissColdLaunchNotice: (version: string) => void;
+  isVerifiedTester: boolean;
 }
 
 function statusMeta(
@@ -159,6 +162,7 @@ export function PlayView({
   hasUnreadWhatsNew,
   onOpenWhatsNew,
   onDismissColdLaunchNotice,
+  isVerifiedTester,
 }: PlayViewProps) {
   const [paneMode, setPaneMode] = useState<"releases" | "source">("releases");
   const [selectedTag, setSelectedTag] = useState<string>("");
@@ -216,7 +220,7 @@ export function PlayView({
 
   // Merge live remote advisories (`advisories.json`) with release metadata so broken/recalled
   // builds or SHA-256 hashes can be flagged instantly without shipping a launcher update.
-  const effectiveReleases = releases.map((r) => {
+  const allReleasesWithAdvisories = releases.map((r) => {
     const remoteWarning = advisories?.recalled_builds?.[r.tag_name] ?? null;
     if (remoteWarning && !r.warning) {
       return { ...r, warning: remoteWarning };
@@ -224,18 +228,28 @@ export function PlayView({
     return r;
   });
 
-  const pinnedTag = advisories?.recommended_minivi_tag?.trim() || null;
-  const recommendedRelease =
-    (pinnedTag ? effectiveReleases.find((r) => r.tag_name === pinnedTag) : null) ??
-    effectiveReleases.find((r) => !r.prerelease && !r.warning) ??
-    effectiveReleases.find((r) => !r.prerelease) ??
+  // General public ONLY sees stable (!prerelease) releases; verified testers see both stable
+  // and tester pre-releases while `recommendedRelease` always stays anchored to stable.
+  const effectiveReleases = filterVisibleMiniViReleases(
+    allReleasesWithAdvisories,
+    isVerifiedTester
+  );
+
+  useEffect(() => {
+    if (selectedTag && !effectiveReleases.some((r) => r.tag_name === selectedTag)) {
+      setSelectedTag("");
+    }
+  }, [selectedTag, effectiveReleases]);
+
+  const recommendedRelease = pickRecommendedStableRelease(effectiveReleases, advisories);
+  const activeRelease =
+    effectiveReleases.find((r) => r.tag_name === selectedTag) ??
+    recommendedRelease ??
     effectiveReleases[0] ??
     null;
-  const activeRelease =
-    effectiveReleases.find((r) => r.tag_name === selectedTag) ?? recommendedRelease;
   const installedActiveRelease =
     activeBuild != null
-      ? effectiveReleases.find((r) => r.tag_name === activeBuild.version) ?? null
+      ? allReleasesWithAdvisories.find((r) => r.tag_name === activeBuild.version) ?? null
       : null;
 
   const activeShaWarning = (() => {
@@ -267,7 +281,7 @@ export function PlayView({
       : null;
 
   const miniViUpdateRelease = findNewerStableMiniViRelease(
-    releases,
+    effectiveReleases,
     activeBuild,
     advisories
   );
@@ -1310,7 +1324,7 @@ export function PlayView({
                             : r.warning
                             ? " (warning)"
                             : r.prerelease
-                            ? " (pre-release)"
+                            ? " (tester pre-release)"
                             : "";
                           return (
                             <option key={r.tag_name} value={r.tag_name}>

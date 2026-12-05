@@ -82,6 +82,35 @@ pub struct MiniViReleaseInfo {
     pub sha256_asset: Option<ReleaseAssetInfo>,
 }
 
+/// Filters MiniVI releases based on verified tester status:
+/// general public users only see stable (`!prerelease`) releases; verified testers see both
+/// stable and pre-release builds.
+#[allow(dead_code)]
+pub fn filter_releases_for_user(
+    releases: Vec<MiniViReleaseInfo>,
+    is_verified_tester: bool,
+) -> Vec<MiniViReleaseInfo> {
+    if is_verified_tester {
+        releases
+    } else {
+        releases.into_iter().filter(|r| !r.prerelease).collect()
+    }
+}
+
+/// Guards `install_release` so pre-release builds cannot be downloaded without a verified tester key.
+pub fn check_release_install_allowed(
+    release: &MiniViReleaseInfo,
+    tester_key: Option<&str>,
+) -> std::result::Result<(), String> {
+    if release.prerelease {
+        let has_key = tester_key.map(str::trim).is_some_and(|s| !s.is_empty());
+        if !has_key {
+            return Err("Pre-release builds require a verified tester key.".to_owned());
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SourceCommitInfo {
     pub sha: String,
@@ -3213,5 +3242,46 @@ mod tests {
                 .as_deref()
                 .is_some_and(|u| u.starts_with("https://github.com/Androtim/MiniVI-Launcher/releases/download/"))
         );
+    }
+
+    #[test]
+    fn prerelease_gate_hides_prereleases_for_public_and_blocks_install_without_tester_key() {
+        let mk = |tag: &str, prerelease: bool| MiniViReleaseInfo {
+            tag_name: tag.to_owned(),
+            name: tag.to_owned(),
+            body: String::new(),
+            published_at: "2026-12-06T00:00:00Z".to_owned(),
+            html_url: format!("https://github.com/Androtim/MiniVI/releases/tag/{tag}"),
+            prerelease,
+            warning: None,
+            exe_asset: None,
+            sha256_asset: None,
+        };
+        let alpha = mk("v2.0.0-alpha.1", true);
+        let stable = mk("v2026.12.05.01", false);
+        let all = vec![alpha.clone(), stable.clone()];
+
+        // General public (`is_verified_tester = false`) sees ONLY stable releases
+        let public_visible = filter_releases_for_user(all.clone(), false);
+        assert_eq!(public_visible.len(), 1);
+        assert_eq!(public_visible[0].tag_name, "v2026.12.05.01");
+        assert!(!public_visible[0].prerelease);
+
+        // Verified tester sees both stable and pre-release builds
+        let tester_visible = filter_releases_for_user(all, true);
+        assert_eq!(tester_visible.len(), 2);
+        assert!(tester_visible.iter().any(|r| r.tag_name == "v2.0.0-alpha.1" && r.prerelease));
+        assert!(tester_visible.iter().any(|r| r.tag_name == "v2026.12.05.01" && !r.prerelease));
+
+        // Backend install_release guard blocks prereleases without a non-empty tester_key
+        let err_none = check_release_install_allowed(&alpha, None).unwrap_err();
+        assert!(err_none.contains("verified tester key"));
+        assert!(check_release_install_allowed(&alpha, Some("   ")).is_err());
+
+        // Stable releases are allowed for everyone
+        assert!(check_release_install_allowed(&stable, None).is_ok());
+
+        // Verified tester with non-empty key can install prereleases
+        assert!(check_release_install_allowed(&alpha, Some("mvi_t_validtester123")).is_ok());
     }
 }

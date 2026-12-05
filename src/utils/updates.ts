@@ -38,8 +38,47 @@ export function isReleaseTagNewer(candidate: string, current: string): boolean {
 }
 
 /**
+ * Filters GitHub releases based on verified tester status:
+ * - General public (`isVerifiedTester === false`) ONLY sees stable (`!r.prerelease`) releases.
+ * - Verified testers (`isVerifiedTester === true`) see both stable and pre-release builds.
+ */
+export function filterVisibleMiniViReleases(
+  releases: MiniViReleaseInfo[],
+  isVerifiedTester: boolean
+): MiniViReleaseInfo[] {
+  if (isVerifiedTester) return releases;
+  return releases.filter((r) => !r.prerelease);
+}
+
+/**
+ * Picks the recommended stable (`!prerelease`) MiniVI release, honoring any pinned
+ * `advisories.recommended_minivi_tag` (when stable) and preferring non-warned stable builds.
+ * Never returns a pre-release build.
+ */
+export function pickRecommendedStableRelease(
+  releases: MiniViReleaseInfo[],
+  advisories: LauncherAdvisories | null
+): MiniViReleaseInfo | null {
+  const stable = releases
+    .filter((r) => !r.prerelease)
+    .map((r) => {
+      const remoteWarning = advisories?.recalled_builds?.[r.tag_name] ?? null;
+      return remoteWarning && !r.warning ? { ...r, warning: remoteWarning } : r;
+    });
+  if (stable.length === 0) return null;
+
+  const pinnedTag = advisories?.recommended_minivi_tag?.trim() || null;
+  return (
+    (pinnedTag ? stable.find((r) => r.tag_name === pinnedTag) : null) ??
+    stable.find((r) => !r.warning) ??
+    stable[0] ??
+    null
+  );
+}
+
+/**
  * Returns the recommended non-prerelease MiniVI GitHub release if it is newer than
- * the user's currently selected build (so returning testers see a clear update banner).
+ * the user's currently selected build (so returning users see a clear update banner).
  */
 export function findNewerStableMiniViRelease(
   releases: MiniViReleaseInfo[],
@@ -48,20 +87,7 @@ export function findNewerStableMiniViRelease(
 ): MiniViReleaseInfo | null {
   if (!activeBuild || releases.length === 0) return null;
 
-  const effective = releases.map((r) => {
-    const remoteWarning = advisories?.recalled_builds?.[r.tag_name] ?? null;
-    return remoteWarning && !r.warning ? { ...r, warning: remoteWarning } : r;
-  });
-
-  const pinnedTag = advisories?.recommended_minivi_tag?.trim() || null;
-  const candidate =
-    (pinnedTag
-      ? effective.find((r) => r.tag_name === pinnedTag && !r.prerelease)
-      : null) ??
-    effective.find((r) => !r.prerelease && !r.warning) ??
-    effective.find((r) => !r.prerelease) ??
-    null;
-
+  const candidate = pickRecommendedStableRelease(releases, advisories);
   if (!candidate) return null;
   if (candidate.tag_name === activeBuild.version) return null;
   if (!isReleaseTagNewer(candidate.tag_name, activeBuild.version)) return null;

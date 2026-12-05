@@ -44,7 +44,7 @@ use crate::logs::{
     analyze_log, filter_crashes_log_since, find_latest_crashes_log, list_victory_logs,
     read_log_for_analysis, read_log_tail, LogAnalysis, LogFileSummary,
 };
-use crate::preflight::{run_preflight_for_console, PreflightReport};
+use crate::preflight::{run_preflight_for_build, PreflightReport};
 use crate::presentmon::{
     download_presentmon_binary, get_presentmon_status as probe_presentmon_status,
     grant_perf_log_users_via_uac, PresentMonStatus,
@@ -80,11 +80,11 @@ use crate::telemetry::{
     ONLINE_POLL_INTERVAL_SECS, TELEMETRY_HEARTBEAT_INTERVAL_SECS,
 };
 use crate::updater::{
-    check_build_toolchain, check_launcher_update, fetch_minivi_releases, fetch_recent_commits,
-    fetch_remote_advisories, install_launcher_update, install_minivi_release,
-    is_self_update_in_progress, register_local_build, sync_and_build_from_source,
-    BuildToolchainStatus, LauncherAdvisories, LauncherUpdateInfo, MiniViReleaseInfo,
-    SourceCommitInfo,
+    check_build_toolchain, check_launcher_update, check_release_install_allowed,
+    fetch_minivi_releases, fetch_recent_commits, fetch_remote_advisories, install_launcher_update,
+    install_minivi_release, is_self_update_in_progress, register_local_build,
+    sync_and_build_from_source, BuildToolchainStatus, LauncherAdvisories, LauncherUpdateInfo,
+    MiniViReleaseInfo, SourceCommitInfo,
 };
 
 pub struct AppState {
@@ -164,10 +164,12 @@ fn build_sanitize_context(cfg: &LauncherConfig) -> SanitizeContext {
 }
 
 fn preflight_for_cfg(cfg: &LauncherConfig, hw: &HardwareInfo) -> PreflightReport {
-    run_preflight_for_console(
+    let active = cfg.active_build();
+    run_preflight_for_build(
         cfg.title_dir.as_deref(),
         cfg.title_exe.as_deref(),
-        cfg.active_build().map(|b| b.exe_path.as_str()),
+        active.map(|b| b.exe_path.as_str()),
+        active.map(|b| b.version.as_str()),
         hw,
         &cfg.launch_settings.console_profile,
     )
@@ -577,6 +579,9 @@ async fn install_release(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ConfigAndPreflight, String> {
+    let tester_key = state.config.lock().await.tester_key.clone();
+    check_release_install_allowed(&release, tester_key.as_deref())?;
+
     let installed = install_minivi_release(&app, &release)
         .await
         .map_err(|e| format!("{e:#}"))?;

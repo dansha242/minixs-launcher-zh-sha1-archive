@@ -251,6 +251,21 @@ pub fn build_virtual_memory_preflight_item(
     }
 }
 
+/// Minimum D3D12 Agility SDK minor version (`1.620.x`, `D3D12SDKVersion = 620`, `ID3D12Device15`)
+/// required by MiniVI v2.0 (`v2.*`) on both Windows 10 and Windows 11.
+pub const MINIVI_V2_MIN_AGILITY_SDK_VERSION: u32 = 620;
+
+/// Returns `true` when `build_version` is a MiniVI v2.x build (`v2.*` / `2.*`) that requires
+/// DirectX 12 Agility SDK `1.620+` on both Windows 10 and Windows 11.
+/// Strictly returns `false` for `v2026.*` (v1.x) builds.
+pub fn requires_agility_sdk_620(build_version: Option<&str>) -> bool {
+    let Some(raw) = build_version.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let lower = raw.to_ascii_lowercase();
+    lower.starts_with("v2.") || lower.starts_with("2.")
+}
+
 #[allow(dead_code)]
 pub fn run_preflight(
     title_dir: Option<&str>,
@@ -258,10 +273,11 @@ pub fn run_preflight(
     build_exe: Option<&str>,
     hw: &HardwareInfo,
 ) -> PreflightReport {
-    run_preflight_with_home_and_console(
+    run_preflight_with_home_console_and_version(
         title_dir,
         title_exe,
         build_exe,
+        None,
         hw,
         &victory_home_dir(),
         "series-x",
@@ -269,6 +285,7 @@ pub fn run_preflight(
     )
 }
 
+#[allow(dead_code)]
 pub fn run_preflight_for_console(
     title_dir: Option<&str>,
     title_exe: Option<&str>,
@@ -276,10 +293,22 @@ pub fn run_preflight_for_console(
     hw: &HardwareInfo,
     console_profile: &str,
 ) -> PreflightReport {
-    run_preflight_with_home_and_console(
+    run_preflight_for_build(title_dir, title_exe, build_exe, None, hw, console_profile)
+}
+
+pub fn run_preflight_for_build(
+    title_dir: Option<&str>,
+    title_exe: Option<&str>,
+    build_exe: Option<&str>,
+    build_version: Option<&str>,
+    hw: &HardwareInfo,
+    console_profile: &str,
+) -> PreflightReport {
+    run_preflight_with_home_console_and_version(
         title_dir,
         title_exe,
         build_exe,
+        build_version,
         hw,
         &victory_home_dir(),
         console_profile,
@@ -295,10 +324,11 @@ pub fn run_preflight_with_home(
     hw: &HardwareInfo,
     victory_home: &Path,
 ) -> PreflightReport {
-    run_preflight_with_home_and_console(
+    run_preflight_with_home_console_and_version(
         title_dir,
         title_exe,
         build_exe,
+        None,
         hw,
         victory_home,
         "series-x",
@@ -306,10 +336,34 @@ pub fn run_preflight_with_home(
     )
 }
 
+#[allow(dead_code)]
 pub fn run_preflight_with_home_and_console(
     title_dir: Option<&str>,
     title_exe: Option<&str>,
     build_exe: Option<&str>,
+    hw: &HardwareInfo,
+    victory_home: &Path,
+    console_profile: &str,
+    commit_info: Option<CommitMemoryInfo>,
+) -> PreflightReport {
+    run_preflight_with_home_console_and_version(
+        title_dir,
+        title_exe,
+        build_exe,
+        None,
+        hw,
+        victory_home,
+        console_profile,
+        commit_info,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn run_preflight_with_home_console_and_version(
+    title_dir: Option<&str>,
+    title_exe: Option<&str>,
+    build_exe: Option<&str>,
+    build_version: Option<&str>,
     hw: &HardwareInfo,
     victory_home: &Path,
     console_profile: &str,
@@ -477,23 +531,45 @@ pub fn run_preflight_with_home_and_console(
         items.push(build_virtual_memory_preflight_item(info, console_profile));
     }
 
-    // 3. D3D12 Agility SDK (Required on Windows 10, optional on Windows 11)
+    // 3. D3D12 Agility SDK (Required on Windows 10 for v1.x; >= 1.620 required on BOTH Windows 10
+    //    and Windows 11 for MiniVI v2.0 / `v2.*` builds)
+    let needs_agility_620 = requires_agility_sdk_620(build_version);
     let agility_path = build_dir.map(|d| d.join("D3D12").join("D3D12Core.dll"));
     match agility_path {
         Some(ref p) if p.is_file() => match validate_dll(p) {
             Ok(_) => {
-                let ver = read_agility_version(p)
-                    .map(|v| format!("Agility SDK 1.{v}"))
-                    .unwrap_or_else(|| "D3D12Core.dll present".to_owned());
-                items.push(PreflightItem {
-                    id: "d3d12_sdk".to_owned(),
-                    label: "D3D12 Agility SDK".to_owned(),
-                    status: CheckStatus::Ok,
-                    summary: format!("Installed ({ver})"),
-                    detail: "Microsoft's newer Direct3D 12 runtime is placed beside MiniVI.exe."
-                        .to_owned(),
-                    helper_action: Some("get-d3d12".to_owned()),
-                });
+                let detected_ver = read_agility_version(p);
+                if needs_agility_620
+                    && detected_ver.is_none_or(|v| v < MINIVI_V2_MIN_AGILITY_SDK_VERSION)
+                {
+                    let summary = match detected_ver {
+                        Some(v) => format!(
+                            "Agility SDK 1.{v} is older than 1.620 required by MiniVI v2.0"
+                        ),
+                        None => "Installed D3D12Core.dll could not be verified as Agility SDK 1.620+".to_owned(),
+                    };
+                    items.push(PreflightItem {
+                        id: "d3d12_sdk".to_owned(),
+                        label: "D3D12 Agility SDK".to_owned(),
+                        status: CheckStatus::Warning,
+                        summary,
+                        detail: "MiniVI v2.0 requires Agility SDK 1.620+ on Windows 10 and 11. Click Install/Repair to run MiniVI.exe get-d3d12.".to_owned(),
+                        helper_action: Some("get-d3d12".to_owned()),
+                    });
+                } else {
+                    let ver = detected_ver
+                        .map(|v| format!("Agility SDK 1.{v}"))
+                        .unwrap_or_else(|| "D3D12Core.dll present".to_owned());
+                    items.push(PreflightItem {
+                        id: "d3d12_sdk".to_owned(),
+                        label: "D3D12 Agility SDK".to_owned(),
+                        status: CheckStatus::Ok,
+                        summary: format!("Installed ({ver})"),
+                        detail: "Microsoft's newer Direct3D 12 runtime is placed beside MiniVI.exe."
+                            .to_owned(),
+                        helper_action: Some("get-d3d12".to_owned()),
+                    });
+                }
             }
             Err(err) => {
                 items.push(PreflightItem {
@@ -507,7 +583,16 @@ pub fn run_preflight_with_home_and_console(
             }
         },
         _ => {
-            if hw.is_windows_10 {
+            if needs_agility_620 {
+                items.push(PreflightItem {
+                    id: "d3d12_sdk".to_owned(),
+                    label: "D3D12 Agility SDK".to_owned(),
+                    status: CheckStatus::Warning,
+                    summary: "Agility SDK 1.620+ required for MiniVI v2.0".to_owned(),
+                    detail: "MiniVI v2.0 requires Agility SDK 1.620+ on Windows 10 and 11. Click Install/Repair to run MiniVI.exe get-d3d12.".to_owned(),
+                    helper_action: Some("get-d3d12".to_owned()),
+                });
+            } else if hw.is_windows_10 {
                 items.push(PreflightItem {
                     id: "d3d12_sdk".to_owned(),
                     label: "D3D12 Agility SDK".to_owned(),
@@ -905,5 +990,104 @@ mod tests {
             .find(|i| i.id == "windows_commit")
             .expect("windows_commit item present");
         assert_eq!(vm.status, CheckStatus::Warning);
+    }
+
+    #[test]
+    fn agility_sdk_620_required_for_v2_on_win11_but_optional_for_v2026() {
+        assert!(requires_agility_sdk_620(Some("v2.0.0-alpha.1")));
+        assert!(requires_agility_sdk_620(Some("v2.0.0")));
+        assert!(requires_agility_sdk_620(Some("2.1.0")));
+        assert!(!requires_agility_sdk_620(Some("v2026.12.05.01")));
+        assert!(!requires_agility_sdk_620(Some("v1.9.0")));
+        assert!(!requires_agility_sdk_620(None));
+
+        let build_dir = tempfile::tempdir().unwrap();
+        let build_exe = build_dir.path().join("MiniVI.exe");
+        std::fs::write(&build_exe, b"MZfakebuild").unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let win11_hw = sample_hw(false);
+
+        // 1. v2026.* on Windows 11 with missing D3D12Core.dll remains Optional
+        let r_v1 = run_preflight_with_home_console_and_version(
+            None,
+            None,
+            Some(build_exe.to_str().unwrap()),
+            Some("v2026.12.05.01"),
+            &win11_hw,
+            home.path(),
+            "series-x",
+            None,
+        );
+        let sdk_v1 = r_v1.items.iter().find(|i| i.id == "d3d12_sdk").unwrap();
+        assert_eq!(sdk_v1.status, CheckStatus::Optional);
+
+        // 2. v2.0.0-alpha.1 on Windows 11 with missing D3D12Core.dll -> Warning (not Optional)
+        let r_v2_missing = run_preflight_with_home_console_and_version(
+            None,
+            None,
+            Some(build_exe.to_str().unwrap()),
+            Some("v2.0.0-alpha.1"),
+            &win11_hw,
+            home.path(),
+            "series-x",
+            None,
+        );
+        let sdk_v2_missing = r_v2_missing
+            .items
+            .iter()
+            .find(|i| i.id == "d3d12_sdk")
+            .unwrap();
+        assert_eq!(sdk_v2_missing.status, CheckStatus::Warning);
+        assert!(sdk_v2_missing.detail.contains("1.620+"));
+        assert!(sdk_v2_missing.detail.contains("get-d3d12"));
+
+        // Helper to craft a valid synthetic D3D12Core.dll with VS_FIXEDFILEINFO version 1.<minor>
+        let make_agility_dll = |minor: u32| -> Vec<u8> {
+            let mut bytes = vec![0u8; 2048];
+            bytes[0] = b'M';
+            bytes[1] = b'Z';
+            let sig = 0xFEEF_04BD_u32.to_le_bytes();
+            let ms = ((1u32 << 16) | (minor & 0xffff)).to_le_bytes();
+            bytes[256..260].copy_from_slice(&sig);
+            bytes[264..268].copy_from_slice(&ms);
+            bytes
+        };
+
+        let d3d12_dir = build_dir.path().join("D3D12");
+        std::fs::create_dir_all(&d3d12_dir).unwrap();
+        let dll_path = d3d12_dir.join("D3D12Core.dll");
+
+        // 3. v2.0 with Agility SDK 1.614 (< 620) -> Warning
+        std::fs::write(&dll_path, make_agility_dll(614)).unwrap();
+        let r_v2_old = run_preflight_with_home_console_and_version(
+            None,
+            None,
+            Some(build_exe.to_str().unwrap()),
+            Some("v2.0.0"),
+            &win11_hw,
+            home.path(),
+            "series-x",
+            None,
+        );
+        let sdk_v2_old = r_v2_old.items.iter().find(|i| i.id == "d3d12_sdk").unwrap();
+        assert_eq!(sdk_v2_old.status, CheckStatus::Warning);
+        assert!(sdk_v2_old.summary.contains("1.614"));
+        assert!(sdk_v2_old.detail.contains("1.620+"));
+
+        // 4. v2.0 with Agility SDK 1.620 (>= 620) -> Ok
+        std::fs::write(&dll_path, make_agility_dll(620)).unwrap();
+        let r_v2_ok = run_preflight_with_home_console_and_version(
+            None,
+            None,
+            Some(build_exe.to_str().unwrap()),
+            Some("v2.0.0-alpha.1"),
+            &win11_hw,
+            home.path(),
+            "series-x",
+            None,
+        );
+        let sdk_v2_ok = r_v2_ok.items.iter().find(|i| i.id == "d3d12_sdk").unwrap();
+        assert_eq!(sdk_v2_ok.status, CheckStatus::Ok);
+        assert!(sdk_v2_ok.summary.contains("1.620"));
     }
 }
