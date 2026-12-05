@@ -9,6 +9,7 @@ import { PlayView } from "./components/PlayView";
 import { SettingsView } from "./components/SettingsView";
 import { SetupView } from "./components/SetupView";
 import { Sidebar } from "./components/Sidebar";
+import { TesterFeedbackView } from "./components/TesterFeedbackView";
 import { UpdaterSplashCard, mapProgressToSplashProps } from "./components/UpdaterSplash";
 import { WhatsNewModal, type WhatsNewTab } from "./components/WhatsNewModal";
 import {
@@ -290,7 +291,9 @@ export default function App() {
           boot.process_status.phase !== "preloading" &&
           boot.process_status.phase !== "helper_running";
         if (boot.initial_tab) {
-          setActiveTab(boot.initial_tab);
+          if (boot.initial_tab !== "tester" || boot.config.tester_key?.trim()) {
+            setActiveTab(boot.initial_tab);
+          }
         }
         document.documentElement.setAttribute(
           "data-theme",
@@ -554,6 +557,10 @@ export default function App() {
         .catch(() => {});
     }
   }, [activeTab, selectedLogPath, state?.session_logs.length, refreshReportPreview]);
+
+  const handleFetchMyTesterReports = useCallback(() => {
+    return api.fetchMyTesterReports();
+  }, []);
 
   if (loadError) {
     return (
@@ -1009,6 +1016,9 @@ export default function App() {
   const activeBuild = state.config.builds.find(
     (b) => b.id === state.config.active_build_id
   );
+  const testerName = state.config.tester_key?.trim()
+    ? state.config.tester_name?.trim() || "Tester"
+    : null;
   const isSourceBuild = activeBuild?.source === "source";
   const miniViUpdateRelease = findNewerStableMiniViRelease(
     releases,
@@ -1152,6 +1162,7 @@ export default function App() {
           checkingUpdate={checkingUpdate}
           onCheckSelfUpdate={handleCheckSelfUpdate}
           onInstallSelfUpdate={handleInstallSelfUpdate}
+          testerName={testerName}
         />
 
         <main className="viewport">
@@ -1392,6 +1403,24 @@ export default function App() {
                 await handleRunHelper("full-preload");
                 setActiveTab("setup");
               }}
+              testerName={testerName}
+              onVerifyTesterKey={async (key) => {
+                const res = await api.verifyTesterKey(key);
+                if (res.verify.ok && res.config) {
+                  setState((prev) => (prev ? { ...prev, config: res.config! } : prev));
+                  showToast(
+                    `Tester key verified — welcome, ${res.verify.tester_name ?? "Tester"}!`
+                  );
+                }
+                return res;
+              }}
+              onClearTesterKey={async () => {
+                const config = await api.clearTesterKey();
+                setState((prev) => (prev ? { ...prev, config } : prev));
+                setActiveTab((tab) => (tab === "tester" ? "settings" : tab));
+                showToast("Tester invite key removed.");
+              }}
+              onOpenTesterFeedback={() => setActiveTab("tester")}
             />
           )}
 
@@ -1536,6 +1565,32 @@ export default function App() {
                 setState((prev) => (prev ? { ...prev, config } : prev));
                 refreshReportPreview();
               }}
+            />
+          )}
+
+          {activeTab === "tester" && testerName && (
+            <TesterFeedbackView
+              testerName={testerName}
+              hardware={state.hardware}
+              activeBuildVersion={activeBuild?.version ?? null}
+              activeProfileId={state.config.active_profile_id}
+              settings={state.config.launch_settings}
+              lastPerfCandidate={lastPerfCandidate}
+              hasRecentLog={
+                state.session_logs.length > 0 || state.victory_logs.length > 0
+              }
+              onSubmitFeedback={async (input) => {
+                const res = await api.submitTesterFeedback(input);
+                if (res.ok) {
+                  showToast(
+                    res.id != null
+                      ? `Feedback report #${res.id} submitted.`
+                      : "Feedback report submitted."
+                  );
+                }
+                return res;
+              }}
+              onFetchMyReports={handleFetchMyTesterReports}
             />
           )}
         </main>

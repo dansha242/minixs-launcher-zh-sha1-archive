@@ -68,11 +68,13 @@ use crate::screenshots::{
 };
 use crate::telemetry::{
     assemble_perf_log_source, build_perf_log_report_payload, build_telemetry_preview,
-    canonical_perf_log_key, classify_exit_status, dispatch_telemetry_ping,
-    ensure_telemetry_install_id, extract_crash_diagnostics, fetch_online_count, generate_uuid_v4,
-    send_telemetry_ping, should_poll_standalone_online, upload_performance_log_report,
-    PerfLogPromptCandidate, SharePerfLogResult, TelemetryEventKind, TelemetryPreview,
-    ONLINE_POLL_INTERVAL_SECS, TELEMETRY_HEARTBEAT_INTERVAL_SECS,
+    build_tester_feedback_payload, canonical_perf_log_key, classify_exit_status,
+    dispatch_telemetry_ping, ensure_telemetry_install_id, extract_crash_diagnostics,
+    fetch_my_tester_reports_remote, fetch_online_count, generate_uuid_v4, send_telemetry_ping,
+    should_poll_standalone_online, submit_tester_feedback_remote, upload_performance_log_report,
+    verify_tester_key_remote, PerfLogPromptCandidate, SharePerfLogResult, TelemetryEventKind,
+    TelemetryPreview, TesterFeedbackInput, TesterFeedbackSubmitResult, TesterMyReportsResult,
+    TesterVerifyResult, ONLINE_POLL_INTERVAL_SECS, TELEMETRY_HEARTBEAT_INTERVAL_SECS,
 };
 use crate::updater::{
     check_build_toolchain, check_launcher_update, fetch_minivi_releases, fetch_recent_commits,
@@ -130,13 +132,28 @@ pub struct ReportPreview {
     pub default_report_endpoint: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TesterVerifyCommandResult {
+    pub verify: TesterVerifyResult,
+    pub config: Option<LauncherConfig>,
+}
+
 fn build_sanitize_context(cfg: &LauncherConfig) -> SanitizeContext {
+    let mut custom_terms = cfg.custom_redactions.clone();
+    if let Some(key) = cfg
+        .tester_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        custom_terms.push(key.to_owned());
+    }
     SanitizeContext {
         title_dir: cfg.title_dir.clone(),
         build_exe: cfg.active_build().map(|b| b.exe_path.clone()),
         cache_dir: cfg.launch_settings.cache_dir.clone(),
         data_dir: cfg.launch_settings.data_dir.clone(),
-        custom_terms: cfg.custom_redactions.clone(),
+        custom_terms,
         username: None,
         computer_name: None,
     }
@@ -169,7 +186,12 @@ async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapStat
     let initial_tab = std::env::args()
         .skip_while(|a| a != "--tab")
         .nth(1)
-        .filter(|t| matches!(t.as_str(), "play" | "setup" | "settings" | "lab" | "logs"));
+        .filter(|t| {
+            matches!(
+                t.as_str(),
+                "play" | "setup" | "settings" | "lab" | "logs" | "tester"
+            )
+        });
     let theme_override = std::env::args()
         .skip_while(|a| a != "--theme")
         .nth(1)
@@ -1658,6 +1680,163 @@ async fn dismiss_cold_launch_notice(
 }
 
 #[tauri::command]
+async fn verify_tester_key(
+    key: String,
+    state: State<'_, AppState>,
+) -> Result<TesterVerifyCommandResult, String> {
+    let trimmed = key.trim().to_owned();
+    let cfg_snapshot = state.config.lock().await.clone();
+    let verify = verify_tester_key_remote(&cfg_snapshot, env!("CARGO_PKG_VERSION"), &trimmed)
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+    if !verify.ok {
+        return Ok(TesterVerifyCommandResult {
+            verify,
+            config: None,
+        });
+    }
+    let mut cfg = state.config.lock().await;
+    cfg.tester_key = Some(trimmed);
+    cfg.tester_name = verify
+        .tester_name
+        .clone()
+        .or_else(|| Some("Tester".to_owned()));
+    save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+    Ok(TesterVerifyCommandResult {
+        verify,
+        config: Some(cfg.clone()),
+    })
+}
+
+#[tauri::command]
+async fn clear_tester_key(state: State<'_, AppState>) -> Result<LauncherConfig, String> {
+    let mut cfg = state.config.lock().await;
+    cfg.tester_key = None;
+    cfg.tester_name = None;
+    save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+    Ok(cfg.clone())
+}
+
+#[tauri::command]
+async fn submit_tester_feedback(
+    input: TesterFeedbackInput,
+    state: State<'_, AppState>,
+) -> Result<TesterFeedbackSubmitResult, String> {
+    let cfg = state.config.lock().await.clone();
+    let tester_key = cfg
+        .tester_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "No verified tester invite key is configured.".to_owned())?
+        .to_owned();
+
+    let (last_candidate, session_logs, last_launch_epoch) = {
+        let runner_guard = state.runner.lock().await;
+        (
+            runner_guard.last_perf_log_candidate.clone(),
+            runner_guard.session_logs.clone(),
+            runner_guard.last_launch_epoch_secs,
+        )
+    };
+
+    let raw_log: Option<String> = if input.attach_log {
+        let file_log_text = last_candidate
+            .as_ref()
+            .and_then(|c| c.log_path.as_deref())
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .or_else(|| {
+                list_victory_logs()
+                    .first()
+                    .and_then(|newest| std::fs::read_to_string(&newest.path).ok())
+            });
+        let session_line_refs: Vec<&str> = session_logs.iter().map(|l| l.text.as_str()).collect();
+        let victory_home = victory_home_dir();
+        let data_dir_path = cfg
+            .launch_settings
+            .data_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let since_epoch = last_launch_epoch.unwrap_or(0).saturating_sub(5);
+        let recent_crashes_log = find_latest_crashes_log(&victory_home, data_dir_path.as_deref())
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .map(|raw| {
+                if since_epoch > 0 {
+                    filter_crashes_log_since(&raw, since_epoch)
+                } else {
+                    raw
+                }
+            })
+            .filter(|s| !s.trim().is_empty());
+
+        assemble_perf_log_source(
+            file_log_text.as_deref(),
+            &session_line_refs,
+            recent_crashes_log.as_deref(),
+            last_candidate.as_ref(),
+        )
+    } else {
+        None
+    };
+
+    let sanitize_ctx = build_sanitize_context(&cfg);
+    let (payload, log_attached, log_trimmed) = build_tester_feedback_payload(
+        &cfg,
+        &state.hardware,
+        env!("CARGO_PKG_VERSION"),
+        &input,
+        last_candidate.as_ref(),
+        raw_log.as_deref(),
+        &sanitize_ctx,
+    )?;
+
+    submit_tester_feedback_remote(
+        &cfg,
+        env!("CARGO_PKG_VERSION"),
+        &tester_key,
+        &payload,
+        log_attached,
+        log_trimmed,
+    )
+    .await
+    .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn fetch_my_tester_reports(
+    state: State<'_, AppState>,
+) -> Result<TesterMyReportsResult, String> {
+    let cfg_snapshot = state.config.lock().await.clone();
+    let tester_key = cfg_snapshot
+        .tester_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "No verified tester invite key is configured.".to_owned())?
+        .to_owned();
+
+    let res = fetch_my_tester_reports_remote(&cfg_snapshot, env!("CARGO_PKG_VERSION"), &tester_key)
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+
+    if res.ok {
+        if let Some(ref name) = res.tester_name {
+            let trimmed = name.trim();
+            if !trimmed.is_empty() {
+                let mut cfg = state.config.lock().await;
+                if cfg.tester_name.as_deref() != Some(trimmed) {
+                    cfg.tester_name = Some(trimmed.to_owned());
+                    let _ = save_config_to(&config_file_path(), &cfg);
+                }
+            }
+        }
+    }
+    Ok(res)
+}
+
+#[tauri::command]
 async fn list_lab_runs() -> Result<Vec<LabRunRecord>, String> {
     let runs_path = lab_runs_file_path();
     let victory_home = victory_home_dir();
@@ -2100,6 +2279,10 @@ pub fn run() {
             share_performance_log,
             list_uploaded_perf_logs,
             dismiss_cold_launch_notice,
+            verify_tester_key,
+            clear_tester_key,
+            submit_tester_feedback,
+            fetch_my_tester_reports,
             get_online_count,
             mark_whats_new_seen,
             list_lab_runs,

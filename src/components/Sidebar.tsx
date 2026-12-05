@@ -2,6 +2,7 @@ import {
   Download,
   FileText,
   FlaskConical,
+  MessageSquarePlus,
   Moon,
   Play,
   RefreshCw,
@@ -35,6 +36,7 @@ interface SidebarProps {
   checkingUpdate: boolean;
   onCheckSelfUpdate: () => void;
   onInstallSelfUpdate: () => void;
+  testerName: string | null;
 }
 
 export function Sidebar({
@@ -55,6 +57,7 @@ export function Sidebar({
   checkingUpdate,
   onCheckSelfUpdate,
   onInstallSelfUpdate,
+  testerName,
 }: SidebarProps) {
   const missingCount = preflight.items.filter(
     (i) => i.status === "missing" || i.status === "corrupt"
@@ -105,6 +108,16 @@ export function Sidebar({
       count: hasRunError ? "!" : undefined,
       isErr: true,
     },
+    ...(testerName
+      ? [
+          {
+            id: "tester" as NavTab,
+            label: "Tester Feedback",
+            icon: MessageSquarePlus,
+            title: `Selected tester feedback (${testerName})`,
+          },
+        ]
+      : []),
   ];
 
   return (
@@ -189,6 +202,19 @@ export function Sidebar({
           );
         })}
       </nav>
+
+      {testerName && (
+        <div className="rail-tester-wrap">
+          <button
+            type="button"
+            className="tester-badge rail-tester-badge mono"
+            onClick={() => onSelectTab("tester")}
+            title={`Signed in as selected tester ${testerName} — open Tester Feedback`}
+          >
+            [Tester: {testerName}]
+          </button>
+        </div>
+      )}
 
       {launcherUpdate?.update_available && (
         <div style={{ padding: "0 10px 8px" }}>

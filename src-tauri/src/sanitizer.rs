@@ -59,6 +59,13 @@ fn email_re() -> &'static Regex {
     })
 }
 
+fn tester_key_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)\bmvi_t_[A-Za-z0-9_\-]{6,}\b").expect("valid tester key regex")
+    })
+}
+
 fn my_games_subfolder_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
@@ -175,6 +182,11 @@ pub fn sanitize_text(input: &str, ctx: &SanitizeContext) -> String {
 
     // 6. Redact emails.
     out = email_re().replace_all(&out, "<EMAIL>").into_owned();
+
+    // 6b. Redact any MiniVI selected-tester invite keys (`mvi_t_...`).
+    out = tester_key_re()
+        .replace_all(&out, "<TESTER_KEY>")
+        .into_owned();
 
     // 7. Apply any custom user redactions.
     for term in &ctx.custom_terms {
@@ -1068,5 +1080,23 @@ mod tests {
             "sliced char count {} exceeded PERF_LOG_MAX_CHARS ({PERF_LOG_MAX_CHARS})",
             sliced.chars().count()
         );
+    }
+
+    #[test]
+    fn scrubs_tester_invite_keys_in_text_and_logs() {
+        let ctx = SanitizeContext {
+            username: Some("TesterUser".to_owned()),
+            ..Default::default()
+        };
+        let raw = "X-Tester-Key: mvi_t_AbCdEf123456_secret99 failed at C:\\Users\\TesterUser\\Desktop\\test.log with mvi_t_9988776655";
+        let clean = sanitize_text(raw, &ctx);
+        assert!(!clean.contains("mvi_t_AbCdEf123456_secret99"));
+        assert!(!clean.contains("mvi_t_9988776655"));
+        assert!(!clean.contains("TesterUser"));
+        assert_eq!(clean.matches("<TESTER_KEY>").count(), 2);
+
+        let clean_perf = sanitize_performance_log(raw, &ctx, None);
+        assert!(!clean_perf.contains("mvi_t_AbCdEf123456_secret99"));
+        assert!(!clean_perf.contains("mvi_t_9988776655"));
     }
 }

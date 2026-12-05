@@ -7,7 +7,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::config::LauncherConfig;
+use crate::config::{build_play_args, LauncherConfig};
 use crate::hardware::{classify_preset_slug, classify_rt_mode, HardwareInfo};
 use crate::lab_runs::{find_session_play_log, parse_run_log, LabRunRecord};
 use crate::logs::{filter_crashes_log_since, find_latest_crashes_log};
@@ -279,6 +279,7 @@ pub fn sanitize_telemetry_field(raw: &str, max_len: usize) -> String {
     static PATH_RE: OnceLock<Regex> = OnceLock::new();
     static EMAIL_RE: OnceLock<Regex> = OnceLock::new();
     static ENV_RE: OnceLock<Regex> = OnceLock::new();
+    static TESTER_KEY_RE: OnceLock<Regex> = OnceLock::new();
 
     let path_re = PATH_RE.get_or_init(|| {
         Regex::new(r#"(?i)(?:[a-z]:\\[^\s,;"]+|\\\\[^\s,;"]+|/(?:home|users)/[^\s,;"]+)"#)
@@ -291,11 +292,15 @@ pub fn sanitize_telemetry_field(raw: &str, max_len: usize) -> String {
     let env_re = ENV_RE.get_or_init(|| {
         Regex::new(r"%[A-Za-z0-9_]+%").expect("valid telemetry env regex")
     });
+    let tester_key_re = TESTER_KEY_RE.get_or_init(|| {
+        Regex::new(r"(?i)\bmvi_t_[A-Za-z0-9_\-]{6,}\b").expect("valid telemetry tester key regex")
+    });
 
     let step1 = path_re.replace_all(raw, "");
     let step2 = email_re.replace_all(&step1, "");
     let step3 = env_re.replace_all(&step2, "");
-    let cleaned: String = step3
+    let step4 = tester_key_re.replace_all(&step3, "");
+    let cleaned: String = step4
         .chars()
         .filter(|c| !c.is_control() && *c != '\\')
         .collect::<String>()
@@ -1398,15 +1403,24 @@ pub fn is_perf_log_prompt_eligible(duration_secs: u64, exit_status: &str) -> boo
         || matches!(exit_status, "crash" | "device_removed")
 }
 
-/// Resolves `{telemetry_base}/report-log` from the configured or compiled-in telemetry endpoint.
-pub fn resolve_report_log_url(cfg: &LauncherConfig) -> Option<String> {
+/// Resolves the canonical Cloudflare Worker base URL from the configured or compiled-in
+/// telemetry endpoint, stripping any trailing path suffix such as `/ping` or `/report-log`.
+pub fn resolve_telemetry_base_url(cfg: &LauncherConfig) -> Option<String> {
     let endpoint = resolve_telemetry_endpoint(cfg)?;
     let trimmed = endpoint.trim_end_matches('/');
     let base = trimmed
         .strip_suffix("/ping")
         .or_else(|| trimmed.strip_suffix("/report-log"))
+        .or_else(|| trimmed.strip_suffix("/tester/verify"))
+        .or_else(|| trimmed.strip_suffix("/tester/feedback"))
+        .or_else(|| trimmed.strip_suffix("/tester/my-reports"))
         .unwrap_or(trimmed);
-    Some(format!("{base}/report-log"))
+    Some(base.to_owned())
+}
+
+/// Resolves `{telemetry_base}/report-log` from the configured or compiled-in telemetry endpoint.
+pub fn resolve_report_log_url(cfg: &LauncherConfig) -> Option<String> {
+    resolve_telemetry_base_url(cfg).map(|base| format!("{base}/report-log"))
 }
 
 pub fn build_perf_log_prompt_candidate(
@@ -1715,6 +1729,640 @@ pub async fn upload_performance_log_report(
         already_uploaded: false,
         message: format!("Shared anonymized performance log ({kb} KB{slice_note}) — thank you!"),
     })
+}
+
+// ---------------------------------------------------------------------------
+// Selected Tester Feedback API (strictly on-demand, zero background polling)
+// ---------------------------------------------------------------------------
+
+const TESTER_API_TIMEOUT_SECS: u64 = 10;
+
+pub const VALID_TESTER_CATEGORIES: &[&str] = &[
+    "crash",
+    "visual",
+    "perf",
+    "latency",
+    "input",
+    "launcher",
+    "suggestion",
+];
+pub const VALID_TESTER_SEVERITIES: &[&str] = &["blocker", "high", "medium", "low"];
+pub const VALID_TESTER_REPROS: &[&str] = &["always", "sometimes", "once"];
+pub const TESTER_TITLE_MIN_CHARS: usize = 3;
+pub const TESTER_TITLE_MAX_CHARS: usize = 140;
+pub const TESTER_DETAILS_MIN_CHARS: usize = 10;
+pub const TESTER_DETAILS_MAX_CHARS: usize = 4000;
+pub const TESTER_LOCATION_MAX_CHARS: usize = 140;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TesterVerifyResult {
+    pub ok: bool,
+    pub tester_name: Option<String>,
+    pub role: Option<String>,
+    pub gpu_hint: Option<String>,
+    pub report_count: Option<u64>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TesterFeedbackInput {
+    pub category: String,
+    pub severity: String,
+    pub repro: String,
+    pub title: String,
+    pub details: String,
+    #[serde(default)]
+    pub location: Option<String>,
+    #[serde(default)]
+    pub attach_log: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TesterFeedbackPayload {
+    pub category: String,
+    pub severity: String,
+    pub repro: String,
+    pub title: String,
+    pub details: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub install_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub launcher_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minivi_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vram_gb: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ram_gb: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub os: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub driver: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub console: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub res: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upscaler: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rt_mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fg_mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avg_fps: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_secs: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit_status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crash_sig: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub switches: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub log_text: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TesterFeedbackSubmitResult {
+    pub ok: bool,
+    pub id: Option<u64>,
+    pub report_log_id: Option<u64>,
+    pub tester_name: Option<String>,
+    pub status: Option<String>,
+    pub error: Option<String>,
+    pub log_attached: bool,
+    pub log_trimmed: bool,
+}
+
+fn deserialize_string_or_number<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val = serde_json::Value::deserialize(deserializer)?;
+    match val {
+        serde_json::Value::String(s) => Ok(s),
+        serde_json::Value::Number(n) => Ok(n.to_string()),
+        serde_json::Value::Null => Ok(String::new()),
+        other => Ok(other.to_string()),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TesterReportSummary {
+    pub id: u64,
+    #[serde(default, deserialize_with = "deserialize_string_or_number")]
+    pub received_at: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub severity: String,
+    #[serde(default)]
+    pub repro: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub admin_note: Option<String>,
+    #[serde(default)]
+    pub minivi_version: Option<String>,
+    #[serde(default)]
+    pub report_log_id: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TesterMyReportsResult {
+    pub ok: bool,
+    pub tester_name: Option<String>,
+    pub reports: Vec<TesterReportSummary>,
+    pub error: Option<String>,
+}
+
+pub fn resolve_tester_endpoint_url(cfg: &LauncherConfig, path: &str) -> Option<String> {
+    let base = resolve_telemetry_base_url(cfg)?;
+    let suffix = path.trim_start_matches('/');
+    Some(format!("{base}/{suffix}"))
+}
+
+/// Formats a user-facing error message from a Tester Worker HTTP status & JSON error code,
+/// ensuring any tester key is never echoed back.
+pub fn format_tester_api_error(status_code: u16, body: &str) -> String {
+    let parsed_code = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| {
+            v.get("error")
+                .or_else(|| v.get("message"))
+                .and_then(|e| e.as_str())
+                .map(str::to_owned)
+        });
+    let detail = parsed_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| body.trim());
+
+    match (status_code, detail) {
+        (_, "invalid_tester_key") | (401, _) => {
+            "Invalid tester invite key. Check that you pasted the full mvi_t_... key.".to_owned()
+        }
+        (_, "tester_key_revoked") | (403, _) => {
+            "This tester invite key has been revoked. Contact the maintainer if you need a new key."
+                .to_owned()
+        }
+        (_, "rate_limited") | (429, _) => {
+            "Rate limit reached (HTTP 429). Please wait a few minutes before submitting again."
+                .to_owned()
+        }
+        _ if detail.is_empty() => {
+            format!("Tester API request failed (HTTP {status_code}).")
+        }
+        _ => {
+            let safe = sanitize_telemetry_field(detail, 180);
+            format!("Tester API error (HTTP {status_code}): {safe}")
+        }
+    }
+}
+
+pub fn parse_tester_verify_response(status_code: u16, body: &str) -> TesterVerifyResult {
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(body) {
+        let ok = (200..300).contains(&status_code)
+            && v.get("ok").and_then(|b| b.as_bool()).unwrap_or(false);
+        if ok {
+            let tester_name = v
+                .get("tester_name")
+                .and_then(|s| s.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let role = v
+                .get("role")
+                .and_then(|s| s.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let gpu_hint = v
+                .get("gpu_hint")
+                .and_then(|s| s.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let report_count = v.get("report_count").and_then(|n| n.as_u64());
+            return TesterVerifyResult {
+                ok: true,
+                tester_name,
+                role,
+                gpu_hint,
+                report_count,
+                error: None,
+            };
+        }
+    }
+    TesterVerifyResult {
+        ok: false,
+        tester_name: None,
+        role: None,
+        gpu_hint: None,
+        report_count: None,
+        error: Some(format_tester_api_error(status_code, body)),
+    }
+}
+
+pub fn parse_tester_feedback_response(
+    status_code: u16,
+    body: &str,
+    log_attached: bool,
+    log_trimmed: bool,
+) -> TesterFeedbackSubmitResult {
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(body) {
+        let ok = (200..300).contains(&status_code)
+            && v.get("ok").and_then(|b| b.as_bool()).unwrap_or(false);
+        if ok {
+            return TesterFeedbackSubmitResult {
+                ok: true,
+                id: v.get("id").and_then(|n| n.as_u64()),
+                report_log_id: v.get("report_log_id").and_then(|n| n.as_u64()),
+                tester_name: v
+                    .get("tester_name")
+                    .and_then(|s| s.as_str())
+                    .map(str::to_owned),
+                status: v.get("status").and_then(|s| s.as_str()).map(str::to_owned),
+                error: None,
+                log_attached,
+                log_trimmed,
+            };
+        }
+    }
+    TesterFeedbackSubmitResult {
+        ok: false,
+        id: None,
+        report_log_id: None,
+        tester_name: None,
+        status: None,
+        error: Some(format_tester_api_error(status_code, body)),
+        log_attached,
+        log_trimmed,
+    }
+}
+
+pub fn parse_tester_my_reports_response(status_code: u16, body: &str) -> TesterMyReportsResult {
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(body) {
+        let ok = (200..300).contains(&status_code)
+            && v.get("ok").and_then(|b| b.as_bool()).unwrap_or(false);
+        if ok {
+            let tester_name = v
+                .get("tester_name")
+                .and_then(|s| s.as_str())
+                .map(str::to_owned);
+            let reports: Vec<TesterReportSummary> = v
+                .get("reports")
+                .and_then(|arr| serde_json::from_value(arr.clone()).ok())
+                .unwrap_or_default();
+            return TesterMyReportsResult {
+                ok: true,
+                tester_name,
+                reports,
+                error: None,
+            };
+        }
+    }
+    TesterMyReportsResult {
+        ok: false,
+        tester_name: None,
+        reports: Vec::new(),
+        error: Some(format_tester_api_error(status_code, body)),
+    }
+}
+
+/// Builds a compact, strictly path-free summary of active MiniVI launch flags and overrides
+/// (excluding local game/cache/data paths and any secrets).
+pub fn format_tester_switches_summary(
+    cfg: &LauncherConfig,
+    sanitize_ctx: &SanitizeContext,
+) -> Option<String> {
+    let raw_args = build_play_args(Path::new("<GAME>"), &cfg.launch_settings);
+    let mut parts: Vec<String> = Vec::new();
+    for arg in raw_args.into_iter().skip(2) {
+        if arg == "--set" {
+            parts.push(arg);
+            continue;
+        }
+        // Skip any `--set` key/value pair that carries a local filesystem path
+        let upper = arg.to_ascii_uppercase();
+        if upper.contains("CACHE_DIR=") || upper.contains("DATA_DIR=") {
+            if parts.last().map(String::as_str) == Some("--set") {
+                parts.pop();
+            }
+            continue;
+        }
+        parts.push(arg);
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let joined = parts.join(" ");
+    let clean = sanitize_text(&joined, sanitize_ctx);
+    let safe = sanitize_telemetry_field(&clean, 500);
+    if safe.is_empty() {
+        None
+    } else {
+        Some(safe)
+    }
+}
+
+/// Validates and builds the privacy-sanitized JSON payload for `POST {base}/tester/feedback`.
+/// Returns `(payload, log_attached, log_trimmed)`.
+#[allow(clippy::too_many_arguments)]
+pub fn build_tester_feedback_payload(
+    cfg: &LauncherConfig,
+    hw: &HardwareInfo,
+    app_version: &str,
+    input: &TesterFeedbackInput,
+    candidate: Option<&PerfLogPromptCandidate>,
+    raw_log: Option<&str>,
+    sanitize_ctx: &SanitizeContext,
+) -> Result<(TesterFeedbackPayload, bool, bool), String> {
+    let category = input.category.trim().to_ascii_lowercase();
+    if !VALID_TESTER_CATEGORIES.contains(&category.as_str()) {
+        return Err(format!("Invalid feedback category '{category}'."));
+    }
+    let severity = input.severity.trim().to_ascii_lowercase();
+    if !VALID_TESTER_SEVERITIES.contains(&severity.as_str()) {
+        return Err(format!("Invalid feedback severity '{severity}'."));
+    }
+    let repro = input.repro.trim().to_ascii_lowercase();
+    if !VALID_TESTER_REPROS.contains(&repro.as_str()) {
+        return Err(format!("Invalid repro frequency '{repro}'."));
+    }
+
+    let title_clean = sanitize_text(input.title.trim(), sanitize_ctx)
+        .trim()
+        .to_owned();
+    let title_len = title_clean.chars().count();
+    if title_len < TESTER_TITLE_MIN_CHARS {
+        return Err(format!(
+            "Title must be at least {TESTER_TITLE_MIN_CHARS} characters."
+        ));
+    }
+    if title_len > TESTER_TITLE_MAX_CHARS {
+        return Err(format!(
+            "Title must be {TESTER_TITLE_MAX_CHARS} characters or fewer."
+        ));
+    }
+
+    let details_clean = sanitize_text(input.details.trim(), sanitize_ctx)
+        .trim()
+        .to_owned();
+    let details_len = details_clean.chars().count();
+    if details_len < TESTER_DETAILS_MIN_CHARS {
+        return Err(format!(
+            "Details must be at least {TESTER_DETAILS_MIN_CHARS} characters."
+        ));
+    }
+    if details_len > TESTER_DETAILS_MAX_CHARS {
+        return Err(format!(
+            "Details must be {TESTER_DETAILS_MAX_CHARS} characters or fewer."
+        ));
+    }
+
+    let location_clean = input
+        .location
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            sanitize_text(s, sanitize_ctx)
+                .trim()
+                .chars()
+                .take(TESTER_LOCATION_MAX_CHARS)
+                .collect::<String>()
+        })
+        .filter(|s| !s.is_empty());
+
+    let install_id = is_valid_uuid_v4(&cfg.telemetry_install_id)
+        .then(|| cfg.telemetry_install_id.clone());
+    let vram_gb = ((hw.gpu.vram_mb as f64) / 1024.0).round() as u64;
+    let ram_gb = ((hw.system_ram_mb as f64) / 1024.0).round() as u64;
+    let gpu = sanitize_telemetry_field(&hw.gpu.name, 80);
+    let cpu = sanitize_telemetry_field(&hw.cpu_name, 80);
+    let driver = hw
+        .gpu_driver
+        .as_deref()
+        .map(|d| sanitize_telemetry_field(d, 32))
+        .filter(|d| !d.is_empty());
+    let s = &cfg.launch_settings;
+    let console = if s.console_profile == "series-s" {
+        "series-s"
+    } else {
+        "series-x"
+    };
+    let fg_mode = match s.frame_gen.as_str() {
+        "off" | "auto" | "2x" | "3x" | "4x" | "5x" | "6x" => s.frame_gen.as_str(),
+        _ => "off",
+    };
+
+    let minivi_version = candidate
+        .map(|c| sanitize_telemetry_field(&c.minivi_version, 60))
+        .filter(|v| !v.is_empty() && v != "none")
+        .unwrap_or_else(|| sanitize_minivi_version(cfg));
+    let res = candidate
+        .map(|c| sanitize_telemetry_field(&c.res, 24))
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| format_res_slug(cfg));
+    let rt_mode = candidate
+        .map(|c| sanitize_telemetry_field(&c.rt_mode, 16))
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| classify_rt_mode(s).to_owned());
+    let preset = candidate
+        .map(|c| sanitize_telemetry_field(&c.preset, 32))
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| classify_preset_slug(&cfg.active_profile_id, s).to_owned());
+
+    let avg_fps = candidate.and_then(|c| round_opt_f64(c.avg_fps));
+    let duration_secs = candidate.map(|c| c.duration_secs);
+    let exit_status = candidate
+        .map(|c| sanitize_telemetry_field(&c.exit_status, 32))
+        .filter(|v| !v.is_empty());
+    let crash_sig = candidate
+        .and_then(|c| c.crash_sig.as_deref())
+        .and_then(sanitize_crash_sig);
+
+    let switches = format_tester_switches_summary(cfg, sanitize_ctx);
+
+    let mut log_attached = false;
+    let mut log_trimmed = false;
+    let log_text = if input.attach_log {
+        if let Some(raw) = raw_log.map(str::trim).filter(|r| !r.is_empty()) {
+            let title_exe_owned = cfg
+                .title_exe_path()
+                .map(|p| p.to_string_lossy().into_owned());
+            let redacted = sanitize_performance_log(raw, sanitize_ctx, title_exe_owned.as_deref());
+            let (sliced, trimmed) = build_high_signal_log_slice(&redacted, PERF_LOG_MAX_BYTES);
+            if sliced.trim().chars().count() >= PERF_LOG_MIN_CHARS
+                && sliced.chars().count() <= PERF_LOG_MAX_CHARS
+            {
+                log_attached = true;
+                log_trimmed = trimmed;
+                Some(sliced)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let payload = TesterFeedbackPayload {
+        category,
+        severity,
+        repro,
+        title: title_clean,
+        details: details_clean,
+        location: location_clean,
+        install_id,
+        launcher_version: Some(sanitize_telemetry_field(app_version, 24)),
+        minivi_version: Some(minivi_version),
+        gpu: Some(if gpu.is_empty() {
+            "Unknown GPU".to_owned()
+        } else {
+            gpu
+        }),
+        vram_gb: Some(vram_gb),
+        cpu: Some(if cpu.is_empty() {
+            "Unknown CPU".to_owned()
+        } else {
+            cpu
+        }),
+        ram_gb: Some(ram_gb),
+        os: Some(short_os_label(hw)),
+        driver,
+        console: Some(console.to_owned()),
+        res: Some(res),
+        upscaler: Some(format_upscaler_slug(cfg)),
+        rt_mode: Some(rt_mode),
+        fg_mode: Some(fg_mode.to_owned()),
+        preset: Some(preset),
+        avg_fps,
+        duration_secs,
+        exit_status,
+        crash_sig,
+        switches,
+        log_text,
+    };
+
+    Ok((payload, log_attached, log_trimmed))
+}
+
+/// Calls `POST {base}/tester/verify` with header `X-Tester-Key` (10s timeout, strictly on-demand).
+pub async fn verify_tester_key_remote(
+    cfg: &LauncherConfig,
+    app_version: &str,
+    tester_key: &str,
+) -> anyhow::Result<TesterVerifyResult> {
+    let key = tester_key.trim();
+    if key.is_empty() {
+        return Ok(TesterVerifyResult {
+            ok: false,
+            tester_name: None,
+            role: None,
+            gpu_hint: None,
+            report_count: None,
+            error: Some("Enter a tester invite key (mvi_t_...).".to_owned()),
+        });
+    }
+    let url = resolve_tester_endpoint_url(cfg, "tester/verify").ok_or_else(|| {
+        anyhow::anyhow!("Telemetry endpoint URL is not configured (must start with https://).")
+    })?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(TESTER_API_TIMEOUT_SECS))
+        .user_agent(format!("MiniVI-Launcher/{app_version}"))
+        .build()?;
+
+    let resp = client
+        .post(&url)
+        .header("X-Tester-Key", key)
+        .send()
+        .await
+        .map_err(|e| anyhow::anyhow!("Could not reach tester verification server: {e}"))?;
+    let status_code = resp.status().as_u16();
+    let body = resp.text().await.unwrap_or_default();
+    Ok(parse_tester_verify_response(status_code, &body))
+}
+
+/// Calls `POST {base}/tester/feedback` with header `X-Tester-Key` (10s timeout, strictly on-demand).
+pub async fn submit_tester_feedback_remote(
+    cfg: &LauncherConfig,
+    app_version: &str,
+    tester_key: &str,
+    payload: &TesterFeedbackPayload,
+    log_attached: bool,
+    log_trimmed: bool,
+) -> anyhow::Result<TesterFeedbackSubmitResult> {
+    let key = tester_key.trim();
+    if key.is_empty() {
+        anyhow::bail!("No verified tester invite key is saved.");
+    }
+    let url = resolve_tester_endpoint_url(cfg, "tester/feedback").ok_or_else(|| {
+        anyhow::anyhow!("Telemetry endpoint URL is not configured (must start with https://).")
+    })?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(TESTER_API_TIMEOUT_SECS))
+        .user_agent(format!("MiniVI-Launcher/{app_version}"))
+        .build()?;
+
+    let resp = client
+        .post(&url)
+        .header("X-Tester-Key", key)
+        .json(payload)
+        .send()
+        .await
+        .map_err(|e| anyhow::anyhow!("Could not reach tester feedback server: {e}"))?;
+    let status_code = resp.status().as_u16();
+    let body = resp.text().await.unwrap_or_default();
+    Ok(parse_tester_feedback_response(
+        status_code,
+        &body,
+        log_attached,
+        log_trimmed,
+    ))
+}
+
+/// Calls `GET {base}/tester/my-reports` with header `X-Tester-Key` (10s timeout, strictly on-demand).
+pub async fn fetch_my_tester_reports_remote(
+    cfg: &LauncherConfig,
+    app_version: &str,
+    tester_key: &str,
+) -> anyhow::Result<TesterMyReportsResult> {
+    let key = tester_key.trim();
+    if key.is_empty() {
+        anyhow::bail!("No verified tester invite key is saved.");
+    }
+    let url = resolve_tester_endpoint_url(cfg, "tester/my-reports").ok_or_else(|| {
+        anyhow::anyhow!("Telemetry endpoint URL is not configured (must start with https://).")
+    })?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(TESTER_API_TIMEOUT_SECS))
+        .user_agent(format!("MiniVI-Launcher/{app_version}"))
+        .build()?;
+
+    let resp = client
+        .get(&url)
+        .header("X-Tester-Key", key)
+        .send()
+        .await
+        .map_err(|e| anyhow::anyhow!("Could not reach tester reports server: {e}"))?;
+    let status_code = resp.status().as_u16();
+    let body = resp.text().await.unwrap_or_default();
+    Ok(parse_tester_my_reports_response(status_code, &body))
 }
 
 #[cfg(test)]
@@ -2565,5 +3213,144 @@ mod tests {
         cfg.presence_opt_in = Some(false);
         cfg.telemetry_opt_in = Some(true);
         assert!(!should_poll_standalone_online(&cfg, true, false));
+    }
+
+    #[test]
+    fn tester_feedback_payload_sanitizes_paths_and_keys_and_parses_worker_responses() {
+        let mut cfg = LauncherConfig::default();
+        ensure_telemetry_install_id(&mut cfg);
+        cfg.tester_key = Some("mvi_t_SecretInviteKey98765".to_owned());
+        cfg.tester_name = Some("vox".to_owned());
+        cfg.title_dir = Some(r"D:\PrivateGames\SecretTitleFolder".to_owned());
+        cfg.launch_settings.cache_dir = Some(r"C:\Users\Alice\MiniVICache".to_owned());
+        cfg.launch_settings.ray_tracing_mode = "hw".to_owned();
+        cfg.launch_settings.ray_tracing = true;
+        cfg.telemetry_endpoint_url =
+            Some("https://minivi-launcher-telemetry.androtim2006-cloudflare.workers.dev/ping".to_owned());
+
+        assert_eq!(
+            resolve_tester_endpoint_url(&cfg, "tester/verify").as_deref(),
+            Some("https://minivi-launcher-telemetry.androtim2006-cloudflare.workers.dev/tester/verify")
+        );
+        assert_eq!(
+            resolve_tester_endpoint_url(&cfg, "tester/feedback").as_deref(),
+            Some("https://minivi-launcher-telemetry.androtim2006-cloudflare.workers.dev/tester/feedback")
+        );
+        assert_eq!(
+            resolve_tester_endpoint_url(&cfg, "tester/my-reports").as_deref(),
+            Some("https://minivi-launcher-telemetry.androtim2006-cloudflare.workers.dev/tester/my-reports")
+        );
+
+        let hw = sample_hw();
+        let sanitize_ctx = SanitizeContext {
+            title_dir: cfg.title_dir.clone(),
+            cache_dir: cfg.launch_settings.cache_dir.clone(),
+            custom_terms: vec!["mvi_t_SecretInviteKey98765".to_owned()],
+            username: Some("Alice".to_owned()),
+            ..Default::default()
+        };
+        let input = TesterFeedbackInput {
+            category: "crash".to_owned(),
+            severity: "high".to_owned(),
+            repro: "sometimes".to_owned(),
+            title: "DX12 device removed near highway".to_owned(),
+            details: "Crashed with key mvi_t_SecretInviteKey98765 at C:\\Users\\Alice\\Desktop\\log.txt".to_owned(),
+            location: Some("Intro interior / highway".to_owned()),
+            attach_log: true,
+        };
+        let candidate = PerfLogPromptCandidate {
+            duration_secs: 420,
+            avg_fps: Some(41.2),
+            exit_status: "device_removed".to_owned(),
+            crash_kind: Some("device_removed".to_owned()),
+            crash_sig: Some("0x887A0006".to_owned()),
+            minivi_version: "v0.1.320".to_owned(),
+            res: "1440p".to_owned(),
+            rt_mode: "hw".to_owned(),
+            preset: "custom".to_owned(),
+            log_path: None,
+            lab_run_id: None,
+        };
+        let raw_log = "2026-12-05T05:00:00Z INFO startup key=mvi_t_SecretInviteKey98765 path=D:\\PrivateGames\\SecretTitleFolder\\game.exe\n2026-12-05T05:05:00Z ERROR DXGI_ERROR_DEVICE_HUNG 0x887A0006\n";
+
+        let (payload, log_attached, _log_trimmed) = build_tester_feedback_payload(
+            &cfg,
+            &hw,
+            "0.1.46",
+            &input,
+            Some(&candidate),
+            Some(raw_log),
+            &sanitize_ctx,
+        )
+        .expect("valid tester feedback payload");
+
+        assert!(log_attached);
+        let json = serde_json::to_string(&payload).expect("serialize payload");
+        assert!(!json.contains("mvi_t_SecretInviteKey98765"));
+        assert!(!json.contains("SecretTitleFolder"));
+        assert!(!json.contains("Alice"));
+        assert!(!json.contains("MiniVICache"));
+        assert_eq!(payload.rt_mode.as_deref(), Some("hw"));
+        assert_eq!(payload.avg_fps, Some(41.2));
+        assert_eq!(payload.duration_secs, Some(420));
+        assert_eq!(payload.exit_status.as_deref(), Some("device_removed"));
+        assert!(payload.switches.as_deref().unwrap_or("").contains("HW_RT=1"));
+
+        // Validation guards
+        let mut short_title = input.clone();
+        short_title.title = "hi".to_owned();
+        assert!(build_tester_feedback_payload(
+            &cfg,
+            &hw,
+            "0.1.46",
+            &short_title,
+            None,
+            None,
+            &sanitize_ctx
+        )
+        .is_err());
+
+        // Response parsing: verify 200, 401, 403
+        let verify_ok = parse_tester_verify_response(
+            200,
+            r#"{"ok":true,"tester_name":"vox","role":"tester","gpu_hint":"RTX 4050 6GB","report_count":3}"#,
+        );
+        assert!(verify_ok.ok);
+        assert_eq!(verify_ok.tester_name.as_deref(), Some("vox"));
+        assert_eq!(verify_ok.report_count, Some(3));
+
+        let verify_bad = parse_tester_verify_response(401, r#"{"ok":false,"error":"invalid_tester_key"}"#);
+        assert!(!verify_bad.ok);
+        assert!(verify_bad.error.as_deref().unwrap_or("").to_lowercase().contains("invalid"));
+
+        let verify_revoked = parse_tester_verify_response(403, r#"{"ok":false,"error":"tester_key_revoked"}"#);
+        assert!(!verify_revoked.ok);
+        assert!(verify_revoked.error.as_deref().unwrap_or("").to_lowercase().contains("revoked"));
+
+        // Feedback submit 200 & 429
+        let submit_ok = parse_tester_feedback_response(
+            200,
+            r#"{"ok":true,"id":12,"report_log_id":325,"tester_name":"vox","status":"open"}"#,
+            true,
+            false,
+        );
+        assert!(submit_ok.ok);
+        assert_eq!(submit_ok.id, Some(12));
+        assert_eq!(submit_ok.report_log_id, Some(325));
+        assert!(submit_ok.log_attached);
+
+        let submit_rl = parse_tester_feedback_response(429, r#"{"ok":false,"error":"rate_limited"}"#, false, false);
+        assert!(!submit_rl.ok);
+        assert!(submit_rl.error.as_deref().unwrap_or("").contains("429"));
+
+        // My reports parsing (string or numeric received_at)
+        let reports_ok = parse_tester_my_reports_response(
+            200,
+            r#"{"ok":true,"tester_name":"vox","reports":[{"id":12,"received_at":"2026-12-05T05:00:00Z","category":"crash","severity":"high","repro":"sometimes","title":"DX12 hang","status":"triaged","admin_note":"Fixed in v0.1.321","minivi_version":"v0.1.320","report_log_id":325}]}"#,
+        );
+        assert!(reports_ok.ok);
+        assert_eq!(reports_ok.reports.len(), 1);
+        assert_eq!(reports_ok.reports[0].status, "triaged");
+        assert_eq!(reports_ok.reports[0].admin_note.as_deref(), Some("Fixed in v0.1.321"));
     }
 }

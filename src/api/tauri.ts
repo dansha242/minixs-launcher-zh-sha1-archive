@@ -33,6 +33,10 @@ import type {
   SourceBuildProgress,
   SourceCommitInfo,
   TelemetryPreview,
+  TesterFeedbackInput,
+  TesterFeedbackSubmitResult,
+  TesterMyReportsResult,
+  TesterVerifyCommandResult,
 } from "../types/launcher";
 
 export const api = {
@@ -190,6 +194,13 @@ export const api = {
   getOnlineCount: () => invoke<number | null>("get_online_count"),
   markWhatsNewSeen: (launcherVersion: string | null, miniviTag: string | null) =>
     invoke<LauncherConfig>("mark_whats_new_seen", { launcherVersion, miniviTag }),
+
+  verifyTesterKey: (key: string) =>
+    invoke<TesterVerifyCommandResult>("verify_tester_key", { key }),
+  clearTesterKey: () => invoke<LauncherConfig>("clear_tester_key"),
+  submitTesterFeedback: (input: TesterFeedbackInput) =>
+    invoke<TesterFeedbackSubmitResult>("submit_tester_feedback", { input }),
+  fetchMyTesterReports: () => invoke<TesterMyReportsResult>("fetch_my_tester_reports"),
 
   onProcessLog: (cb: (line: ProcessLogLine) => void): Promise<UnlistenFn> =>
     listen<ProcessLogLine>("process-log", (e) => cb(e.payload)),

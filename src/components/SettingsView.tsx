@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ChevronDown, ChevronRight, Save, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, KeyRound, Save, Trash2 } from "lucide-react";
 
 import type {
   EnvOverride,
@@ -10,6 +10,7 @@ import type {
   PresentMonStatus,
   SaveFolderInfo,
   TelemetryPreview,
+  TesterVerifyCommandResult,
 } from "../types/launcher";
 
 interface SettingsViewProps {
@@ -58,6 +59,10 @@ interface SettingsViewProps {
   onGrantPresentMonEtw: () => void;
   onRunFullOfflinePreload: () => void;
   fullPreloadDisabled: boolean;
+  testerName: string | null;
+  onVerifyTesterKey: (key: string) => Promise<TesterVerifyCommandResult>;
+  onClearTesterKey: () => Promise<void>;
+  onOpenTesterFeedback: () => void;
 }
 
 function formatSaveModified(folder: SaveFolderInfo): string {
@@ -123,8 +128,17 @@ export function SettingsView({
   onGrantPresentMonEtw,
   onRunFullOfflinePreload,
   fullPreloadDisabled,
+  testerName,
+  onVerifyTesterKey,
+  onClearTesterKey,
+  onOpenTesterFeedback,
 }: SettingsViewProps) {
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [testerAccessOpen, setTesterAccessOpen] = useState(Boolean(testerName));
+  const [testerKeyDraft, setTesterKeyDraft] = useState("");
+  const [verifyingTesterKey, setVerifyingTesterKey] = useState(false);
+  const [testerKeyError, setTesterKeyError] = useState<string | null>(null);
+  const [removingTesterKey, setRemovingTesterKey] = useState(false);
   const [telemetryPreviewOpen, setTelemetryPreviewOpen] = useState(false);
   const [newKey, setNewKey] = useState("VICTORY_");
   const [newVal, setNewVal] = useState("1");
@@ -1557,6 +1571,140 @@ export function SettingsView({
                 </button>
               </div>
             </div>
+          </div>
+        )}
+      </section>
+
+      {/* Subtle collapsible Tester Invite Key access card */}
+      <section className="section tester-invite-section">
+        <button
+          type="button"
+          className="collapse-toggle"
+          onClick={() => setTesterAccessOpen((o) => !o)}
+          aria-expanded={testerAccessOpen}
+        >
+          {testerAccessOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+          <KeyRound size={13} />
+          <span>Tester Invite Key</span>
+          {testerName && (
+            <span className="tester-badge mono" style={{ marginLeft: 4 }}>
+              [Tester: {testerName}]
+            </span>
+          )}
+        </button>
+
+        {testerAccessOpen && (
+          <div className="tester-invite-card">
+            {testerName ? (
+              <div className="flat-row">
+                <div className="flat-row-main">
+                  <span className="flat-row-title">
+                    Signed in as <span className="mono">{testerName}</span>
+                  </span>
+                  <span className="flat-row-sub">
+                    Tester Feedback tab is unlocked. On-demand API requests only — zero background
+                    polling. Your invite key is never exported or included in logs.
+                  </span>
+                </div>
+                <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={onOpenTesterFeedback}
+                  >
+                    Open Tester Feedback
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={removingTesterKey}
+                    onClick={async () => {
+                      setRemovingTesterKey(true);
+                      setTesterKeyError(null);
+                      try {
+                        await onClearTesterKey();
+                        setTesterKeyDraft("");
+                      } catch (err) {
+                        setTesterKeyError(err instanceof Error ? err.message : String(err));
+                      } finally {
+                        setRemovingTesterKey(false);
+                      }
+                    }}
+                  >
+                    {removingTesterKey ? "Removing..." : "Remove Key"}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                <span className="flat-row-sub">
+                  Have a selected-tester invite key (<span className="mono">mvi_t_...</span>)?
+                  Verify it here to unlock the Tester Feedback panel.
+                </span>
+                <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                  <input
+                    type="password"
+                    className="input mono"
+                    style={{ flex: 1 }}
+                    autoComplete="off"
+                    spellCheck={false}
+                    placeholder="mvi_t_..."
+                    value={testerKeyDraft}
+                    onChange={(e) => {
+                      setTesterKeyDraft(e.target.value);
+                      if (testerKeyError) setTesterKeyError(null);
+                    }}
+                    onKeyDown={async (e) => {
+                      if (e.key === "Enter" && testerKeyDraft.trim() && !verifyingTesterKey) {
+                        e.preventDefault();
+                        setVerifyingTesterKey(true);
+                        setTesterKeyError(null);
+                        try {
+                          const res = await onVerifyTesterKey(testerKeyDraft.trim());
+                          if (res.verify.ok) {
+                            setTesterKeyDraft("");
+                          } else {
+                            setTesterKeyError(res.verify.error ?? "Could not verify tester key.");
+                          }
+                        } catch (err) {
+                          setTesterKeyError(err instanceof Error ? err.message : String(err));
+                        } finally {
+                          setVerifyingTesterKey(false);
+                        }
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={!testerKeyDraft.trim() || verifyingTesterKey}
+                    onClick={async () => {
+                      setVerifyingTesterKey(true);
+                      setTesterKeyError(null);
+                      try {
+                        const res = await onVerifyTesterKey(testerKeyDraft.trim());
+                        if (res.verify.ok) {
+                          setTesterKeyDraft("");
+                        } else {
+                          setTesterKeyError(res.verify.error ?? "Could not verify tester key.");
+                        }
+                      } catch (err) {
+                        setTesterKeyError(err instanceof Error ? err.message : String(err));
+                      } finally {
+                        setVerifyingTesterKey(false);
+                      }
+                    }}
+                  >
+                    {verifyingTesterKey ? "Verifying..." : "Verify & Save"}
+                  </button>
+                </div>
+                {testerKeyError && (
+                  <div className="tester-alert error" role="alert">
+                    <span>{testerKeyError}</span>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
       </section>

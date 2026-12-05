@@ -177,6 +177,13 @@ pub struct LauncherConfig {
     pub cold_launch_tracked_version: Option<String>,
     /// Number of Play launches completed on `cold_launch_tracked_version` (auto-dismisses at >= 2).
     pub cold_launch_count: u32,
+    /// Verified selected-tester invite key (`mvi_t_...`). Stored only in local `config.json`;
+    /// never printed, logged, or exported in reports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tester_key: Option<String>,
+    /// Display name returned by `POST /tester/verify` for the verified tester key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tester_name: Option<String>,
 }
 
 /// Records a Play launch on `minivi_version` and automatically marks `last_warmed_minivi_version`
@@ -241,6 +248,8 @@ impl Default for LauncherConfig {
             last_warmed_minivi_version: None,
             cold_launch_tracked_version: None,
             cold_launch_count: 0,
+            tester_key: None,
+            tester_name: None,
         }
     }
 }

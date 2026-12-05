@@ -125,6 +125,8 @@ export interface LauncherConfig {
   last_warmed_minivi_version?: string | null;
   cold_launch_tracked_version?: string | null;
   cold_launch_count?: number;
+  tester_key?: string | null;
+  tester_name?: string | null;
 }
 
 export type CheckStatus = "ok" | "warning" | "missing" | "corrupt" | "optional";
@@ -518,4 +520,71 @@ export interface SharePerfLogResult {
   message: string;
 }
 
-export type NavTab = "play" | "setup" | "settings" | "lab" | "logs";
+export type TesterFeedbackCategory =
+  | "crash"
+  | "visual"
+  | "perf"
+  | "latency"
+  | "input"
+  | "launcher"
+  | "suggestion";
+
+export type TesterFeedbackSeverity = "blocker" | "high" | "medium" | "low";
+export type TesterFeedbackRepro = "always" | "sometimes" | "once";
+
+export interface TesterVerifyResult {
+  ok: boolean;
+  tester_name: string | null;
+  role: string | null;
+  gpu_hint: string | null;
+  report_count: number | null;
+  error: string | null;
+}
+
+export interface TesterVerifyCommandResult {
+  verify: TesterVerifyResult;
+  config: LauncherConfig | null;
+}
+
+export interface TesterFeedbackInput {
+  category: TesterFeedbackCategory;
+  severity: TesterFeedbackSeverity;
+  repro: TesterFeedbackRepro;
+  title: string;
+  details: string;
+  location: string | null;
+  attach_log: boolean;
+}
+
+export interface TesterFeedbackSubmitResult {
+  ok: boolean;
+  id: number | null;
+  report_log_id: number | null;
+  tester_name: string | null;
+  status: string | null;
+  error: string | null;
+  log_attached: boolean;
+  log_trimmed: boolean;
+}
+
+export interface TesterReportSummary {
+  id: number;
+  received_at: string;
+  category: string;
+  severity: string;
+  repro: string;
+  title: string;
+  status: "open" | "triaged" | "fixed" | "wontfix" | string;
+  admin_note: string | null;
+  minivi_version: string | null;
+  report_log_id: number | null;
+}
+
+export interface TesterMyReportsResult {
+  ok: boolean;
+  tester_name: string | null;
+  reports: TesterReportSummary[];
+  error: string | null;
+}
+
+export type NavTab = "play" | "setup" | "settings" | "lab" | "logs" | "tester";
