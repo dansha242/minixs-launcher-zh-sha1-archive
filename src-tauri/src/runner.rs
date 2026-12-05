@@ -554,7 +554,7 @@ pub struct PresentMonRecordingState {
 }
 
 /// Extracts `draws/frame` from a `victory_gpu::host:` live log line (e.g. `18.5 fps, ..., 2450 draws/frame`).
-pub fn parse_draws_per_frame_from_line(line: &str) -> Option<u32> {
+pub fn parse_draws_per_frame_from_line(line: &str) -> Option<u64> {
     static RE: OnceLock<Regex> = OnceLock::new();
     if !line.contains("draws/frame") {
         return None;
@@ -562,7 +562,7 @@ pub fn parse_draws_per_frame_from_line(line: &str) -> Option<u32> {
     let re = RE.get_or_init(|| {
         Regex::new(r"(?i)\b(\d+)\s+draws/frame\b").expect("valid draws/frame regex")
     });
-    re.captures(line)?.get(1)?.as_str().parse::<u32>().ok()
+    re.captures(line)?.get(1)?.as_str().parse::<u64>().ok()
 }
 
 /// Tracks continuous in-world rendering (`draws/frame >= 500` for at least `required_secs`,
