@@ -44,7 +44,7 @@ use crate::logs::{
     analyze_log, filter_crashes_log_since, find_latest_crashes_log, list_victory_logs,
     read_log_for_analysis, read_log_tail, LogAnalysis, LogFileSummary,
 };
-use crate::preflight::{run_preflight, PreflightReport};
+use crate::preflight::{run_preflight_for_console, PreflightReport};
 use crate::presentmon::{
     download_presentmon_binary, get_presentmon_status as probe_presentmon_status,
     grant_perf_log_users_via_uac, PresentMonStatus,
@@ -57,9 +57,10 @@ use crate::report::{
 use crate::runner::{
     reconcile_and_reattach_on_startup, skip_warmup_and_launch, spawn_managed_process,
     spawn_managed_process_with_followup, spawn_reattached_session_watcher,
-    start_presentmon_for_run, stop_active_process, ActivePlaySession, PendingPlayLaunch,
-    PendingPresentMonCapture, PreloadProgressPayload, ProcessLogLine, ProcessPhase,
-    ProcessStatusPayload, RunnerState, SharedRunner,
+    start_manual_presentmon_capture, stop_active_process, stop_manual_presentmon_capture,
+    ActivePlaySession, PendingPlayLaunch, PendingPresentMonCapture, PreloadProgressPayload,
+    PresentMonRecordingState, ProcessLogLine, ProcessPhase, ProcessStatusPayload, RunnerState,
+    SharedRunner,
 };
 use crate::sanitizer::SanitizeContext;
 use crate::screenshots::{
@@ -68,13 +69,15 @@ use crate::screenshots::{
 };
 use crate::telemetry::{
     assemble_perf_log_source, build_perf_log_report_payload, build_telemetry_preview,
-    build_tester_feedback_payload, canonical_perf_log_key, classify_exit_status,
+    build_tester_feedback_payload_with_selected, canonical_perf_log_key, classify_exit_status,
     dispatch_telemetry_ping, ensure_telemetry_install_id, extract_crash_diagnostics,
-    fetch_my_tester_reports_remote, fetch_online_count, generate_uuid_v4, send_telemetry_ping,
+    extract_lab_run_metadata, extract_selected_log_metadata, fetch_my_tester_reports_remote,
+    fetch_online_count, fetch_public_qa_feed_remote, generate_uuid_v4, send_telemetry_ping,
     should_poll_standalone_online, submit_tester_feedback_remote, upload_performance_log_report,
-    verify_tester_key_remote, PerfLogPromptCandidate, SharePerfLogResult, TelemetryEventKind,
-    TelemetryPreview, TesterFeedbackInput, TesterFeedbackSubmitResult, TesterMyReportsResult,
-    TesterVerifyResult, ONLINE_POLL_INTERVAL_SECS, TELEMETRY_HEARTBEAT_INTERVAL_SECS,
+    verify_tester_key_remote, FeedbackLogChoice, PerfLogPromptCandidate, PublicQaFeedResult,
+    SelectedRunMetadata, SharePerfLogResult, TelemetryEventKind, TelemetryPreview,
+    TesterFeedbackInput, TesterFeedbackSubmitResult, TesterMyReportsResult, TesterVerifyResult,
+    ONLINE_POLL_INTERVAL_SECS, TELEMETRY_HEARTBEAT_INTERVAL_SECS,
 };
 use crate::updater::{
     check_build_toolchain, check_launcher_update, fetch_minivi_releases, fetch_recent_commits,
@@ -100,6 +103,7 @@ pub struct BootstrapState {
     pub toolchain: BuildToolchainStatus,
     pub process_status: ProcessStatusPayload,
     pub preload_progress: Option<PreloadProgressPayload>,
+    pub presentmon_recording: PresentMonRecordingState,
     pub session_logs: Vec<ProcessLogLine>,
     pub victory_logs: Vec<LogFileSummary>,
     pub victory_home_path: String,
@@ -160,11 +164,12 @@ fn build_sanitize_context(cfg: &LauncherConfig) -> SanitizeContext {
 }
 
 fn preflight_for_cfg(cfg: &LauncherConfig, hw: &HardwareInfo) -> PreflightReport {
-    run_preflight(
+    run_preflight_for_console(
         cfg.title_dir.as_deref(),
         cfg.title_exe.as_deref(),
         cfg.active_build().map(|b| b.exe_path.as_str()),
         hw,
+        &cfg.launch_settings.console_profile,
     )
 }
 
@@ -173,11 +178,21 @@ async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapStat
     let cfg = state.config.lock().await.clone();
     let preflight = preflight_for_cfg(&cfg, &state.hardware);
     let toolchain = check_build_toolchain();
-    let (status, preload_progress, session_logs) = {
+    let (status, preload_progress, presentmon_recording, session_logs) = {
         let r = state.runner.lock().await;
+        let pm_rec = match r.active_presentmon_session.as_ref() {
+            Some(sess) => PresentMonRecordingState {
+                active: true,
+                run_id: Some(sess.run_id.clone()),
+                started_at_unix: Some(sess.started_at_unix),
+                note: None,
+            },
+            None => PresentMonRecordingState::default(),
+        };
         (
             r.status.clone(),
             r.preload_progress.clone(),
+            pm_rec,
             r.session_logs.clone(),
         )
     };
@@ -211,6 +226,7 @@ async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapStat
         toolchain,
         process_status: status,
         preload_progress,
+        presentmon_recording,
         session_logs,
         victory_logs,
         victory_home_path: runtime_home.to_string_lossy().into_owned(),
@@ -753,23 +769,22 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
             &warmed_shas,
         );
 
-    let presentmon_capture = if cfg.launch_settings.auto_capture_presentmon {
-        lab_run_id.as_ref().map(|run_id| {
-            let target_exe_name = build_exe
-                .file_name()
-                .and_then(|n| n.to_str())
-                .filter(|n| n.to_ascii_lowercase().ends_with(".exe"))
-                .unwrap_or("MiniVI.exe")
-                .to_owned();
-            PendingPresentMonCapture {
-                run_id: run_id.clone(),
-                target_exe_name,
-                resource_dir: app.path().resource_dir().ok(),
-            }
-        })
-    } else {
-        None
-    };
+    let presentmon_capture = lab_run_id.as_ref().map(|run_id| {
+        let target_exe_name = build_exe
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| n.to_ascii_lowercase().ends_with(".exe"))
+            .unwrap_or("MiniVI.exe")
+            .to_owned();
+        let resource_dir = app.path().resource_dir().ok();
+        let etw_ready = probe_presentmon_status(&runtime_home, resource_dir.as_deref()).etw_ready;
+        PendingPresentMonCapture {
+            run_id: run_id.clone(),
+            target_exe_name,
+            resource_dir,
+            auto_start_in_world: cfg.launch_settings.auto_capture_presentmon && etw_ready,
+        }
+    });
 
     let play_session = ActivePlaySession {
         started_at: std::time::SystemTime::now()
@@ -828,10 +843,6 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
         let mut guard = state.runner.lock().await;
         guard.active_lab_run_id = lab_run_id;
         guard.active_play_session = Some(play_session);
-    }
-
-    if let Some(ref pm_cap) = presentmon_capture {
-        start_presentmon_for_run(&app, &state.runner, &runtime_home, pm_cap).await;
     }
 
     let phase = if cfg.launch_settings.preload_before_launch {
@@ -1686,9 +1697,14 @@ async fn verify_tester_key(
 ) -> Result<TesterVerifyCommandResult, String> {
     let trimmed = key.trim().to_owned();
     let cfg_snapshot = state.config.lock().await.clone();
-    let verify = verify_tester_key_remote(&cfg_snapshot, env!("CARGO_PKG_VERSION"), &trimmed)
-        .await
-        .map_err(|e| format!("{e:#}"))?;
+    let verify = verify_tester_key_remote(
+        &cfg_snapshot,
+        &state.hardware,
+        env!("CARGO_PKG_VERSION"),
+        &trimmed,
+    )
+    .await
+    .map_err(|e| format!("{e:#}"))?;
     if !verify.ok {
         return Ok(TesterVerifyCommandResult {
             verify,
@@ -1718,10 +1734,182 @@ async fn clear_tester_key(state: State<'_, AppState>) -> Result<LauncherConfig, 
 }
 
 #[tauri::command]
+async fn set_tester_show_name_default(
+    show_name: bool,
+    state: State<'_, AppState>,
+) -> Result<LauncherConfig, String> {
+    let mut cfg = state.config.lock().await;
+    cfg.tester_show_name_default = show_name;
+    save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+    Ok(cfg.clone())
+}
+
+#[tauri::command]
+async fn fetch_public_qa_feed(state: State<'_, AppState>) -> Result<PublicQaFeedResult, String> {
+    let cfg_snapshot = state.config.lock().await.clone();
+    fetch_public_qa_feed_remote(&cfg_snapshot, env!("CARGO_PKG_VERSION"))
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn list_feedback_log_choices(
+    state: State<'_, AppState>,
+) -> Result<Vec<FeedbackLogChoice>, String> {
+    let cfg = state.config.lock().await.clone();
+    let sanitize_ctx = build_sanitize_context(&cfg);
+    let lab_runs = load_lab_runs_from(&lab_runs_file_path());
+    let victory_logs = list_victory_logs();
+
+    let mut choices: Vec<FeedbackLogChoice> = Vec::new();
+    let mut seen_log_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    // 1. Saved Lab Runs (rich metadata already stored)
+    for run in lab_runs.iter().take(15) {
+        let log_key = run
+            .log_path
+            .as_deref()
+            .and_then(|p| Path::new(p).file_name().and_then(|n| n.to_str()))
+            .map(|s| s.to_ascii_lowercase());
+        if let Some(ref k) = log_key {
+            seen_log_keys.insert(k.clone());
+        }
+        let dred = run.stability.dred_count as u64;
+        let dev_rem = run.stability.device_removed_count as u64;
+        let exit_status = classify_exit_status(run.stability.exit_code, false, dev_rem, dred);
+        let rt_label = match run.settings_summary.ray_tracing.as_str() {
+            "HW-RT" => "HW-RT",
+            "SW-RT" => "SW-RT",
+            _ => "RT Off",
+        };
+        let res_slug = if run.settings.console_profile == "series-s" {
+            format!("{}p", run.settings.series_s_res.trim())
+        } else {
+            run.settings.resolution.clone()
+        };
+        let dt = chrono::DateTime::from_timestamp(run.started_at as i64, 0)
+            .map(|d| d.with_timezone(&chrono::Local).format("%b %d %H:%M").to_string())
+            .unwrap_or_else(|| "Recent".to_owned());
+        let fps_part = run
+            .performance
+            .avg_fps
+            .map(|f| format!(" · {f:.1} fps"))
+            .unwrap_or_default();
+        let status_badge = if exit_status == "clean" {
+            "Clean"
+        } else if exit_status == "device_removed" {
+            "GPU Hang"
+        } else {
+            "Crash"
+        };
+        let preset_short = if run.preset == "portwatch-rt" {
+            "Lab RT"
+        } else if run.preset == "portwatch-normal" {
+            "Lab"
+        } else {
+            run.preset.as_str()
+        };
+        let label = format!(
+            "{dt} · {} · {res_slug} · {rt_label} ({preset_short}){fps_part} · {status_badge}",
+            run.settings_summary.minivi_version
+        );
+        choices.push(FeedbackLogChoice {
+            id: format!("lab:{}", run.id),
+            kind: "lab_run".to_owned(),
+            lab_run_id: Some(run.id.clone()),
+            log_path: run.log_path.clone(),
+            label,
+            timestamp_epoch: run.started_at,
+            minivi_version: Some(run.settings_summary.minivi_version.clone()),
+            res: Some(res_slug),
+            rt_mode: Some(classify_rt_mode(&run.settings).to_owned()),
+            preset: Some(run.preset.clone()),
+            avg_fps: run.performance.avg_fps,
+            exit_status,
+        });
+    }
+
+    // 2. Recent `minivi-play-*.log` files not already represented by a Lab Run
+    for log_file in victory_logs.iter().take(20) {
+        let lower_name = log_file.name.to_ascii_lowercase();
+        if !(lower_name.starts_with("minivi-play-") || lower_name.starts_with("victory-play-")) {
+            continue;
+        }
+        if seen_log_keys.contains(&lower_name) {
+            continue;
+        }
+        seen_log_keys.insert(lower_name);
+
+        let raw = std::fs::read_to_string(&log_file.path).unwrap_or_default();
+        let meta = extract_selected_log_metadata(&raw, &sanitize_ctx);
+        let dt = chrono::DateTime::from_timestamp(log_file.modified_epoch_secs as i64, 0)
+            .map(|d| d.with_timezone(&chrono::Local).format("%b %d %H:%M").to_string())
+            .unwrap_or_else(|| "Saved".to_owned());
+        let ver = meta
+            .minivi_version
+            .clone()
+            .unwrap_or_else(|| "MiniVI".to_owned());
+        let res_part = meta
+            .res
+            .as_deref()
+            .map(|r| format!(" · {r}"))
+            .unwrap_or_default();
+        let rt_part = match meta.rt_mode.as_deref() {
+            Some("hw") => " · HW-RT",
+            Some("sw") => " · SW-RT",
+            Some("off") => " · RT Off",
+            _ => "",
+        };
+        let fps_part = meta
+            .avg_fps
+            .map(|f| format!(" · {f:.1} fps"))
+            .unwrap_or_default();
+        let exit_status = meta
+            .exit_status
+            .clone()
+            .unwrap_or_else(|| "clean".to_owned());
+        let status_badge = if exit_status == "clean" {
+            "Clean"
+        } else if exit_status == "device_removed" {
+            "GPU Hang"
+        } else {
+            "Crash"
+        };
+        let label = format!("{dt} · {ver}{res_part}{rt_part}{fps_part} · {status_badge}");
+        choices.push(FeedbackLogChoice {
+            id: format!("log:{}", log_file.path),
+            kind: "log_file".to_owned(),
+            lab_run_id: None,
+            log_path: Some(log_file.path.clone()),
+            label,
+            timestamp_epoch: log_file.modified_epoch_secs,
+            minivi_version: meta.minivi_version,
+            res: meta.res,
+            rt_mode: meta.rt_mode,
+            preset: meta.preset,
+            avg_fps: meta.avg_fps,
+            exit_status,
+        });
+    }
+
+    choices.sort_by(|a, b| b.timestamp_epoch.cmp(&a.timestamp_epoch));
+    choices.truncate(15);
+    Ok(choices)
+}
+
+#[tauri::command]
 async fn submit_tester_feedback(
     input: TesterFeedbackInput,
     state: State<'_, AppState>,
 ) -> Result<TesterFeedbackSubmitResult, String> {
+    if input.remember_show_name {
+        let mut cfg_guard = state.config.lock().await;
+        if cfg_guard.tester_show_name_default != input.show_name {
+            cfg_guard.tester_show_name_default = input.show_name;
+            let _ = save_config_to(&config_file_path(), &cfg_guard);
+        }
+    }
+
     let cfg = state.config.lock().await.clone();
     let tester_key = cfg
         .tester_key
@@ -1740,54 +1928,95 @@ async fn submit_tester_feedback(
         )
     };
 
-    let raw_log: Option<String> = if input.attach_log {
-        let file_log_text = last_candidate
-            .as_ref()
-            .and_then(|c| c.log_path.as_deref())
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .or_else(|| {
-                list_victory_logs()
-                    .first()
-                    .and_then(|newest| std::fs::read_to_string(&newest.path).ok())
-            });
-        let session_line_refs: Vec<&str> = session_logs.iter().map(|l| l.text.as_str()).collect();
-        let victory_home = victory_home_dir();
-        let data_dir_path = cfg
-            .launch_settings
-            .data_dir
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from);
-        let since_epoch = last_launch_epoch.unwrap_or(0).saturating_sub(5);
-        let recent_crashes_log = find_latest_crashes_log(&victory_home, data_dir_path.as_deref())
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .map(|raw| {
-                if since_epoch > 0 {
-                    filter_crashes_log_since(&raw, since_epoch)
-                } else {
-                    raw
-                }
-            })
-            .filter(|s| !s.trim().is_empty());
+    let sanitize_ctx = build_sanitize_context(&cfg);
+    let source_mode = input
+        .log_source_mode
+        .as_deref()
+        .unwrap_or(if input.attach_log { "latest" } else { "none" });
 
-        assemble_perf_log_source(
-            file_log_text.as_deref(),
-            &session_line_refs,
-            recent_crashes_log.as_deref(),
-            last_candidate.as_ref(),
-        )
-    } else {
-        None
+    let (raw_log, selected_meta): (Option<String>, Option<SelectedRunMetadata>) = match source_mode {
+        "none" => (None, None),
+        "lab_run" => {
+            let run_id = input
+                .selected_lab_run_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "No saved Lab Run selected.".to_owned())?;
+            let runs = load_lab_runs_from(&lab_runs_file_path());
+            let run = runs
+                .into_iter()
+                .find(|r| r.id == run_id)
+                .ok_or_else(|| format!("Selected run '{run_id}' could not be found."))?;
+            let meta = extract_lab_run_metadata(&run, &sanitize_ctx);
+            let file_txt = run
+                .log_path
+                .as_deref()
+                .and_then(|p| std::fs::read_to_string(p).ok());
+            (file_txt, Some(meta))
+        }
+        "log_file" => {
+            let log_path = input
+                .selected_log_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "No .log file selected.".to_owned())?;
+            let file_txt = std::fs::read_to_string(log_path)
+                .map_err(|_| "Could not read the selected .log file from disk.".to_owned())?;
+            let meta = extract_selected_log_metadata(&file_txt, &sanitize_ctx);
+            (Some(file_txt), Some(meta))
+        }
+        _ => {
+            // "latest": assemble latest session/play log + recent crashes.log
+            let file_log_text = last_candidate
+                .as_ref()
+                .and_then(|c| c.log_path.as_deref())
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .or_else(|| {
+                    list_victory_logs()
+                        .first()
+                        .and_then(|newest| std::fs::read_to_string(&newest.path).ok())
+                });
+            let session_line_refs: Vec<&str> =
+                session_logs.iter().map(|l| l.text.as_str()).collect();
+            let victory_home = victory_home_dir();
+            let data_dir_path = cfg
+                .launch_settings
+                .data_dir
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from);
+            let since_epoch = last_launch_epoch.unwrap_or(0).saturating_sub(5);
+            let recent_crashes_log = find_latest_crashes_log(&victory_home, data_dir_path.as_deref())
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .map(|raw| {
+                    if since_epoch > 0 {
+                        filter_crashes_log_since(&raw, since_epoch)
+                    } else {
+                        raw
+                    }
+                })
+                .filter(|s| !s.trim().is_empty());
+
+            let assembled = assemble_perf_log_source(
+                file_log_text.as_deref(),
+                &session_line_refs,
+                recent_crashes_log.as_deref(),
+                last_candidate.as_ref(),
+            );
+            (assembled, None)
+        }
     };
 
-    let sanitize_ctx = build_sanitize_context(&cfg);
-    let (payload, log_attached, log_trimmed) = build_tester_feedback_payload(
+    let (payload, log_attached, log_trimmed) = build_tester_feedback_payload_with_selected(
         &cfg,
         &state.hardware,
         env!("CARGO_PKG_VERSION"),
         &input,
         last_candidate.as_ref(),
+        selected_meta.as_ref(),
         raw_log.as_deref(),
         &sanitize_ctx,
     )?;
@@ -1802,6 +2031,28 @@ async fn submit_tester_feedback(
     )
     .await
     .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn start_presentmon_capture_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<PresentMonRecordingState, String> {
+    start_manual_presentmon_capture(
+        &app,
+        &state.runner,
+        &victory_home_dir(),
+        "manual start",
+    )
+    .await
+}
+
+#[tauri::command]
+async fn stop_presentmon_capture_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<PresentMonRecordingState, String> {
+    stop_manual_presentmon_capture(&app, &state.runner, &victory_home_dir()).await
 }
 
 #[tauri::command]
@@ -2281,8 +2532,13 @@ pub fn run() {
             dismiss_cold_launch_notice,
             verify_tester_key,
             clear_tester_key,
+            set_tester_show_name_default,
+            fetch_public_qa_feed,
+            list_feedback_log_choices,
             submit_tester_feedback,
             fetch_my_tester_reports,
+            start_presentmon_capture_cmd,
+            stop_presentmon_capture_cmd,
             get_online_count,
             mark_whats_new_seen,
             list_lab_runs,

@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
+  Activity,
   AlertTriangle,
   ArrowUpCircle,
   Camera,
@@ -26,6 +27,7 @@ import {
 import type {
   BuildToolchainStatus,
   HardwareInfo,
+  LabRunReadyEvent,
   LauncherAdvisories,
   LauncherConfig,
   LauncherUpdateInfo,
@@ -34,6 +36,7 @@ import type {
   NavTab,
   PreflightReport,
   PreloadProgressPayload,
+  PresentMonRecordingState,
   PresentMonStatus,
   ProcessStatusPayload,
   SourceBuildProgress,
@@ -77,6 +80,13 @@ interface PlayViewProps {
   onOpenExternalUrl: (url: string) => void;
   onNavigate: (tab: NavTab) => void;
   presentMonStatus: PresentMonStatus | null;
+  presentMonRecording: PresentMonRecordingState;
+  togglingPresentMon: boolean;
+  onStartPresentMon: () => void;
+  onStopPresentMon: () => void;
+  labRunReady: LabRunReadyEvent | null;
+  onOpenLabRunReady: (runId: string) => void;
+  onDismissLabRunReady: () => void;
   hasUnreadWhatsNew: boolean;
   onOpenWhatsNew: (tab?: "launcher" | "minivi") => void;
   onDismissColdLaunchNotice: (version: string) => void;
@@ -139,6 +149,13 @@ export function PlayView({
   onOpenExternalUrl,
   onNavigate,
   presentMonStatus,
+  presentMonRecording,
+  togglingPresentMon,
+  onStartPresentMon,
+  onStopPresentMon,
+  labRunReady,
+  onOpenLabRunReady,
+  onDismissLabRunReady,
   hasUnreadWhatsNew,
   onOpenWhatsNew,
   onDismissColdLaunchNotice,
@@ -154,6 +171,28 @@ export function PlayView({
   const [labNoticeCompact, setLabNoticeCompact] = useState(false);
   const [dismissedColdNoticeFor, setDismissedColdNoticeFor] = useState<string | null>(null);
   const [dontShowColdForVersion, setDontShowColdForVersion] = useState(false);
+  const [dismissedCommitWarn, setDismissedCommitWarn] = useState(false);
+  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
+
+  useEffect(() => {
+    if (!presentMonRecording.active) return;
+    setNowSec(Math.floor(Date.now() / 1000));
+    const id = window.setInterval(() => {
+      setNowSec(Math.floor(Date.now() / 1000));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [presentMonRecording.active]);
+
+  const recordingElapsedLabel = (() => {
+    if (!presentMonRecording.active || !presentMonRecording.started_at_unix) return "00:00";
+    const secs = Math.max(0, nowSec - presentMonRecording.started_at_unix);
+    const mins = Math.floor(secs / 60);
+    const rem = secs % 60;
+    return `${String(mins).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
+  })();
+
+  const lowCommitWarning =
+    preflight.items.find((i) => i.id === "windows_commit" && i.status === "warning") ?? null;
 
   const isLabPresetActive =
     config.active_profile_id === "portwatch-lab" ||
@@ -568,6 +607,75 @@ export function PlayView({
         </div>
       )}
 
+      {labRunReady && (
+        <div className="lab-ready-wrap">
+          <section className="lab-ready-banner" role="status" aria-label="PortWatch Lab run ready">
+            <div className="lab-ready-main">
+              <FlaskConical size={16} strokeWidth={1.9} className="lab-ready-icon" />
+              <div>
+                <strong className="lab-ready-title">
+                  PortWatch Lab run recorded &mdash; ready to submit!
+                </strong>
+                <div className="lab-ready-sub mono">
+                  {labRunReady.minivi_version}
+                  {" · "}
+                  {labRunReady.preset === "portwatch-rt" ? "RT On" : "RT Off"}
+                  {labRunReady.avg_fps != null ? ` · ${labRunReady.avg_fps.toFixed(1)} FPS avg` : ""}
+                  {` · ${Math.max(1, Math.round(labRunReady.duration_secs / 60))}m recorded`}
+                  {labRunReady.presentmon_ready ? " · PresentMon CSV Ready" : ""}
+                </div>
+              </div>
+            </div>
+            <div className="lab-ready-actions">
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => onOpenLabRunReady(labRunReady.run_id)}
+              >
+                Open Lab Runs
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={onDismissLabRunReady}
+                title="Dismiss"
+                aria-label="Dismiss Lab run ready banner"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {lowCommitWarning && !dismissedCommitWarn && (
+        <div className="commit-warn-wrap">
+          <section className="commit-warn-banner" role="status" aria-label="Windows virtual memory warning">
+            <AlertTriangle size={15} strokeWidth={1.85} className="commit-warn-icon" />
+            <div className="commit-warn-body">
+              <strong>{lowCommitWarning.label}:</strong> {lowCommitWarning.detail}
+            </div>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => onNavigate("setup")}
+              style={{ flexShrink: 0 }}
+            >
+              View Setup
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => setDismissedCommitWarn(true)}
+              title="Dismiss warning"
+              aria-label="Dismiss virtual memory warning"
+            >
+              <X size={13} />
+            </button>
+          </section>
+        </div>
+      )}
+
       {/* High-Visibility Green Notice Banner: PortWatch Lab Testing & Reporting Guide */}
       <div className="lab-notice-wrap">
         <section
@@ -648,28 +756,23 @@ export function PlayView({
               <div className="lab-notice-step">
                 <span className="lab-step-num mono">2</span>
                 <span>
-                  <strong>Capture evidence in-world:</strong> PresentMon auto-captures when enabled
-                  in Settings (default ON for Lab presets; play 60s+ for a verified CSV) and press{" "}
+                  <strong>Capture evidence once in-world:</strong> Wait until you&apos;re loaded
+                  into the game world, then press <strong className="mono">F9</strong> (or click{" "}
+                  <strong>Start Capture</strong>) to record a clean 60s+ PresentMon CSV, and press{" "}
                   <strong className="mono">F12</strong> for a 4K screenshot.{" "}
                   <button
                     type="button"
                     className={`lab-inline-pill ${
-                      config.launch_settings.auto_capture_presentmon &&
-                      presentMonStatus?.binary_path &&
-                      presentMonStatus?.etw_ready
-                        ? "ok"
-                        : ""
+                      presentMonStatus?.binary_path && presentMonStatus?.etw_ready ? "ok" : ""
                     }`}
                     onClick={() => onNavigate("settings")}
                     title={
                       presentMonStatus?.status_note ??
-                      "Configure automatic PresentMon capture in Settings"
+                      "Configure PresentMon capture in Settings"
                     }
                   >
-                    {config.launch_settings.auto_capture_presentmon &&
-                    presentMonStatus?.binary_path &&
-                    presentMonStatus?.etw_ready
-                      ? "PresentMon Ready"
+                    {presentMonStatus?.binary_path && presentMonStatus?.etw_ready
+                      ? "Silent ETW Ready"
                       : "Setup PresentMon"}
                   </button>
                 </span>
@@ -761,16 +864,47 @@ export function PlayView({
                 <span>Stop</span>
               </button>
               {processStatus.phase === "running" && (
-                <button
-                  type="button"
-                  className="btn"
-                  disabled={capturingScreenshot}
-                  onClick={onCaptureScreenshot}
-                  title="Capture full-resolution PNG screenshot of MiniVI.exe (or press F12 in-game)"
-                >
-                  <Camera size={13} />
-                  <span>{capturingScreenshot ? "Saving..." : "F12 Shot"}</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={capturingScreenshot}
+                    onClick={onCaptureScreenshot}
+                    title="Capture full-resolution PNG screenshot of MiniVI.exe (or press F12 in-game)"
+                  >
+                    <Camera size={13} />
+                    <span>{capturingScreenshot ? "Saving..." : "F12 Shot"}</span>
+                  </button>
+                  {presentMonRecording.active ? (
+                    <button
+                      type="button"
+                      className="btn pm-rec-btn active"
+                      disabled={togglingPresentMon}
+                      onClick={onStopPresentMon}
+                      title="Stop PresentMon capture and save the untouched CSV (or press F9 in-game)"
+                    >
+                      <span className="pm-rec-dot" aria-hidden="true" />
+                      <span className="mono">
+                        {togglingPresentMon
+                          ? "Stopping..."
+                          : `Recording · ${recordingElapsedLabel} (Stop F9)`}
+                      </span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn pm-rec-btn"
+                      disabled={togglingPresentMon}
+                      onClick={onStartPresentMon}
+                      title="Start clean in-world PresentMon CSV capture (or press F9 once in-world)"
+                    >
+                      <Activity size={13} />
+                      <span>
+                        {togglingPresentMon ? "Starting..." : "Start PresentMon (F9)"}
+                      </span>
+                    </button>
+                  )}
+                </>
               )}
             </>
           ) : (
@@ -844,6 +978,31 @@ export function PlayView({
           )}
         </div>
       </section>
+
+      {processStatus.phase === "running" && (
+        <div className="pm-live-strip" role="status">
+          {presentMonRecording.active ? (
+            <>
+              <span className="pm-rec-dot" aria-hidden="true" />
+              <span>
+                <strong className="mono">Recording PresentMon &middot; {recordingElapsedLabel}</strong>{" "}
+                &mdash; Play 60s+ in-world for a verified CSV. Press{" "}
+                <strong className="mono">F9</strong> again or close the game to finish.
+              </span>
+            </>
+          ) : (
+            <>
+              <Activity size={14} strokeWidth={1.75} style={{ color: "var(--accent)", flexShrink: 0 }} />
+              <span>
+                Wait until you&apos;re loaded into the game world, then press{" "}
+                <strong className="mono">F9</strong> (or click <strong>Start PresentMon</strong>) to
+                record a clean 60s+ PresentMon CSV. Press <strong className="mono">F9</strong> again
+                or close the game to finish.
+              </span>
+            </>
+          )}
+        </div>
+      )}
 
       {showColdLaunchNotice && activeBuildVersion && (
         <div className="cold-warmup-wrap">

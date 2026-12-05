@@ -441,6 +441,11 @@ pub fn spawn_reattached_session_watcher(
             runner.clone(),
             crate::config::victory_home_dir(),
         );
+        let f9_stop = start_f9_presentmon_watcher(
+            app.clone(),
+            runner.clone(),
+            crate::config::victory_home_dir(),
+        );
         let pid = rec.pid;
         let started_at = rec.started_at_unix;
         let exit_code = tokio::task::spawn_blocking(move || {
@@ -451,6 +456,7 @@ pub fn spawn_reattached_session_watcher(
         .flatten();
 
         f12_stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        f9_stop.store(true, std::sync::atomic::Ordering::Relaxed);
         remove_active_session_at(&active_session_file_path());
 
         let (finished_lab_run, finished_play_session) = {
@@ -533,6 +539,70 @@ pub struct PendingPresentMonCapture {
     pub run_id: String,
     pub target_exe_name: String,
     pub resource_dir: Option<std::path::PathBuf>,
+    /// When `true` AND Windows silent ETW (`etw_ready()`) is available, automatically starts
+    /// PresentMon once `draws/frame >= 500` has been observed continuously for 10 seconds in-world.
+    pub auto_start_in_world: bool,
+}
+
+/// Live PresentMon recording state exposed to the frontend (`BootstrapState` & `presentmon-status`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PresentMonRecordingState {
+    pub active: bool,
+    pub run_id: Option<String>,
+    pub started_at_unix: Option<u64>,
+    pub note: Option<String>,
+}
+
+/// Extracts `draws/frame` from a `victory_gpu::host:` live log line (e.g. `18.5 fps, ..., 2450 draws/frame`).
+pub fn parse_draws_per_frame_from_line(line: &str) -> Option<u32> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    if !line.contains("draws/frame") {
+        return None;
+    }
+    let re = RE.get_or_init(|| {
+        Regex::new(r"(?i)\b(\d+)\s+draws/frame\b").expect("valid draws/frame regex")
+    });
+    re.captures(line)?.get(1)?.as_str().parse::<u32>().ok()
+}
+
+/// Tracks continuous in-world rendering (`draws/frame >= 500` for at least `required_secs`,
+/// default 10s) so silent ETW PresentMon auto-start never captures boot/title/loading menus.
+#[derive(Debug, Clone)]
+pub struct InWorldAutoStartTracker {
+    streak_started_at: Option<std::time::Instant>,
+    required_duration: std::time::Duration,
+    triggered: bool,
+}
+
+impl InWorldAutoStartTracker {
+    pub fn new(required_secs: u64) -> Self {
+        Self {
+            streak_started_at: None,
+            required_duration: std::time::Duration::from_secs(required_secs),
+            triggered: false,
+        }
+    }
+
+    /// Feeds a live log line at `now`. Returns `true` exactly once when `draws/frame >= 500` has
+    /// been sustained continuously for `required_duration`.
+    pub fn observe_line(&mut self, line: &str, now: std::time::Instant) -> bool {
+        if self.triggered {
+            return false;
+        }
+        let Some(draws) = parse_draws_per_frame_from_line(line) else {
+            return false;
+        };
+        if draws >= crate::logs::MIN_IN_WORLD_DRAWS {
+            let start = *self.streak_started_at.get_or_insert(now);
+            if now.saturating_duration_since(start) >= self.required_duration {
+                self.triggered = true;
+                return true;
+            }
+        } else {
+            self.streak_started_at = None;
+        }
+        false
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -608,14 +678,27 @@ impl Default for RunnerState {
     }
 }
 
-/// Starts automatic PresentMon capture for a PortWatch Lab run without ever blocking or failing
-/// game launch. Stores the active session on `RunnerState` or records a subtle skip note.
+/// Starts PresentMon capture targeting `target_exe_name` (typically `MiniVI.exe`) for a
+/// Lab run without ever blocking or failing game launch. Stores the active session on `RunnerState`
+/// and emits `presentmon-status` (`state: "recording"` or `"skipped"`).
 pub async fn start_presentmon_for_run(
     app: &AppHandle,
     runner: &SharedRunner,
     victory_home: &Path,
     capture: &PendingPresentMonCapture,
-) {
+    trigger_label: &str,
+) -> Result<PresentMonRecordingState, String> {
+    {
+        let guard = runner.lock().await;
+        if let Some(ref existing) = guard.active_presentmon_session {
+            return Ok(PresentMonRecordingState {
+                active: true,
+                run_id: Some(existing.run_id.clone()),
+                started_at_unix: Some(existing.started_at_unix),
+                note: Some("PresentMon capture is already recording.".to_owned()),
+            });
+        }
+    }
     match crate::presentmon::start_presentmon_capture(
         victory_home,
         capture.resource_dir.as_deref(),
@@ -625,11 +708,14 @@ pub async fn start_presentmon_for_run(
     .await
     {
         crate::presentmon::PresentMonStartOutcome::Started(sess) => {
+            let started_at_unix = sess.started_at_unix;
+            let note = format!(
+                "Recording PresentMon in-world ({trigger_label}) — press F9 or close the game to finish."
+            );
             let line = ProcessLogLine {
                 timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
                 stream: "launcher".to_owned(),
-                text: "[launcher] PresentMon auto-capture started for PortWatch Lab run."
-                    .to_owned(),
+                text: format!("[launcher] {note}"),
             };
             {
                 let mut guard = runner.lock().await;
@@ -640,11 +726,18 @@ pub async fn start_presentmon_for_run(
             let _ = app.emit(
                 "presentmon-status",
                 serde_json::json!({
-                    "state": "started",
+                    "state": "recording",
                     "run_id": capture.run_id,
-                    "note": "PresentMon auto-capture active for this PortWatch Lab run.",
+                    "started_at_unix": started_at_unix,
+                    "note": note,
                 }),
             );
+            Ok(PresentMonRecordingState {
+                active: true,
+                run_id: Some(capture.run_id.clone()),
+                started_at_unix: Some(started_at_unix),
+                note: Some(note),
+            })
         }
         crate::presentmon::PresentMonStartOutcome::Skipped(note) => {
             let _ = crate::lab_runs::set_lab_run_presentmon_note(
@@ -671,8 +764,232 @@ pub async fn start_presentmon_for_run(
                     "note": note,
                 }),
             );
+            Err(note)
         }
     }
+}
+
+/// Starts manual PresentMon capture for the currently running `MiniVI.exe` session (creating a Lab
+/// run record on demand if the user launched outside a PortWatch Lab preset).
+pub async fn start_manual_presentmon_capture(
+    app: &AppHandle,
+    runner: &SharedRunner,
+    victory_home: &Path,
+    trigger_label: &str,
+) -> Result<PresentMonRecordingState, String> {
+    let capture = {
+        let mut guard = runner.lock().await;
+        if let Some(ref existing) = guard.active_presentmon_session {
+            return Ok(PresentMonRecordingState {
+                active: true,
+                run_id: Some(existing.run_id.clone()),
+                started_at_unix: Some(existing.started_at_unix),
+                note: Some("PresentMon capture is already recording.".to_owned()),
+            });
+        }
+        if guard.status.phase != ProcessPhase::Running {
+            return Err("Start MiniVI and load into the game world before starting PresentMon capture.".to_owned());
+        }
+        let target_exe_name = guard
+            .active_play_session
+            .as_ref()
+            .and_then(|s| s.launch_exe.file_name())
+            .and_then(|n| n.to_str())
+            .filter(|n| n.to_ascii_lowercase().ends_with(".exe"))
+            .unwrap_or("MiniVI.exe")
+            .to_owned();
+        let resource_dir = guard
+            .active_play_session
+            .as_ref()
+            .and_then(|s| s.presentmon_capture.as_ref())
+            .and_then(|c| c.resource_dir.clone());
+        let run_id = if let Some(id) = guard.active_lab_run_id.clone() {
+            id
+        } else {
+            let cfg = crate::config::load_config_from(&crate::config::config_file_path());
+            let hw = guard
+                .active_play_session
+                .as_ref()
+                .map(|s| s.hardware.clone())
+                .unwrap_or_else(crate::hardware::detect_hardware);
+            let minivi_ver = guard
+                .active_play_session
+                .as_ref()
+                .map(|s| s.minivi_version.clone())
+                .unwrap_or_else(|| "unknown".to_owned());
+            let rec = crate::lab_runs::start_lab_run(
+                &crate::lab_runs::lab_runs_file_path(),
+                victory_home,
+                &hw,
+                &cfg.active_profile_id,
+                &cfg.launch_settings,
+                env!("CARGO_PKG_VERSION"),
+                &minivi_ver,
+            )
+            .map_err(|e| format!("Could not create Lab Run for PresentMon capture: {e:#}"))?;
+            guard.active_lab_run_id = Some(rec.id.clone());
+            let _ = app.emit("lab-runs-updated", ());
+            rec.id
+        };
+        PendingPresentMonCapture {
+            run_id,
+            target_exe_name,
+            resource_dir,
+            auto_start_in_world: false,
+        }
+    };
+
+    start_presentmon_for_run(app, runner, victory_home, &capture, trigger_label).await
+}
+
+/// Stops an active in-world PresentMon capture mid-session (e.g. via `F9` or Stop Capture button)
+/// and immediately attaches the untouched contiguous CSV to the Lab Run.
+pub async fn stop_manual_presentmon_capture(
+    app: &AppHandle,
+    runner: &SharedRunner,
+    victory_home: &Path,
+) -> Result<PresentMonRecordingState, String> {
+    let session = {
+        let mut guard = runner.lock().await;
+        guard.active_presentmon_session.take()
+    };
+    let Some(sess) = session else {
+        return Ok(PresentMonRecordingState {
+            active: false,
+            run_id: None,
+            started_at_unix: None,
+            note: Some("PresentMon is not currently recording.".to_owned()),
+        });
+    };
+
+    let run_id = sess.run_id.clone();
+    let csv_opt = crate::presentmon::stop_presentmon_capture(sess, 3000).await;
+    let lab_runs_path = crate::lab_runs::lab_runs_file_path();
+
+    let note = if let Some(csv_path) = csv_opt {
+        match crate::lab_runs::attach_presentmon_to_run(
+            &lab_runs_path,
+            victory_home,
+            &run_id,
+            &csv_path,
+        ) {
+            Ok(updated) => {
+                let frames = updated.attachments.presentmon_valid_frames.unwrap_or(0);
+                let dur = updated
+                    .attachments
+                    .presentmon_duration_secs
+                    .map(crate::lab_runs::format_duration_mmss)
+                    .unwrap_or_else(|| "0s".to_owned());
+                let fps = updated
+                    .performance
+                    .avg_fps
+                    .map(|v| format!("{v:.1} FPS avg"))
+                    .unwrap_or_else(|| "CSV saved".to_owned());
+                let p1 = updated
+                    .performance
+                    .p1_low_fps
+                    .map(|v| format!(", {v:.1} FPS 1% low"))
+                    .unwrap_or_default();
+                format!("PresentMon capture finished ({dur}, {frames} frames: {fps}{p1}).")
+            }
+            Err(e) => format!("PresentMon stopped, but CSV could not be parsed: {e:#}"),
+        }
+    } else {
+        "PresentMon stopped without writing frame rows (make sure the game is rendering frames)."
+            .to_owned()
+    };
+
+    let line = ProcessLogLine {
+        timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
+        stream: "launcher".to_owned(),
+        text: format!("[launcher] {note}"),
+    };
+    {
+        let mut guard = runner.lock().await;
+        guard.session_logs.push(line.clone());
+    }
+    let _ = app.emit("process-log", &line);
+    let _ = app.emit("lab-runs-updated", ());
+    let _ = app.emit(
+        "presentmon-status",
+        serde_json::json!({
+            "state": "stopped",
+            "run_id": run_id,
+            "note": note,
+        }),
+    );
+
+    Ok(PresentMonRecordingState {
+        active: false,
+        run_id: Some(run_id),
+        started_at_unix: None,
+        note: Some(note),
+    })
+}
+
+/// Toggles in-world PresentMon capture (used by the global `F9` hotkey while `MiniVI.exe` runs).
+pub async fn toggle_presentmon_capture(
+    app: &AppHandle,
+    runner: &SharedRunner,
+    victory_home: &Path,
+) {
+    let is_recording = runner.lock().await.active_presentmon_session.is_some();
+    if is_recording {
+        let _ = stop_manual_presentmon_capture(app, runner, victory_home).await;
+    } else {
+        let _ = start_manual_presentmon_capture(app, runner, victory_home, "F9 hotkey").await;
+    }
+}
+
+/// Lightweight pass-through `F9` global hotkey watcher active ONLY while `MiniVI.exe` is running.
+/// Uses edge-triggered `GetAsyncKeyState(VK_F9)` (same pattern as `start_f12_watcher`).
+#[cfg(windows)]
+pub fn start_f9_presentmon_watcher(
+    app: AppHandle,
+    runner: SharedRunner,
+    victory_home: std::path::PathBuf,
+) -> Arc<std::sync::atomic::AtomicBool> {
+    use std::sync::atomic::Ordering;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_F9};
+
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_flag = stop.clone();
+    let rt = tokio::runtime::Handle::current();
+
+    std::thread::spawn(move || {
+        let mut was_down = false;
+        let mut last_trigger = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_secs(5))
+            .unwrap_or_else(std::time::Instant::now);
+
+        while !stop_flag.load(Ordering::Relaxed) {
+            let state = unsafe { GetAsyncKeyState(VK_F9.0 as i32) };
+            let is_down = (state as u16 & 0x8000) != 0;
+
+            if is_down && !was_down && last_trigger.elapsed() >= std::time::Duration::from_millis(850) {
+                last_trigger = std::time::Instant::now();
+                let app_c = app.clone();
+                let runner_c = runner.clone();
+                let home_c = victory_home.clone();
+                rt.spawn(async move {
+                    toggle_presentmon_capture(&app_c, &runner_c, &home_c).await;
+                });
+            }
+            was_down = is_down;
+            std::thread::sleep(std::time::Duration::from_millis(35));
+        }
+    });
+
+    stop
+}
+
+#[cfg(not(windows))]
+pub fn start_f9_presentmon_watcher(
+    _app: AppHandle,
+    _runner: SharedRunner,
+    _victory_home: std::path::PathBuf,
+) -> Arc<std::sync::atomic::AtomicBool> {
+    Arc::new(std::sync::atomic::AtomicBool::new(false))
 }
 
 pub type SharedRunner = Arc<Mutex<RunnerState>>;
@@ -1313,18 +1630,25 @@ fn spawn_managed_process_inner(
         let _ = save_active_session_to(&active_session_file_path(), &rec);
     }
 
-    // Start lightweight pass-through F12 screenshot watcher while MiniVI.exe is running
-    // (never swallows F12 so MiniVI.exe's native backbuffer capture also works).
-    let f12_stop = if matches!(phase, ProcessPhase::Running | ProcessPhase::Preloading)
+    // Start lightweight pass-through F12 screenshot & F9 PresentMon watchers while MiniVI.exe runs
+    // (never swallows keys so MiniVI.exe's native capture and in-game controls continue working).
+    let (f12_stop, f9_stop) = if matches!(phase, ProcessPhase::Running | ProcessPhase::Preloading)
         && !is_first_run_warmup
     {
-        Some(crate::screenshots::start_f12_watcher(
-            app.clone(),
-            runner.clone(),
-            crate::config::victory_home_dir(),
-        ))
+        (
+            Some(crate::screenshots::start_f12_watcher(
+                app.clone(),
+                runner.clone(),
+                crate::config::victory_home_dir(),
+            )),
+            Some(start_f9_presentmon_watcher(
+                app.clone(),
+                runner.clone(),
+                crate::config::victory_home_dir(),
+            )),
+        )
     } else {
-        None
+        (None, None)
     };
 
     let stdout = child.stdout.take();
@@ -1333,6 +1657,7 @@ fn spawn_managed_process_inner(
     let runner_out = runner.clone();
     let app_out = app.clone();
     let out_task = tokio::spawn(async move {
+        let mut in_world_tracker = InWorldAutoStartTracker::new(10);
         if let Some(s) = stdout {
             let mut reader = BufReader::new(s).lines();
             while let Ok(Some(line)) = reader.next_line().await {
@@ -1343,6 +1668,7 @@ fn spawn_managed_process_inner(
                 };
                 let mut emit_preload: Option<Option<PreloadProgressPayload>> = None;
                 let mut emit_status: Option<ProcessStatusPayload> = None;
+                let mut auto_start_pm: Option<PendingPresentMonCapture> = None;
                 {
                     let mut g = runner_out.lock().await;
                     g.session_logs.push(entry.clone());
@@ -1364,6 +1690,22 @@ fn spawn_managed_process_inner(
                             emit_preload = Some(Some(prog));
                         }
                     }
+                    // Optional silent ETW auto-start once in-world (`draws/frame >= 500` for ~10s).
+                    if g.status.phase == ProcessPhase::Running
+                        && g.active_presentmon_session.is_none()
+                        && in_world_tracker.observe_line(&entry.text, std::time::Instant::now())
+                    {
+                        if let Some(cap) = g
+                            .active_play_session
+                            .as_ref()
+                            .and_then(|s| s.presentmon_capture.as_ref())
+                            .filter(|c| c.auto_start_in_world)
+                        {
+                            if crate::presentmon::check_etw_permission().etw_ready() {
+                                auto_start_pm = Some(cap.clone());
+                            }
+                        }
+                    }
                 }
                 let _ = app_out.emit("process-log", &entry);
                 if let Some(p) = emit_preload {
@@ -1371,6 +1713,20 @@ fn spawn_managed_process_inner(
                 }
                 if let Some(st) = emit_status {
                     let _ = app_out.emit("process-status", st);
+                }
+                if let Some(pm_cap) = auto_start_pm {
+                    let app_pm = app_out.clone();
+                    let runner_pm = runner_out.clone();
+                    tokio::spawn(async move {
+                        let _ = start_presentmon_for_run(
+                            &app_pm,
+                            &runner_pm,
+                            &crate::config::victory_home_dir(),
+                            &pm_cap,
+                            "silent in-world auto-start",
+                        )
+                        .await;
+                    });
                 }
             }
         }
@@ -1403,6 +1759,9 @@ fn spawn_managed_process_inner(
     tokio::spawn(async move {
         let wait_result = child.wait().await;
         if let Some(stop) = f12_stop {
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        if let Some(stop) = f9_stop {
             stop.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         let _ = out_task.await;
@@ -1595,7 +1954,7 @@ fn spawn_managed_process_inner(
             restart_args,
             restart_env,
             restart_label,
-            restart_pm_cap,
+            _restart_pm_cap,
             old_pm,
         )) = silent_restart_next
         {
@@ -1603,10 +1962,6 @@ fn spawn_managed_process_inner(
                 let _ = crate::presentmon::wait_and_finalize_presentmon(pm_sess, 1000).await;
             }
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-            let victory_home = crate::config::victory_home_dir();
-            if let Some(ref pm_cap) = restart_pm_cap {
-                start_presentmon_for_run(&app, &runner, &victory_home, pm_cap).await;
-            }
             let _ = spawn_managed_process_inner(
                 app,
                 runner,
@@ -1726,9 +2081,6 @@ fn spawn_managed_process_inner(
                     guard.active_play_session = Some(sess);
                 }
             }
-            if let Some(ref pm_cap) = play.presentmon_capture {
-                start_presentmon_for_run(&app, &runner, &victory_home, pm_cap).await;
-            }
             let _ = spawn_managed_process_inner(
                 app,
                 runner,
@@ -1803,10 +2155,6 @@ pub async fn skip_warmup_and_launch(app: AppHandle, runner: SharedRunner) -> Res
         let _ = app.emit("process-log", &skip_line);
     }
 
-    if let Some(ref pm_cap) = pending.presentmon_capture {
-        start_presentmon_for_run(&app, &runner, &crate::config::victory_home_dir(), pm_cap).await;
-    }
-
     spawn_managed_process(
         app,
         runner,
@@ -1853,26 +2201,9 @@ async fn finalize_finished_play_session(
             finalized_lab_record = rec;
         }
         if let Some(csv_path) = captured_presentmon_csv {
-            let fg_on = finalized_lab_record
-                .as_ref()
-                .is_some_and(|r| r.settings.frame_gen != "off");
-            let parsed_log = finalized_lab_record
-                .as_ref()
-                .and_then(|r| r.log_path.as_deref())
-                .and_then(|lp| std::fs::read_to_string(lp).ok())
-                .map(|log| crate::lab_runs::parse_run_log(&log));
-            let pm_filter = match parsed_log.as_ref() {
-                Some(p) => crate::lab_runs::PresentMonFilter::from_parsed_log(p, fg_on),
-                None => crate::lab_runs::PresentMonFilter {
-                    frame_gen_on: fg_on,
-                    ..Default::default()
-                },
-            };
             let valid_frames = std::fs::read_to_string(&csv_path)
                 .ok()
-                .and_then(|txt| {
-                    crate::lab_runs::parse_presentmon_csv_filtered(&txt, &pm_filter).ok()
-                })
+                .and_then(|txt| crate::lab_runs::parse_presentmon_csv(&txt).ok())
                 .map(|p| p.valid_frames)
                 .unwrap_or(0);
             if valid_frames > 0 {
@@ -1896,23 +2227,16 @@ async fn finalize_finished_play_session(
                         .p1_low_fps
                         .map(|v| format!(", {v:.1} FPS 1% low"))
                         .unwrap_or_default();
-                    let excl_note = match (
-                        updated.attachments.presentmon_duration_secs,
-                        updated.attachments.presentmon_excluded_duration_secs,
-                        updated.attachments.presentmon_excluded_frames,
-                    ) {
-                        (Some(iw), Some(excl), Some(ef)) if excl > 0.5 || ef > 0 => format!(
-                            " · In-world: {} (excluded {} menus/loading)",
-                            crate::lab_runs::format_duration_mmss(iw),
-                            crate::lab_runs::format_duration_mmss(excl)
-                        ),
-                        _ => String::new(),
-                    };
+                    let dur_note = updated
+                        .attachments
+                        .presentmon_duration_secs
+                        .map(|d| format!(" · {}", crate::lab_runs::format_duration_mmss(d)))
+                        .unwrap_or_default();
                     let pm_line = ProcessLogLine {
                         timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
                         stream: "launcher".to_owned(),
                         text: format!(
-                            "[launcher] PresentMon CSV auto-attached ({shown_frames} in-world frames: {fps_str}{p1_str}{excl_note})."
+                            "[launcher] PresentMon CSV attached ({shown_frames} frames: {fps_str}{p1_str}{dur_note})."
                         ),
                     };
                     {
@@ -1925,7 +2249,7 @@ async fn finalize_finished_play_session(
                         serde_json::json!({
                             "state": "attached",
                             "run_id": run_id,
-                            "note": format!("PresentMon captured {valid_frames} frames ({fps_str}{p1_str})."),
+                            "note": format!("PresentMon captured {shown_frames} frames ({fps_str}{p1_str})."),
                         }),
                     );
                     finalized_lab_record = Some(updated);
@@ -1945,8 +2269,43 @@ async fn finalize_finished_play_session(
                 &run_id,
                 Some(note),
             );
+            let _ = app.emit(
+                "presentmon-status",
+                serde_json::json!({
+                    "state": "idle",
+                    "run_id": run_id,
+                    "note": "",
+                }),
+            );
         }
         let _ = app.emit("lab-runs-updated", ());
+
+        // Part 3: Emit a clean post-run banner trigger on Play when a PortWatch Lab run
+        // finished cleanly with >= 60s of recorded in-world / PresentMon data.
+        if let Some(ref rec) = finalized_lab_record {
+            let is_portwatch = rec.preset == "portwatch-normal" || rec.preset == "portwatch-rt";
+            let is_clean = rec.stability.exit_code.is_none_or(|c| c == 0)
+                && rec.stability.device_removed_count == 0
+                && rec.stability.fatal_error_count == 0;
+            let recorded_secs = rec
+                .attachments
+                .presentmon_duration_secs
+                .or(rec.performance.session_duration_secs)
+                .unwrap_or(0.0);
+            if is_portwatch && is_clean && recorded_secs >= 60.0 {
+                let _ = app.emit(
+                    "lab-run-ready",
+                    serde_json::json!({
+                        "run_id": rec.id,
+                        "preset": rec.preset,
+                        "minivi_version": rec.settings_summary.minivi_version,
+                        "avg_fps": rec.performance.avg_fps,
+                        "duration_secs": recorded_secs,
+                        "presentmon_ready": rec.attachments.presentmon_ready,
+                    }),
+                );
+            }
+        }
     }
 
     if let Some((session, exit_code, stderr_tail)) = finished_play_session {
@@ -2425,5 +2784,51 @@ mod tests {
         // Live OS PID check: PID 0 and the current Rust test runner process are NEVER MiniVI.exe
         assert!(!is_pid_live_minivi_process(0, None));
         assert!(!is_pid_live_minivi_process(std::process::id(), None));
+    }
+
+    #[test]
+    fn in_world_auto_start_tracker_triggers_only_after_10s_of_500_plus_draws() {
+        assert_eq!(
+            parse_draws_per_frame_from_line("INFO victory_gpu::host: 18.2 fps, 55.0 ms/frame, 2450 draws/frame"),
+            Some(2450)
+        );
+        assert_eq!(
+            parse_draws_per_frame_from_line("INFO victory_gpu::host: 300.0 fps, 3.3 ms/frame, 42 draws/frame"),
+            Some(42)
+        );
+        assert_eq!(parse_draws_per_frame_from_line("unrelated log line"), None);
+
+        let mut tracker = InWorldAutoStartTracker::new(10);
+        let t0 = std::time::Instant::now();
+        // Menus (< 500 draws) never trigger
+        assert!(!tracker.observe_line("victory_gpu::host: 400 fps, 120 draws/frame", t0));
+        // Entering world starts streak at t+5s
+        assert!(!tracker.observe_line(
+            "victory_gpu::host: 15 fps, 1800 draws/frame",
+            t0 + std::time::Duration::from_secs(5)
+        ));
+        // Pause menu at t+12s resets streak before 10s reached
+        assert!(!tracker.observe_line(
+            "victory_gpu::host: 300 fps, 80 draws/frame",
+            t0 + std::time::Duration::from_secs(12)
+        ));
+        // Back in world at t+15s -> still under 10s at t+22s -> triggers once at t+25s
+        assert!(!tracker.observe_line(
+            "victory_gpu::host: 16 fps, 2100 draws/frame",
+            t0 + std::time::Duration::from_secs(15)
+        ));
+        assert!(!tracker.observe_line(
+            "victory_gpu::host: 16 fps, 2200 draws/frame",
+            t0 + std::time::Duration::from_secs(22)
+        ));
+        assert!(tracker.observe_line(
+            "victory_gpu::host: 16 fps, 2300 draws/frame",
+            t0 + std::time::Duration::from_secs(25)
+        ));
+        // Never triggers a second time
+        assert!(!tracker.observe_line(
+            "victory_gpu::host: 16 fps, 2300 draws/frame",
+            t0 + std::time::Duration::from_secs(40)
+        ));
     }
 }

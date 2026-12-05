@@ -18,6 +18,7 @@ import {
 } from "./components/PerfLogShareModal";
 import type {
   BootstrapState,
+  LabRunReadyEvent,
   LabRunRecord,
   LauncherAdvisories,
   LauncherUpdateInfo,
@@ -27,6 +28,7 @@ import type {
   MiniViReleaseInfo,
   NavTab,
   PerfLogPromptCandidate,
+  PresentMonRecordingState,
   PresentMonStatus,
   ReportPreview,
   ScreenshotInfo,
@@ -91,7 +93,16 @@ export default function App() {
   const [savingInputMode, setSavingInputMode] = useState(false);
 
   const [labRuns, setLabRuns] = useState<LabRunRecord[]>([]);
+  const [focusedLabRunId, setFocusedLabRunId] = useState<string | null>(null);
+  const [labRunReady, setLabRunReady] = useState<LabRunReadyEvent | null>(null);
   const [presentMonStatus, setPresentMonStatus] = useState<PresentMonStatus | null>(null);
+  const [presentMonRecording, setPresentMonRecording] = useState<PresentMonRecordingState>({
+    active: false,
+    run_id: null,
+    started_at_unix: null,
+    note: null,
+  });
+  const [togglingPresentMon, setTogglingPresentMon] = useState(false);
   const [installingPresentMon, setInstallingPresentMon] = useState(false);
   const [telemetryPreview, setTelemetryPreview] = useState<TelemetryPreview | null>(null);
   const [onlineCount, setOnlineCount] = useState<number | null>(null);
@@ -284,6 +295,9 @@ export default function App() {
         const boot = await api.getBootstrapState();
         if (!active) return;
         setState(boot);
+        if (boot.presentmon_recording) {
+          setPresentMonRecording(boot.presentmon_recording);
+        }
         autoUpdateEnabled = boot.config.auto_update_launcher;
         relaunchedAfterUpdate = boot.relaunched_after_update;
         isIdle =
@@ -291,9 +305,7 @@ export default function App() {
           boot.process_status.phase !== "preloading" &&
           boot.process_status.phase !== "helper_running";
         if (boot.initial_tab) {
-          if (boot.initial_tab !== "tester" || boot.config.tester_key?.trim()) {
-            setActiveTab(boot.initial_tab);
-          }
+          setActiveTab(boot.initial_tab);
         }
         document.documentElement.setAttribute(
           "data-theme",
@@ -334,6 +346,18 @@ export default function App() {
       unlisteners.push(
         await api.onProcessStatus((status) => {
           setState((prev) => (prev ? { ...prev, process_status: status } : prev));
+          if (
+            status.phase === "exited_ok" ||
+            status.phase === "exited_with_error" ||
+            status.phase === "idle"
+          ) {
+            setPresentMonRecording({
+              active: false,
+              run_id: null,
+              started_at_unix: null,
+              note: null,
+            });
+          }
           if (status.phase === "exited_ok" || status.phase === "exited_with_error") {
             api
               .refreshPreflight()
@@ -412,9 +436,36 @@ export default function App() {
       unlisteners.push(
         await api.onPresentmonStatus((ev) => {
           refreshPresentMonStatus();
-          if (ev.state === "skipped" || ev.state === "attached") {
-            showToast(ev.note);
+          if (ev.state === "recording" || ev.state === "started") {
+            setPresentMonRecording({
+              active: true,
+              run_id: ev.run_id || null,
+              started_at_unix:
+                ev.started_at_unix ?? Math.floor(Date.now() / 1000),
+              note: ev.note || null,
+            });
+            if (ev.note) showToast(ev.note);
+          } else {
+            setPresentMonRecording({
+              active: false,
+              run_id: null,
+              started_at_unix: null,
+              note: ev.note || null,
+            });
+            if (
+              (ev.state === "skipped" || ev.state === "attached" || ev.state === "stopped") &&
+              ev.note
+            ) {
+              showToast(ev.note, ev.state === "skipped" ? "error" : "info");
+            }
           }
+        })
+      );
+
+      unlisteners.push(
+        await api.onLabRunReady((ev) => {
+          setLabRunReady(ev);
+          refreshLabRuns();
         })
       );
 
@@ -491,6 +542,7 @@ export default function App() {
       else if (e.key === "3") setActiveTab("settings");
       else if (e.key === "4") setActiveTab("lab");
       else if (e.key === "5") setActiveTab("logs");
+      else if (e.key === "6") setActiveTab("tester");
     };
     window.addEventListener("keydown", onKeyDown);
 
@@ -558,8 +610,20 @@ export default function App() {
     }
   }, [activeTab, selectedLogPath, state?.session_logs.length, refreshReportPreview]);
 
+  const handleFetchPublicQaFeed = useCallback(() => {
+    return api.fetchPublicQaFeed();
+  }, []);
+
   const handleFetchMyTesterReports = useCallback(() => {
     return api.fetchMyTesterReports();
+  }, []);
+
+  const handleListFeedbackLogChoices = useCallback(() => {
+    return api.listFeedbackLogChoices();
+  }, []);
+
+  const handlePickLogFile = useCallback(() => {
+    return api.pickLogFile();
   }, []);
 
   if (loadError) {
@@ -1162,7 +1226,6 @@ export default function App() {
           checkingUpdate={checkingUpdate}
           onCheckSelfUpdate={handleCheckSelfUpdate}
           onInstallSelfUpdate={handleInstallSelfUpdate}
-          testerName={testerName}
         />
 
         <main className="viewport">
@@ -1207,6 +1270,40 @@ export default function App() {
               onOpenExternalUrl={(url) => api.openExternalUrl(url).catch(() => {})}
               onNavigate={setActiveTab}
               presentMonStatus={presentMonStatus}
+              presentMonRecording={presentMonRecording}
+              togglingPresentMon={togglingPresentMon}
+              onStartPresentMon={async () => {
+                if (togglingPresentMon) return;
+                setTogglingPresentMon(true);
+                try {
+                  const rec = await api.startPresentmonCapture();
+                  setPresentMonRecording(rec);
+                } catch (e) {
+                  showToast(e instanceof Error ? e.message : String(e), "error");
+                } finally {
+                  setTogglingPresentMon(false);
+                }
+              }}
+              onStopPresentMon={async () => {
+                if (togglingPresentMon) return;
+                setTogglingPresentMon(true);
+                try {
+                  const rec = await api.stopPresentmonCapture();
+                  setPresentMonRecording(rec);
+                } catch (e) {
+                  showToast(e instanceof Error ? e.message : String(e), "error");
+                } finally {
+                  setTogglingPresentMon(false);
+                }
+              }}
+              labRunReady={labRunReady}
+              onOpenLabRunReady={(runId) => {
+                setFocusedLabRunId(runId);
+                setLabRunReady(null);
+                refreshLabRuns();
+                setActiveTab("lab");
+              }}
+              onDismissLabRunReady={() => setLabRunReady(null)}
               hasUnreadWhatsNew={hasUnreadWhatsNew}
               onOpenWhatsNew={handleOpenWhatsNew}
               onDismissColdLaunchNotice={handleDismissColdLaunchNotice}
@@ -1403,30 +1500,13 @@ export default function App() {
                 await handleRunHelper("full-preload");
                 setActiveTab("setup");
               }}
-              testerName={testerName}
-              onVerifyTesterKey={async (key) => {
-                const res = await api.verifyTesterKey(key);
-                if (res.verify.ok && res.config) {
-                  setState((prev) => (prev ? { ...prev, config: res.config! } : prev));
-                  showToast(
-                    `Tester key verified — welcome, ${res.verify.tester_name ?? "Tester"}!`
-                  );
-                }
-                return res;
-              }}
-              onClearTesterKey={async () => {
-                const config = await api.clearTesterKey();
-                setState((prev) => (prev ? { ...prev, config } : prev));
-                setActiveTab((tab) => (tab === "tester" ? "settings" : tab));
-                showToast("Tester invite key removed.");
-              }}
-              onOpenTesterFeedback={() => setActiveTab("tester")}
             />
           )}
 
           {activeTab === "lab" && (
             <LabRunsView
               runs={labRuns}
+              focusRunId={focusedLabRunId}
               onRefreshRuns={() => {
                 refreshLabRuns();
                 showToast("Lab runs refreshed.");
@@ -1568,9 +1648,10 @@ export default function App() {
             />
           )}
 
-          {activeTab === "tester" && testerName && (
+          {activeTab === "tester" && (
             <TesterFeedbackView
               testerName={testerName}
+              testerShowNameDefault={Boolean(state.config.tester_show_name_default)}
               hardware={state.hardware}
               activeBuildVersion={activeBuild?.version ?? null}
               activeProfileId={state.config.active_profile_id}
@@ -1579,6 +1660,29 @@ export default function App() {
               hasRecentLog={
                 state.session_logs.length > 0 || state.victory_logs.length > 0
               }
+              onVerifyTesterKey={async (key) => {
+                const res = await api.verifyTesterKey(key);
+                if (res.verify.ok && res.config) {
+                  setState((prev) => (prev ? { ...prev, config: res.config! } : prev));
+                  showToast(
+                    `Tester key verified — welcome, ${res.verify.tester_name ?? "Tester"}!`
+                  );
+                }
+                return res;
+              }}
+              onClearTesterKey={async () => {
+                const config = await api.clearTesterKey();
+                setState((prev) => (prev ? { ...prev, config } : prev));
+                showToast("Signed out of Selected Tester mode.");
+              }}
+              onSaveShowNameDefault={async (showName) => {
+                const config = await api.setTesterShowNameDefault(showName);
+                setState((prev) => (prev ? { ...prev, config } : prev));
+              }}
+              onFetchPublicFeed={handleFetchPublicQaFeed}
+              onFetchMyReports={handleFetchMyTesterReports}
+              onListLogChoices={handleListFeedbackLogChoices}
+              onPickLogFile={handlePickLogFile}
               onSubmitFeedback={async (input) => {
                 const res = await api.submitTesterFeedback(input);
                 if (res.ok) {
@@ -1590,7 +1694,6 @@ export default function App() {
                 }
                 return res;
               }}
-              onFetchMyReports={handleFetchMyTesterReports}
             />
           )}
         </main>

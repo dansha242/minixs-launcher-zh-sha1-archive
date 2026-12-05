@@ -6,6 +6,8 @@ import type {
   BootstrapState,
   BuildToolchainStatus,
   ConfigAndPreflight,
+  FeedbackLogChoice,
+  LabRunReadyEvent,
   LabRunRecord,
   LauncherAdvisories,
   LauncherConfig,
@@ -19,10 +21,12 @@ import type {
   PerfLogPromptCandidate,
   PreflightReport,
   PreloadProgressPayload,
+  PresentMonRecordingState,
   PresentMonStatus,
   PresentMonStatusEvent,
   ProcessLogLine,
   ProcessStatusPayload,
+  PublicQaFeedResult,
   ReportBundleResult,
   ReportPreview,
   SaveFolderInfo,
@@ -189,6 +193,16 @@ export const api = {
     return typeof selected === "string" ? selected : null;
   },
 
+  pickLogFile: async (): Promise<string | null> => {
+    const selected = await openDialog({
+      directory: false,
+      multiple: false,
+      title: "Select a MiniVI diagnostic log file (.log or .txt)",
+      filters: [{ name: "Log Files", extensions: ["log", "txt"] }],
+    });
+    return typeof selected === "string" ? selected : null;
+  },
+
   openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
 
   getOnlineCount: () => invoke<number | null>("get_online_count"),
@@ -198,9 +212,18 @@ export const api = {
   verifyTesterKey: (key: string) =>
     invoke<TesterVerifyCommandResult>("verify_tester_key", { key }),
   clearTesterKey: () => invoke<LauncherConfig>("clear_tester_key"),
+  setTesterShowNameDefault: (showName: boolean) =>
+    invoke<LauncherConfig>("set_tester_show_name_default", { showName }),
+  fetchPublicQaFeed: () => invoke<PublicQaFeedResult>("fetch_public_qa_feed"),
+  listFeedbackLogChoices: () => invoke<FeedbackLogChoice[]>("list_feedback_log_choices"),
   submitTesterFeedback: (input: TesterFeedbackInput) =>
     invoke<TesterFeedbackSubmitResult>("submit_tester_feedback", { input }),
   fetchMyTesterReports: () => invoke<TesterMyReportsResult>("fetch_my_tester_reports"),
+
+  startPresentmonCapture: () =>
+    invoke<PresentMonRecordingState>("start_presentmon_capture_cmd"),
+  stopPresentmonCapture: () =>
+    invoke<PresentMonRecordingState>("stop_presentmon_capture_cmd"),
 
   onProcessLog: (cb: (line: ProcessLogLine) => void): Promise<UnlistenFn> =>
     listen<ProcessLogLine>("process-log", (e) => cb(e.payload)),
@@ -225,6 +248,9 @@ export const api = {
 
   onPresentmonStatus: (cb: (ev: PresentMonStatusEvent) => void): Promise<UnlistenFn> =>
     listen<PresentMonStatusEvent>("presentmon-status", (e) => cb(e.payload)),
+
+  onLabRunReady: (cb: (ev: LabRunReadyEvent) => void): Promise<UnlistenFn> =>
+    listen<LabRunReadyEvent>("lab-run-ready", (e) => cb(e.payload)),
 
   onOnlineCountUpdated: (cb: (count: number) => void): Promise<UnlistenFn> =>
     listen<number>("online-count-updated", (e) => cb(e.payload)),

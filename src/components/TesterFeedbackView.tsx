@@ -1,18 +1,29 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   FileText,
+  FolderOpen,
+  KeyRound,
+  LogOut,
   MessageSquare,
+  Plus,
   RefreshCw,
   Send,
   ShieldCheck,
+  X,
 } from "lucide-react";
 
 import type {
+  FeedbackLogChoice,
+  FeedbackLogSourceMode,
   HardwareInfo,
   LaunchSettings,
   PerfLogPromptCandidate,
+  PublicQaFeedResult,
+  PublicQaReportItem,
   TesterFeedbackCategory,
   TesterFeedbackInput,
   TesterFeedbackRepro,
@@ -20,19 +31,29 @@ import type {
   TesterFeedbackSubmitResult,
   TesterMyReportsResult,
   TesterReportSummary,
+  TesterVerifyCommandResult,
 } from "../types/launcher";
 
 interface TesterFeedbackViewProps {
-  testerName: string;
+  testerName: string | null;
+  testerShowNameDefault: boolean;
   hardware: HardwareInfo;
   activeBuildVersion: string | null;
   activeProfileId: string;
   settings: LaunchSettings;
   lastPerfCandidate: PerfLogPromptCandidate | null;
   hasRecentLog: boolean;
-  onSubmitFeedback: (input: TesterFeedbackInput) => Promise<TesterFeedbackSubmitResult>;
+  onVerifyTesterKey: (key: string) => Promise<TesterVerifyCommandResult>;
+  onClearTesterKey: () => Promise<void>;
+  onSaveShowNameDefault: (showName: boolean) => Promise<void>;
+  onFetchPublicFeed: () => Promise<PublicQaFeedResult>;
   onFetchMyReports: () => Promise<TesterMyReportsResult>;
+  onListLogChoices: () => Promise<FeedbackLogChoice[]>;
+  onPickLogFile: () => Promise<string | null>;
+  onSubmitFeedback: (input: TesterFeedbackInput) => Promise<TesterFeedbackSubmitResult>;
 }
+
+type FeedFilter = "all" | "open" | "triaged" | "fixed" | "mine";
 
 const CATEGORIES: { value: TesterFeedbackCategory; label: string }[] = [
   { value: "crash", label: "Crash / Hang" },
@@ -57,32 +78,42 @@ const REPROS: { value: TesterFeedbackRepro; label: string }[] = [
   { value: "once", label: "Once" },
 ];
 
-function formatReceivedAt(raw: string): string {
+function formatRelativeTime(raw: string): string {
   const trimmed = raw.trim();
-  if (!trimmed) return "Just now";
+  if (!trimmed) return "just now";
   const numeric = Number(trimmed);
-  const date = Number.isFinite(numeric) && /^\d+$/.test(trimmed)
-    ? new Date(numeric > 1e12 ? numeric : numeric * 1000)
-    : new Date(trimmed);
+  const date =
+    Number.isFinite(numeric) && /^\d+$/.test(trimmed)
+      ? new Date(numeric > 1e12 ? numeric : numeric * 1000)
+      : new Date(trimmed);
   if (Number.isNaN(date.getTime())) return trimmed;
-  return date.toLocaleString(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  const diffSec = Math.max(0, Math.floor((Date.now() - date.getTime()) / 1000));
+  if (diffSec < 60) return "just now";
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+  if (diffSec < 86400 * 14) return `${Math.floor(diffSec / 86400)}d ago`;
+  return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+function formatRtShort(mode?: string | null): string | null {
+  if (!mode) return null;
+  const m = mode.toLowerCase();
+  if (m === "hw" || m === "hw-rt") return "HW-RT";
+  if (m === "sw" || m === "sw-rt") return "SW-RT";
+  if (m === "off") return "RT Off";
+  return mode;
 }
 
 function effectiveRtLabel(settings: LaunchSettings): string {
   const mode = settings.ray_tracing_mode ?? (settings.ray_tracing ? "sw" : "off");
-  if (mode === "hw") return "HW RT";
-  if (mode === "sw") return "SW RT";
+  if (mode === "hw") return "HW-RT";
+  if (mode === "sw") return "SW-RT";
   return "RT Off";
 }
 
 function effectiveResLabel(settings: LaunchSettings): string {
   if (settings.console_profile === "series-s") {
-    return `Series S (${settings.series_s_res}p)`;
+    return `${settings.series_s_res}p`;
   }
   return settings.resolution === "4k"
     ? "4K"
@@ -93,72 +124,256 @@ function effectiveResLabel(settings: LaunchSettings): string {
 
 function statusClassName(status: string): string {
   const s = status.trim().toLowerCase();
-  if (s === "fixed") return "tester-status-pill fixed";
-  if (s === "triaged") return "tester-status-pill triaged";
-  if (s === "wontfix") return "tester-status-pill wontfix";
-  return "tester-status-pill open";
+  if (s === "fixed") return "qa-status-pill fixed";
+  if (s === "triaged") return "qa-status-pill triaged";
+  if (s === "wontfix") return "qa-status-pill wontfix";
+  return "qa-status-pill open";
 }
 
-function severityClassName(severity: string): string {
-  const s = severity.trim().toLowerCase();
-  if (s === "blocker") return "tester-sev-pill blocker";
-  if (s === "high") return "tester-sev-pill high";
-  if (s === "medium") return "tester-sev-pill medium";
-  return "tester-sev-pill low";
+function statusDisplayLabel(status: string): string {
+  const s = status.trim().toLowerCase();
+  if (s === "fixed") return "Fixed";
+  if (s === "triaged") return "Triaged";
+  if (s === "wontfix") return "Won't Fix";
+  return "Open";
+}
+
+function baseFileName(p: string): string {
+  return p.split(/[\\/]/).pop() || p;
+}
+
+interface UnifiedFeedCard {
+  id: number;
+  received_at: string;
+  author: string;
+  is_anonymous: boolean;
+  category: string;
+  severity: string;
+  repro: string;
+  title: string;
+  details: string;
+  location: string | null;
+  status: string;
+  admin_note: string | null;
+  minivi_version: string | null;
+  gpu: string | null;
+  vram_gb: number | null;
+  res: string | null;
+  rt_mode: string | null;
+  avg_fps: number | null;
+  report_log_id: number | null;
+}
+
+function normalizePublicItem(r: PublicQaReportItem): UnifiedFeedCard {
+  return {
+    id: r.id,
+    received_at: r.received_at,
+    author: r.author || (r.is_anonymous ? "Verified Tester" : "Tester"),
+    is_anonymous: r.is_anonymous,
+    category: r.category,
+    severity: r.severity,
+    repro: r.repro,
+    title: r.title,
+    details: r.details,
+    location: r.location,
+    status: r.status || "open",
+    admin_note: r.admin_note,
+    minivi_version: r.minivi_version,
+    gpu: r.gpu,
+    vram_gb: r.vram_gb,
+    res: r.res,
+    rt_mode: r.rt_mode,
+    avg_fps: r.avg_fps,
+    report_log_id: null,
+  };
+}
+
+function normalizeMyReportItem(r: TesterReportSummary, testerName: string): UnifiedFeedCard {
+  return {
+    id: r.id,
+    received_at: r.received_at,
+    author: r.show_name ? testerName : `${testerName} (publicly Anonymous)`,
+    is_anonymous: !r.show_name,
+    category: r.category,
+    severity: r.severity,
+    repro: r.repro,
+    title: r.title,
+    details: r.details ?? "",
+    location: r.location ?? null,
+    status: r.status || "open",
+    admin_note: r.admin_note,
+    minivi_version: r.minivi_version,
+    gpu: r.gpu ?? null,
+    vram_gb: r.vram_gb ?? null,
+    res: r.res ?? null,
+    rt_mode: r.rt_mode ?? null,
+    avg_fps: null,
+    report_log_id: r.report_log_id,
+  };
 }
 
 export function TesterFeedbackView({
   testerName,
+  testerShowNameDefault,
   hardware,
   activeBuildVersion,
   activeProfileId,
   settings,
   lastPerfCandidate,
   hasRecentLog,
-  onSubmitFeedback,
+  onVerifyTesterKey,
+  onClearTesterKey,
+  onSaveShowNameDefault,
+  onFetchPublicFeed,
   onFetchMyReports,
+  onListLogChoices,
+  onPickLogFile,
+  onSubmitFeedback,
 }: TesterFeedbackViewProps) {
+  // Inline tester key unlock bar state
+  const [keyDraft, setKeyDraft] = useState("");
+  const [verifyingKey, setVerifyingKey] = useState(false);
+  const [keyError, setKeyError] = useState<string | null>(null);
+  const [signingOut, setSigningOut] = useState(false);
+
+  // Composer state (collapsible; shown when verified tester clicks "+ New Report")
+  const [composerOpen, setComposerOpen] = useState(false);
   const [category, setCategory] = useState<TesterFeedbackCategory>("crash");
   const [severity, setSeverity] = useState<TesterFeedbackSeverity>("medium");
   const [repro, setRepro] = useState<TesterFeedbackRepro>("sometimes");
   const [title, setTitle] = useState("");
   const [location, setLocation] = useState("");
   const [details, setDetails] = useState("");
-  const [attachLog, setAttachLog] = useState<boolean>(hasRecentLog);
+  const [showName, setShowName] = useState<boolean>(testerShowNameDefault);
+  const [rememberShowName, setRememberShowName] = useState<boolean>(false);
+
+  // Selectable Run / Log attachment state
+  const [logChoices, setLogChoices] = useState<FeedbackLogChoice[]>([]);
+  const [loadingLogChoices, setLoadingLogChoices] = useState(false);
+  const [selectedLogOption, setSelectedLogOption] = useState<string>(
+    hasRecentLog ? "latest" : "none"
+  );
+  const [customLogPath, setCustomLogPath] = useState<string | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitSuccess, setSubmitSuccess] = useState<TesterFeedbackSubmitResult | null>(null);
 
-  const [reports, setReports] = useState<TesterReportSummary[]>([]);
-  const [loadingReports, setLoadingReports] = useState(false);
-  const [reportsError, setReportsError] = useState<string | null>(null);
+  // Live public QA feed & My Reports state (strictly on-demand, ZERO background polling)
+  const [filter, setFilter] = useState<FeedFilter>("all");
+  const [publicReports, setPublicReports] = useState<PublicQaReportItem[]>([]);
+  const [myReports, setMyReports] = useState<TesterReportSummary[]>([]);
+  const [loadingFeed, setLoadingFeed] = useState(false);
+  const [feedError, setFeedError] = useState<string | null>(null);
+  const [expandedIds, setExpandedIds] = useState<Set<number>>(new Set());
 
-  const loadReports = useCallback(async () => {
-    setLoadingReports(true);
-    setReportsError(null);
+  useEffect(() => {
+    setShowName(testerShowNameDefault);
+  }, [testerShowNameDefault]);
+
+  const loadPublicFeed = useCallback(async () => {
+    setLoadingFeed(true);
+    setFeedError(null);
+    try {
+      const res = await onFetchPublicFeed();
+      if (res.ok) {
+        setPublicReports(res.reports);
+      } else {
+        setFeedError(res.error ?? "Could not load the QA feed.");
+      }
+    } catch (e) {
+      setFeedError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoadingFeed(false);
+    }
+  }, [onFetchPublicFeed]);
+
+  const loadMyReports = useCallback(async () => {
+    if (!testerName) return;
+    setLoadingFeed(true);
+    setFeedError(null);
     try {
       const res = await onFetchMyReports();
       if (res.ok) {
-        setReports(res.reports);
+        setMyReports(res.reports);
       } else {
-        setReportsError(res.error ?? "Could not load your submitted reports.");
+        setFeedError(res.error ?? "Could not load your submitted reports.");
       }
     } catch (e) {
-      setReportsError(e instanceof Error ? e.message : String(e));
+      setFeedError(e instanceof Error ? e.message : String(e));
     } finally {
-      setLoadingReports(false);
+      setLoadingFeed(false);
     }
-  }, [onFetchMyReports]);
+  }, [onFetchMyReports, testerName]);
 
-  // Strictly on-demand: load once when opening the Tester Feedback view, no background polling.
+  const refreshLogChoices = useCallback(async () => {
+    setLoadingLogChoices(true);
+    try {
+      const list = await onListLogChoices();
+      setLogChoices(list);
+    } catch {
+      // Non-fatal
+    } finally {
+      setLoadingLogChoices(false);
+    }
+  }, [onListLogChoices]);
+
+  // On-demand fetch ONLY when opening the QA & Feedback tab
   useEffect(() => {
-    loadReports();
-  }, [loadReports]);
+    loadPublicFeed();
+  }, [loadPublicFeed]);
+
+  // Load saved run/log options on demand when opening the composer
+  useEffect(() => {
+    if (composerOpen && testerName) {
+      refreshLogChoices();
+    }
+  }, [composerOpen, testerName, refreshLogChoices]);
+
+  // If user switches to My Reports tab, load on demand
+  useEffect(() => {
+    if (filter === "mine" && testerName) {
+      loadMyReports();
+    } else if (filter === "mine" && !testerName) {
+      setFilter("all");
+    }
+  }, [filter, testerName, loadMyReports]);
+
+  const handleUnlockKey = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const trimmed = keyDraft.trim();
+    if (!trimmed || verifyingKey) return;
+    setVerifyingKey(true);
+    setKeyError(null);
+    try {
+      const res = await onVerifyTesterKey(trimmed);
+      if (res.verify.ok) {
+        setKeyDraft("");
+      } else {
+        setKeyError(res.verify.error ?? "Could not verify tester invite key.");
+      }
+    } catch (err) {
+      setKeyError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setVerifyingKey(false);
+    }
+  };
+
+  const handleBrowseLogFile = async () => {
+    const picked = await onPickLogFile();
+    if (!picked) return;
+    setCustomLogPath(picked);
+    setSelectedLogOption("custom");
+  };
+
+  const selectedChoiceObj = useMemo(() => {
+    return logChoices.find((c) => c.id === selectedLogOption) ?? null;
+  }, [logChoices, selectedLogOption]);
 
   const titleTrimmed = title.trim();
   const detailsTrimmed = details.trim();
   const canSubmit =
+    Boolean(testerName) &&
     !submitting &&
     titleTrimmed.length >= 3 &&
     titleTrimmed.length <= 140 &&
@@ -171,6 +386,26 @@ export function TesterFeedbackView({
     setSubmitting(true);
     setSubmitError(null);
     setSubmitSuccess(null);
+
+    let log_source_mode: FeedbackLogSourceMode = "none";
+    let selected_lab_run_id: string | null = null;
+    let selected_log_path: string | null = null;
+
+    if (selectedLogOption === "latest") {
+      log_source_mode = "latest";
+    } else if (selectedLogOption === "custom" && customLogPath) {
+      log_source_mode = "log_file";
+      selected_log_path = customLogPath;
+    } else if (selectedChoiceObj) {
+      if (selectedChoiceObj.kind === "lab_run" && selectedChoiceObj.lab_run_id) {
+        log_source_mode = "lab_run";
+        selected_lab_run_id = selectedChoiceObj.lab_run_id;
+      } else if (selectedChoiceObj.log_path) {
+        log_source_mode = "log_file";
+        selected_log_path = selectedChoiceObj.log_path;
+      }
+    }
+
     try {
       const res = await onSubmitFeedback({
         category,
@@ -179,14 +414,26 @@ export function TesterFeedbackView({
         title: titleTrimmed,
         details: detailsTrimmed,
         location: location.trim() ? location.trim().slice(0, 140) : null,
-        attach_log: attachLog,
+        attach_log: log_source_mode !== "none",
+        show_name: showName,
+        remember_show_name: rememberShowName,
+        log_source_mode,
+        selected_lab_run_id,
+        selected_log_path,
       });
       if (res.ok) {
+        if (rememberShowName) {
+          await onSaveShowNameDefault(showName).catch(() => {});
+        }
         setSubmitSuccess(res);
         setTitle("");
         setLocation("");
         setDetails("");
-        loadReports();
+        setRememberShowName(false);
+        loadPublicFeed();
+        if (filter === "mine") {
+          loadMyReports();
+        }
       } else {
         setSubmitError(res.error ?? "Feedback submission failed.");
       }
@@ -197,281 +444,554 @@ export function TesterFeedbackView({
     }
   };
 
+  const toggleExpand = (id: number) => {
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const statusCounts = useMemo(() => {
+    let open = 0;
+    let triaged = 0;
+    let fixed = 0;
+    for (const r of publicReports) {
+      const s = (r.status || "open").toLowerCase();
+      if (s === "fixed") fixed++;
+      else if (s === "triaged") triaged++;
+      else if (s === "open") open++;
+    }
+    return { all: publicReports.length, open, triaged, fixed };
+  }, [publicReports]);
+
+  const visibleCards: UnifiedFeedCard[] = useMemo(() => {
+    if (filter === "mine" && testerName) {
+      return myReports.map((r) => normalizeMyReportItem(r, testerName));
+    }
+    const base = publicReports.map(normalizePublicItem);
+    if (filter === "all") return base;
+    return base.filter((r) => r.status.toLowerCase() === filter);
+  }, [filter, myReports, publicReports, testerName]);
+
   const vramGb = Math.round(hardware.gpu.vram_mb / 1024);
 
   return (
-    <div className="page">
-      <div className="page-head">
+    <div className="view-page qa-hub">
+      <div className="view-head">
         <div>
-          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-            <h1 className="page-title">Tester Feedback</h1>
-            <span className="tester-badge mono">[Tester: {testerName}]</span>
-          </div>
-          <p className="page-sub">
-            Submit structured bug reports and feedback directly to the MiniVI triage queue.
-            Hardware, settings, and latest run metrics are attached automatically (sanitized).
+          <h1 className="view-title">QA &amp; Feedback</h1>
+          <p className="view-sub">
+            Live issues, fixes, and suggestions tracked with MiniVI&apos;s selected testers.
           </p>
         </div>
       </div>
 
-      {/* Submit Feedback Form */}
-      <section className="section">
-        <div className="section-head">
-          <h2>New Feedback Report</h2>
-          <span className="tester-context-hint mono">
-            {activeBuildVersion ?? "no build"} · {hardware.gpu.name} ({vramGb} GB) ·{" "}
-            {effectiveResLabel(settings)} · {effectiveRtLabel(settings)}
-          </span>
-        </div>
-
-        <form className="tester-form" onSubmit={handleSubmit}>
-          <div className="tester-form-row-3">
-            <label className="field">
-              <span className="field-label">Category</span>
-              <select
-                className="select"
-                value={category}
-                onChange={(e) => setCategory(e.target.value as TesterFeedbackCategory)}
+      {/* Top Tester Access / Status Card */}
+      <section className="qa-access-card">
+        {testerName ? (
+          <div className="qa-access-verified">
+            <div className="qa-access-verified-left">
+              <span className="qa-verified-dot" aria-hidden="true" />
+              <div className="qa-access-identity">
+                <span className="qa-access-name">
+                  Verified Tester: <strong className="mono">{testerName}</strong>
+                </span>
+                <span className="qa-gpu-pill mono">
+                  {hardware.gpu.name} · {vramGb} GB
+                </span>
+              </div>
+            </div>
+            <div className="qa-access-actions">
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  setComposerOpen((o) => !o);
+                  setSubmitSuccess(null);
+                  setSubmitError(null);
+                }}
               >
-                {CATEGORIES.map((c) => (
-                  <option key={c.value} value={c.value}>
-                    {c.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label className="field">
-              <span className="field-label">Severity</span>
-              <select
-                className="select"
-                value={severity}
-                onChange={(e) => setSeverity(e.target.value as TesterFeedbackSeverity)}
+                {composerOpen ? <X size={13} /> : <Plus size={13} />}
+                <span>{composerOpen ? "Close Composer" : "New Report"}</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                disabled={signingOut}
+                onClick={async () => {
+                  setSigningOut(true);
+                  try {
+                    await onClearTesterKey();
+                    setComposerOpen(false);
+                    if (filter === "mine") setFilter("all");
+                  } finally {
+                    setSigningOut(false);
+                  }
+                }}
               >
-                {SEVERITIES.map((s) => (
-                  <option key={s.value} value={s.value}>
-                    {s.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label className="field">
-              <span className="field-label">Reproducibility</span>
-              <select
-                className="select"
-                value={repro}
-                onChange={(e) => setRepro(e.target.value as TesterFeedbackRepro)}
+                <LogOut size={13} />
+                <span>{signingOut ? "Signing out..." : "Sign out"}</span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="qa-access-guest">
+            <div className="qa-access-guest-copy">
+              <div className="qa-access-guest-title">
+                <KeyRound size={14} />
+                <span>Selected Tester Program</span>
+              </div>
+              <p className="qa-access-guest-sub">
+                Everyone can follow live issues and developer updates below. Selected testers are{" "}
+                <strong>manually hand-picked &amp; invited by the dev</strong> from helpful
+                community members (no applications or DM requests).
+              </p>
+            </div>
+            <form className="qa-unlock-bar" onSubmit={handleUnlockKey}>
+              <input
+                type="password"
+                className="input mono qa-unlock-input"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="Paste invite key (mvi_t_...)"
+                value={keyDraft}
+                onChange={(e) => {
+                  setKeyDraft(e.target.value);
+                  if (keyError) setKeyError(null);
+                }}
+              />
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={!keyDraft.trim() || verifyingKey}
               >
-                {REPROS.map((r) => (
-                  <option key={r.value} value={r.value}>
-                    {r.label}
-                  </option>
-                ))}
-              </select>
-            </label>
+                {verifyingKey ? "Verifying..." : "Unlock"}
+              </button>
+            </form>
+            {keyError && (
+              <div className="tester-alert error" role="alert" style={{ marginTop: 8 }}>
+                <AlertCircle size={14} />
+                <span>{keyError}</span>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Collapsible New Report Composer (Verified Testers Only) */}
+      {testerName && composerOpen && (
+        <section className="qa-composer-card">
+          <div className="qa-composer-head">
+            <h2>New Feedback Report</h2>
+            <span className="qa-composer-meta mono">
+              {selectedChoiceObj
+                ? `${selectedChoiceObj.minivi_version ?? activeBuildVersion ?? "MiniVI"} · ${
+                    selectedChoiceObj.res ?? effectiveResLabel(settings)
+                  } · ${formatRtShort(selectedChoiceObj.rt_mode) ?? effectiveRtLabel(settings)}`
+                : `${activeBuildVersion ?? "no build"} · ${effectiveResLabel(settings)} · ${effectiveRtLabel(
+                    settings
+                  )} · ${activeProfileId}`}
+            </span>
           </div>
 
-          <div className="tester-form-row-2">
-            <label className="field">
-              <span className="field-label-row">
-                <span className="field-label">Title</span>
-                <span className="tester-char-count mono">
-                  {titleTrimmed.length}/140
+          <form className="qa-composer-form" onSubmit={handleSubmit}>
+            <div className="qa-grid-3">
+              <label className="qa-field">
+                <span className="qa-field-label">Category</span>
+                <select
+                  className="select qa-control"
+                  value={category}
+                  onChange={(e) => setCategory(e.target.value as TesterFeedbackCategory)}
+                >
+                  {CATEGORIES.map((c) => (
+                    <option key={c.value} value={c.value}>
+                      {c.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="qa-field">
+                <span className="qa-field-label">Severity</span>
+                <select
+                  className="select qa-control"
+                  value={severity}
+                  onChange={(e) => setSeverity(e.target.value as TesterFeedbackSeverity)}
+                >
+                  {SEVERITIES.map((s) => (
+                    <option key={s.value} value={s.value}>
+                      {s.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="qa-field">
+                <span className="qa-field-label">Reproducibility</span>
+                <select
+                  className="select qa-control"
+                  value={repro}
+                  onChange={(e) => setRepro(e.target.value as TesterFeedbackRepro)}
+                >
+                  {REPROS.map((r) => (
+                    <option key={r.value} value={r.value}>
+                      {r.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            <div className="qa-grid-2">
+              <label className="qa-field">
+                <span className="field-label-row">
+                  <span className="qa-field-label">Title</span>
+                  <span className="tester-char-count mono">{titleTrimmed.length}/140</span>
                 </span>
+                <input
+                  type="text"
+                  className="input qa-control"
+                  maxLength={140}
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="Short summary of the issue or suggestion (3–140 chars)"
+                  required
+                />
+              </label>
+
+              <label className="qa-field">
+                <span className="field-label-row">
+                  <span className="qa-field-label">Scene / Area (optional)</span>
+                  <span className="tester-char-count mono">{location.trim().length}/140</span>
+                </span>
+                <input
+                  type="text"
+                  className="input qa-control"
+                  maxLength={140}
+                  value={location}
+                  onChange={(e) => setLocation(e.target.value)}
+                  placeholder="e.g. Intro interior / highway / menu"
+                />
+              </label>
+            </div>
+
+            <label className="qa-field">
+              <span className="field-label-row">
+                <span className="qa-field-label">Details &amp; Steps to Reproduce</span>
+                <span className="tester-char-count mono">{detailsTrimmed.length}/4000</span>
               </span>
-              <input
-                type="text"
-                className="input"
-                maxLength={140}
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="Short summary of the issue or suggestion (3–140 chars)"
+              <textarea
+                className="qa-textarea"
+                rows={4}
+                maxLength={4000}
+                value={details}
+                onChange={(e) => setDetails(e.target.value)}
+                placeholder="What happened, what you expected, and steps to reproduce (10–4000 chars)..."
                 required
               />
             </label>
 
-            <label className="field">
-              <span className="field-label-row">
-                <span className="field-label">Scene / Area (optional)</span>
-                <span className="tester-char-count mono">
-                  {location.trim().length}/140
+            {/* Selectable Run / Log Attachment */}
+            <div className="qa-attach-box">
+              <div className="qa-attach-head">
+                <span className="qa-field-label" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                  <FileText size={13} />
+                  <span>Attached Run / Log</span>
                 </span>
-              </span>
-              <input
-                type="text"
-                className="input"
-                maxLength={140}
-                value={location}
-                onChange={(e) => setLocation(e.target.value)}
-                placeholder="e.g. Intro interior / highway / menu"
-              />
-            </label>
-          </div>
-
-          <label className="field">
-            <span className="field-label-row">
-              <span className="field-label">Details &amp; Steps to Reproduce</span>
-              <span className="tester-char-count mono">
-                {detailsTrimmed.length}/4000
-              </span>
-            </span>
-            <textarea
-              className="textarea tester-textarea"
-              rows={5}
-              maxLength={4000}
-              value={details}
-              onChange={(e) => setDetails(e.target.value)}
-              placeholder="What happened, what you expected, and steps to reproduce (10–4000 chars)..."
-              required
-            />
-          </label>
-
-          <div className="tester-auto-context">
-            <div className="tester-auto-context-pills mono">
-              <span>Profile: {activeProfileId}</span>
-              <span>Upscaler: {settings.upscaler === "dlss" ? `DLSS ${settings.dlss_mode}` : settings.upscaler.toUpperCase()}</span>
-              <span>FG: {settings.frame_gen}</span>
-              {lastPerfCandidate && (
+                <span className="qa-attach-hint">
+                  Attaches that run&apos;s metadata + sanitized log slice
+                </span>
+              </div>
+              <div className="qa-attach-controls">
+                <select
+                  aria-label="Attached run or log file"
+                  className="select qa-control mono"
+                  style={{ flex: 1, minWidth: 0 }}
+                  value={selectedLogOption}
+                  onChange={(e) => setSelectedLogOption(e.target.value)}
+                >
+                  <option value="none">No log attached</option>
+                  <option value="latest">
+                    Latest run
+                    {lastPerfCandidate
+                      ? ` (${lastPerfCandidate.minivi_version} · ${lastPerfCandidate.res}${
+                          lastPerfCandidate.avg_fps != null
+                            ? ` · ${lastPerfCandidate.avg_fps.toFixed(1)} fps`
+                            : ""
+                        } · ${lastPerfCandidate.exit_status})`
+                      : hasRecentLog
+                      ? " (most recent session / saved log)"
+                      : " (no recent log yet)"}
+                  </option>
+                  {customLogPath && (
+                    <option value="custom">Custom file: {baseFileName(customLogPath)}</option>
+                  )}
+                  {logChoices.length > 0 && (
+                    <optgroup label="Saved Runs & Play Logs (last 15)">
+                      {logChoices.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.label}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                </select>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={handleBrowseLogFile}
+                  title="Pick any .log or .txt file from disk"
+                >
+                  <FolderOpen size={13} />
+                  <span>Browse .log file...</span>
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  disabled={loadingLogChoices}
+                  onClick={refreshLogChoices}
+                  title="Refresh saved runs & logs list"
+                  aria-label="Refresh saved runs and logs"
+                >
+                  <RefreshCw size={13} className={loadingLogChoices ? "spin" : undefined} />
+                </button>
+              </div>
+              <div className="tester-privacy-note">
+                <ShieldCheck size={12} />
                 <span>
-                  Last run: {lastPerfCandidate.exit_status}
-                  {lastPerfCandidate.avg_fps != null ? ` · ${lastPerfCandidate.avg_fps.toFixed(1)} FPS` : ""}
-                  {lastPerfCandidate.duration_secs > 0 ? ` · ${lastPerfCandidate.duration_secs}s` : ""}
+                  Hardware ({hardware.gpu.name} {vramGb} GB) is attached automatically. Local Windows
+                  paths, usernames, hostnames, emails, and invite keys are always scrubbed.
                 </span>
-              )}
+              </div>
             </div>
-            <label className="tester-attach-row">
-              <input
-                type="checkbox"
-                checked={attachLog}
-                onChange={(e) => setAttachLog(e.target.checked)}
-              />
-              <FileText size={13} />
-              <span>
-                Attach latest sanitized run log
-                {!hasRecentLog && (
-                  <span style={{ color: "var(--text-muted)" }}> (no recent log detected yet)</span>
-                )}
-              </span>
-            </label>
-            <div className="tester-privacy-note">
-              <ShieldCheck size={12} />
-              <span>
-                Local Windows paths, usernames, hostnames, emails, and invite keys are scrubbed automatically before sending.
-              </span>
-            </div>
-          </div>
 
-          {submitError && (
-            <div className="tester-alert error" role="alert">
-              <AlertCircle size={14} />
-              <span>{submitError}</span>
-            </div>
-          )}
+            {/* Anonymous-by-default Name Visibility Controls */}
+            <div className="qa-visibility-box">
+              <label className="qa-check-row">
+                <input
+                  type="checkbox"
+                  checked={showName}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    setShowName(next);
+                    if (rememberShowName) {
+                      onSaveShowNameDefault(next).catch(() => {});
+                    }
+                  }}
+                />
+                <span>
+                  <strong>Show my name publicly on this report</strong>
+                  <span className="qa-check-sub">
+                    Off = shown publicly as &ldquo;Verified Tester&rdquo;; dev always sees your
+                    tester name ({testerName}).
+                  </span>
+                </span>
+              </label>
 
-          {submitSuccess && (
-            <div className="tester-alert success" role="status">
-              <CheckCircle2 size={14} />
-              <span>
-                Submitted report{" "}
-                <strong className="mono">#{submitSuccess.id ?? "—"}</strong>
-                {submitSuccess.report_log_id != null && (
-                  <>
-                    {" "}
-                    (linked log <strong className="mono">#{submitSuccess.report_log_id}</strong>
-                    {submitSuccess.log_trimmed ? ", smart-sliced" : ""})
-                  </>
-                )}
-                {!submitSuccess.log_attached && attachLog && " (submitted without log attachment)"}
-                {" — "}thank you!
+              <label className="qa-check-row subtle">
+                <input
+                  type="checkbox"
+                  checked={rememberShowName}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setRememberShowName(checked);
+                    if (checked) {
+                      onSaveShowNameDefault(showName).catch(() => {});
+                    }
+                  }}
+                />
+                <span>Remember my choice for future reports</span>
+              </label>
+            </div>
+
+            {submitError && (
+              <div className="tester-alert error" role="alert">
+                <AlertCircle size={14} />
+                <span>{submitError}</span>
+              </div>
+            )}
+
+            {submitSuccess && (
+              <div className="tester-alert success" role="status">
+                <CheckCircle2 size={14} />
+                <span>
+                  Submitted report <strong className="mono">#{submitSuccess.id ?? "—"}</strong>
+                  {submitSuccess.report_log_id != null && (
+                    <>
+                      {" "}
+                      (linked log <strong className="mono">#{submitSuccess.report_log_id}</strong>
+                      {submitSuccess.log_trimmed ? ", smart-sliced" : ""})
+                    </>
+                  )}
+                  {" — "}thank you!
+                </span>
+              </div>
+            )}
+
+            <div className="tester-form-actions">
+              <span className="tester-validation-hint">
+                {titleTrimmed.length > 0 && titleTrimmed.length < 3
+                  ? "Title needs at least 3 characters."
+                  : detailsTrimmed.length > 0 && detailsTrimmed.length < 10
+                  ? "Details need at least 10 characters."
+                  : `Public author: ${showName ? testerName : "Verified Tester (anonymous)"}`}
               </span>
+              <button type="submit" className="btn btn-primary" disabled={!canSubmit}>
+                <Send size={13} />
+                <span>{submitting ? "Submitting..." : "Submit Report"}</span>
+              </button>
             </div>
-          )}
+          </form>
+        </section>
+      )}
 
-          <div className="tester-form-actions">
-            <span className="tester-validation-hint">
-              {titleTrimmed.length > 0 && titleTrimmed.length < 3
-                ? "Title needs at least 3 characters."
-                : detailsTrimmed.length > 0 && detailsTrimmed.length < 10
-                ? "Details need at least 10 characters."
-                : "On-demand submission only — zero background polling."}
-            </span>
+      {/* Main Live QA Feed */}
+      <section className="qa-feed-section">
+        <div className="qa-feed-toolbar">
+          <div className="seg" role="tablist" aria-label="Filter QA reports">
             <button
-              type="submit"
-              className="btn btn-primary"
-              disabled={!canSubmit}
+              type="button"
+              className={filter === "all" ? "active" : ""}
+              onClick={() => setFilter("all")}
             >
-              <Send size={13} />
-              <span>{submitting ? "Submitting..." : "Submit Feedback"}</span>
+              All ({statusCounts.all})
             </button>
+            <button
+              type="button"
+              className={filter === "open" ? "active" : ""}
+              onClick={() => setFilter("open")}
+            >
+              Open ({statusCounts.open})
+            </button>
+            <button
+              type="button"
+              className={filter === "triaged" ? "active" : ""}
+              onClick={() => setFilter("triaged")}
+            >
+              Triaged ({statusCounts.triaged})
+            </button>
+            <button
+              type="button"
+              className={filter === "fixed" ? "active" : ""}
+              onClick={() => setFilter("fixed")}
+            >
+              Fixed ({statusCounts.fixed})
+            </button>
+            {testerName && (
+              <button
+                type="button"
+                className={filter === "mine" ? "active" : ""}
+                onClick={() => setFilter("mine")}
+              >
+                My Reports
+              </button>
+            )}
           </div>
-        </form>
-      </section>
 
-      {/* My Submitted Reports */}
-      <section className="section">
-        <div className="section-head">
-          <h2>My Submitted Reports ({reports.length})</h2>
           <button
             type="button"
             className="btn"
-            onClick={loadReports}
-            disabled={loadingReports}
+            disabled={loadingFeed}
+            onClick={() => {
+              if (filter === "mine") loadMyReports();
+              else loadPublicFeed();
+            }}
           >
-            <RefreshCw size={13} className={loadingReports ? "spin" : undefined} />
-            <span>{loadingReports ? "Refreshing..." : "Refresh"}</span>
+            <RefreshCw size={13} className={loadingFeed ? "spin" : undefined} />
+            <span>{loadingFeed ? "Refreshing..." : "Refresh"}</span>
           </button>
         </div>
 
-        {reportsError && (
+        {feedError && (
           <div className="tester-alert error" role="alert">
             <AlertCircle size={14} />
-            <span>{reportsError}</span>
+            <span>{feedError}</span>
           </div>
         )}
 
-        {!loadingReports && !reportsError && reports.length === 0 ? (
-          <div className="tester-empty">
-            No reports submitted yet under <span className="mono">{testerName}</span>.
+        {!loadingFeed && !feedError && visibleCards.length === 0 ? (
+          <div className="qa-empty">
+            {filter === "mine"
+              ? `You haven't submitted any reports yet under ${testerName}.`
+              : "No reports match this filter yet."}
           </div>
         ) : (
-          <div className="tester-reports-list">
-            {reports.map((rep) => (
-              <div key={rep.id} className="tester-report-card">
-                <div className="tester-report-top">
-                  <div className="tester-report-title-row">
-                    <span className="mono tester-report-id">#{rep.id}</span>
-                    <span className="tester-report-title">{rep.title}</span>
-                  </div>
-                  <span className={statusClassName(rep.status)}>
-                    {rep.status || "open"}
-                  </span>
-                </div>
-
-                <div className="tester-report-meta mono">
-                  <span className="tester-cat-pill">{rep.category}</span>
-                  <span className={severityClassName(rep.severity)}>{rep.severity}</span>
-                  <span>repro: {rep.repro}</span>
-                  {rep.minivi_version && <span>{rep.minivi_version}</span>}
-                  {rep.report_log_id != null && (
-                    <span>log #{rep.report_log_id}</span>
-                  )}
-                  <span style={{ marginLeft: "auto" }}>
-                    {formatReceivedAt(rep.received_at)}
-                  </span>
-                </div>
-
-                {rep.admin_note && rep.admin_note.trim() !== "" && (
-                  <div className="tester-admin-note">
-                    <div className="tester-admin-note-head">
-                      <MessageSquare size={12} />
-                      <span>Developer Note</span>
+          <div className="qa-feed-list">
+            {visibleCards.map((card) => {
+              const isExpanded = expandedIds.has(card.id);
+              const rtTag = formatRtShort(card.rt_mode);
+              const resRt = [card.res, rtTag].filter(Boolean).join(" / ");
+              const gpuLabel = card.gpu
+                ? card.vram_gb
+                  ? `${card.gpu} ${card.vram_gb}GB`
+                  : card.gpu
+                : null;
+              return (
+                <article
+                  key={`${filter}-${card.id}`}
+                  className={`qa-card ${isExpanded ? "expanded" : ""}`}
+                >
+                  <button
+                    type="button"
+                    className="qa-card-trigger"
+                    onClick={() => toggleExpand(card.id)}
+                    aria-expanded={isExpanded}
+                  >
+                    <div className="qa-card-top">
+                      <div className="qa-card-badges">
+                        <span className={statusClassName(card.status)}>
+                          {statusDisplayLabel(card.status)}
+                        </span>
+                        <span className="qa-cat-pill mono">{card.category}</span>
+                        <span className="qa-card-id mono">#{card.id}</span>
+                        <span className="qa-card-title">{card.title}</span>
+                      </div>
+                      <span className="qa-card-chevron" aria-hidden="true">
+                        {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                      </span>
                     </div>
-                    <p>{rep.admin_note}</p>
-                  </div>
-                )}
-              </div>
-            ))}
+
+                    <div className="qa-card-meta mono">
+                      <span>{card.author}</span>
+                      {gpuLabel && <span>· {gpuLabel}</span>}
+                      {card.minivi_version && <span>· {card.minivi_version}</span>}
+                      {resRt && <span>· {resRt}</span>}
+                      {card.avg_fps != null && <span>· {card.avg_fps.toFixed(1)} fps</span>}
+                      {card.report_log_id != null && <span>· log #{card.report_log_id}</span>}
+                      <span className="qa-card-time">{formatRelativeTime(card.received_at)}</span>
+                    </div>
+                  </button>
+
+                  {card.admin_note && card.admin_note.trim() !== "" && (
+                    <div className="qa-dev-note">
+                      <div className="qa-dev-note-head">
+                        <MessageSquare size={12} />
+                        <span>Dev Note</span>
+                      </div>
+                      <p>{card.admin_note}</p>
+                    </div>
+                  )}
+
+                  {isExpanded && (
+                    <div className="qa-card-body">
+                      {card.location && card.location.trim() !== "" && (
+                        <div className="qa-card-location">
+                          <span className="qa-card-location-label">Scene / Area:</span>{" "}
+                          <span>{card.location}</span>
+                        </div>
+                      )}
+                      {card.details && card.details.trim() !== "" ? (
+                        <p className="qa-card-details">{card.details}</p>
+                      ) : (
+                        <p className="qa-card-details muted">No additional details recorded.</p>
+                      )}
+                    </div>
+                  )}
+                </article>
+              );
+            })}
           </div>
         )}
       </section>

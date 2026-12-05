@@ -3104,3 +3104,596 @@ body,
   color: var(--text-primary);
   white-space: pre-wrap;
 }
+
+/* ── QA & Feedback Hub (Part 1 — Sleek Constrained Layout) ───────────────── */
+.qa-hub {
+  max-width: 960px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.qa-access-card {
+  padding: 14px 16px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+
+.qa-access-verified {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.qa-access-verified-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.qa-verified-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ok);
+  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.2);
+  flex-shrink: 0;
+}
+
+.qa-access-identity {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.qa-access-name {
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.qa-gpu-pill {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-control);
+  color: var(--text-secondary);
+}
+
+.qa-access-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.qa-access-guest {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.qa-access-guest-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.qa-access-guest-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.qa-access-guest-sub {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.qa-unlock-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 480px;
+}
+
+.qa-unlock-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.qa-composer-card {
+  padding: 16px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-panel);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.qa-composer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.qa-composer-head h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.qa-composer-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.qa-composer-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.qa-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.qa-grid-2 {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: 12px;
+}
+
+.qa-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.qa-field-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.qa-control {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--bg-control);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+}
+
+.qa-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 100px;
+  padding: 9px 11px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-control);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.qa-textarea::placeholder {
+  color: var(--text-muted);
+}
+
+.qa-textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.qa-attach-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-control);
+}
+
+.qa-attach-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.qa-attach-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.qa-attach-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.qa-visibility-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-control);
+}
+
+.qa-check-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.qa-check-row input[type="checkbox"] {
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.qa-check-sub {
+  display: block;
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.qa-check-row.subtle {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  padding-left: 20px;
+}
+
+.qa-feed-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.qa-feed-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.qa-empty {
+  padding: 28px 16px;
+  border-radius: 8px;
+  border: 1px dashed var(--border);
+  background: var(--bg-panel);
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.qa-feed-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.qa-card {
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  overflow: hidden;
+  transition: border-color 120ms ease;
+}
+
+.qa-card:hover {
+  border-color: var(--border-strong);
+}
+
+.qa-card-trigger {
+  width: 100%;
+  border: none;
+  background: transparent;
+  padding: 12px 14px;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-family: inherit;
+  color: inherit;
+}
+
+.qa-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.qa-card-badges {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.qa-card-id {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.qa-card-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.qa-card-chevron {
+  color: var(--text-muted);
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+}
+
+.qa-card-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.qa-card-time {
+  margin-left: auto;
+}
+
+.qa-status-pill,
+.qa-cat-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.qa-cat-pill {
+  border: 1px solid var(--border-strong);
+  background: var(--bg-control);
+  color: var(--text-secondary);
+  text-transform: uppercase;
+}
+
+.qa-status-pill.open {
+  background: rgba(168, 85, 247, 0.16);
+  color: #c084fc;
+  border: 1px solid rgba(168, 85, 247, 0.45);
+}
+
+[data-theme="light"] .qa-status-pill.open {
+  color: #7e22ce;
+}
+
+.qa-status-pill.triaged {
+  background: rgba(59, 130, 246, 0.16);
+  color: var(--accent);
+  border: 1px solid rgba(59, 130, 246, 0.45);
+}
+
+.qa-status-pill.fixed {
+  background: rgba(34, 197, 94, 0.16);
+  color: var(--ok);
+  border: 1px solid rgba(34, 197, 94, 0.45);
+}
+
+.qa-status-pill.wontfix {
+  background: var(--bg-control);
+  color: var(--text-muted);
+  border: 1px solid var(--border-strong);
+}
+
+.qa-dev-note {
+  margin: 0 14px 12px;
+  padding: 9px 11px;
+  border-radius: 6px;
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  background: rgba(59, 130, 246, 0.08);
+}
+
+.qa-dev-note-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+  margin-bottom: 3px;
+}
+
+.qa-dev-note p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+}
+
+.qa-card-body {
+  padding: 10px 14px 13px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-control);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.qa-card-location {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.qa-card-location-label {
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.qa-card-details {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+}
+
+.qa-card-details.muted {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+/* ── Live PresentMon F9 Capture Controls (Part 2) ────────────────────────── */
+.pm-rec-btn.active {
+  border-color: rgba(239, 68, 68, 0.55);
+  background: rgba(239, 68, 68, 0.14);
+  color: #fca5a5;
+}
+
+[data-theme="light"] .pm-rec-btn.active {
+  color: #b91c1c;
+}
+
+.pm-rec-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #ef4444;
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.28);
+  flex-shrink: 0;
+  animation: pm-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes pm-pulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.pm-live-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 18px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-rail);
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+
+/* ── Post-Run PortWatch Lab Ready Banner (Part 3) ────────────────────────── */
+.lab-ready-wrap {
+  padding: 12px 22px 0;
+}
+
+.lab-ready-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 14px;
+  border-radius: 8px;
+  border: 1px solid rgba(34, 197, 94, 0.45);
+  background: rgba(34, 197, 94, 0.1);
+}
+
+.lab-ready-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.lab-ready-icon {
+  color: var(--ok);
+  flex-shrink: 0;
+}
+
+.lab-ready-title {
+  display: block;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.lab-ready-sub {
+  font-size: 11px;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+
+.lab-ready-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* ── Pre-Flight Windows Virtual Memory Warning Banner (Part 4) ───────────── */
+.commit-warn-wrap {
+  padding: 10px 22px 0;
+}
+
+.commit-warn-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 13px;
+  border-radius: 7px;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.1);
+  font-size: 12px;
+  color: var(--text-primary);
+  line-height: 1.45;
+}
+
+.commit-warn-icon {
+  color: var(--warn);
+  flex-shrink: 0;
+}
+
+.commit-warn-body {
+  flex: 1;
+  min-width: 0;
+}

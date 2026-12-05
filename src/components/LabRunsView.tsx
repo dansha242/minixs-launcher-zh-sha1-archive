@@ -19,6 +19,7 @@ const PORTWATCH_REPORT_URL = "https://portwatch-vi.xyz/lab/#report";
 
 interface LabRunsViewProps {
   runs: LabRunRecord[];
+  focusRunId?: string | null;
   onRefreshRuns: () => void;
   onRefreshRun: (runId: string) => void;
   onAttachPresentmon: (runId: string) => void;
@@ -153,6 +154,7 @@ function computePortWatchFields(run: LabRunRecord) {
 
 export function LabRunsView({
   runs,
+  focusRunId,
   onRefreshRuns,
   onRefreshRun,
   onAttachPresentmon,
@@ -169,6 +171,12 @@ export function LabRunsView({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [copiedReport, setCopiedReport] = useState(false);
   const [rawDetailsOpen, setRawDetailsOpen] = useState(false);
+
+  useEffect(() => {
+    if (focusRunId && runs.some((r) => r.id === focusRunId)) {
+      setSelectedId(focusRunId);
+    }
+  }, [focusRunId, runs]);
 
   useEffect(() => {
     if (runs.length === 0) {

@@ -124,21 +124,196 @@ fn find_fsr(victory_home: &Path, build_dir: Option<&Path>) -> Option<PathBuf> {
         .find(|d| FSR_FILES.iter().all(|f| d.join(f).is_file()))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CommitMemoryInfo {
+    pub available_bytes: u64,
+    pub limit_bytes: u64,
+    pub used_bytes: u64,
+}
+
+impl CommitMemoryInfo {
+    pub fn available_gb(self) -> f64 {
+        (self.available_bytes as f64) / (1024.0 * 1024.0 * 1024.0)
+    }
+
+    pub fn limit_gb(self) -> f64 {
+        (self.limit_bytes as f64) / (1024.0 * 1024.0 * 1024.0)
+    }
+}
+
+/// Minimum recommended Windows commit headroom (GB) before warning about pagefile OOM crashes.
+pub fn recommended_commit_headroom_gb(console_profile: &str) -> f64 {
+    if console_profile == "series-s" {
+        18.0
+    } else {
+        26.0
+    }
+}
+
+/// Queries live Windows virtual memory commit headroom via `K32GetPerformanceInfo` in `kernel32.dll`.
+#[cfg(windows)]
+pub fn query_windows_commit_headroom() -> Option<CommitMemoryInfo> {
+    #[repr(C)]
+    struct PerformanceInformation {
+        cb: u32,
+        commit_total: usize,
+        commit_limit: usize,
+        commit_peak: usize,
+        physical_total: usize,
+        physical_available: usize,
+        system_cache: usize,
+        kernel_total: usize,
+        kernel_paged: usize,
+        kernel_nonpaged: usize,
+        page_size: usize,
+        handle_count: u32,
+        process_count: u32,
+        thread_count: u32,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn K32GetPerformanceInfo(
+            p_performance_information: *mut PerformanceInformation,
+            cb: u32,
+        ) -> i32;
+    }
+
+    let mut info = PerformanceInformation {
+        cb: std::mem::size_of::<PerformanceInformation>() as u32,
+        commit_total: 0,
+        commit_limit: 0,
+        commit_peak: 0,
+        physical_total: 0,
+        physical_available: 0,
+        system_cache: 0,
+        kernel_total: 0,
+        kernel_paged: 0,
+        kernel_nonpaged: 0,
+        page_size: 0,
+        handle_count: 0,
+        process_count: 0,
+        thread_count: 0,
+    };
+
+    let ok = unsafe { K32GetPerformanceInfo(&mut info, info.cb) };
+    if ok == 0 || info.page_size == 0 || info.commit_limit == 0 {
+        return None;
+    }
+
+    let page_size = info.page_size as u64;
+    let limit_bytes = (info.commit_limit as u64).saturating_mul(page_size);
+    let used_bytes = (info.commit_total as u64).saturating_mul(page_size);
+    let available_bytes = limit_bytes.saturating_sub(used_bytes);
+    Some(CommitMemoryInfo {
+        available_bytes,
+        limit_bytes,
+        used_bytes,
+    })
+}
+
+#[cfg(not(windows))]
+pub fn query_windows_commit_headroom() -> Option<CommitMemoryInfo> {
+    None
+}
+
+/// Builds the non-blocking Windows Virtual Memory (Commit) preflight row from commit headroom data.
+pub fn build_virtual_memory_preflight_item(
+    info: CommitMemoryInfo,
+    console_profile: &str,
+) -> PreflightItem {
+    let avail_gb = info.available_gb();
+    let limit_gb = info.limit_gb();
+    let threshold = recommended_commit_headroom_gb(console_profile);
+    if avail_gb >= threshold {
+        PreflightItem {
+            id: "windows_commit".to_owned(),
+            label: "Windows Virtual Memory (Commit)".to_owned(),
+            status: CheckStatus::Ok,
+            summary: format!("{avail_gb:.1} GB available (commit limit {limit_gb:.1} GB)"),
+            detail: "Sufficient Windows virtual memory / pagefile headroom for in-world streaming."
+                .to_owned(),
+            helper_action: None,
+        }
+    } else {
+        PreflightItem {
+            id: "windows_commit".to_owned(),
+            label: "Windows Virtual Memory (Commit)".to_owned(),
+            status: CheckStatus::Warning,
+            summary: format!(
+                "{avail_gb:.1} GB available (below {threshold:.0} GB recommended)"
+            ),
+            detail: format!(
+                "Low Windows virtual memory / pagefile headroom ({avail_gb:.1} GB commit left). Even with free physical RAM, enabling a System Managed pagefile prevents in-world OOM / 0xC0000409 crashes."
+            ),
+            helper_action: None,
+        }
+    }
+}
+
+#[allow(dead_code)]
 pub fn run_preflight(
     title_dir: Option<&str>,
     title_exe: Option<&str>,
     build_exe: Option<&str>,
     hw: &HardwareInfo,
 ) -> PreflightReport {
-    run_preflight_with_home(title_dir, title_exe, build_exe, hw, &victory_home_dir())
+    run_preflight_with_home_and_console(
+        title_dir,
+        title_exe,
+        build_exe,
+        hw,
+        &victory_home_dir(),
+        "series-x",
+        query_windows_commit_headroom(),
+    )
 }
 
+pub fn run_preflight_for_console(
+    title_dir: Option<&str>,
+    title_exe: Option<&str>,
+    build_exe: Option<&str>,
+    hw: &HardwareInfo,
+    console_profile: &str,
+) -> PreflightReport {
+    run_preflight_with_home_and_console(
+        title_dir,
+        title_exe,
+        build_exe,
+        hw,
+        &victory_home_dir(),
+        console_profile,
+        query_windows_commit_headroom(),
+    )
+}
+
+#[allow(dead_code)]
 pub fn run_preflight_with_home(
     title_dir: Option<&str>,
     title_exe: Option<&str>,
     build_exe: Option<&str>,
     hw: &HardwareInfo,
     victory_home: &Path,
+) -> PreflightReport {
+    run_preflight_with_home_and_console(
+        title_dir,
+        title_exe,
+        build_exe,
+        hw,
+        victory_home,
+        "series-x",
+        query_windows_commit_headroom(),
+    )
+}
+
+pub fn run_preflight_with_home_and_console(
+    title_dir: Option<&str>,
+    title_exe: Option<&str>,
+    build_exe: Option<&str>,
+    hw: &HardwareInfo,
+    victory_home: &Path,
+    console_profile: &str,
+    commit_info: Option<CommitMemoryInfo>,
 ) -> PreflightReport {
     let mut items = Vec::new();
 
@@ -295,6 +470,11 @@ pub fn run_preflight_with_home(
             detail: "MiniVI currently requires DirectX 12 Feature Level 12_2 with hardware Mesh Shaders (NVIDIA RTX 20+, AMD RX 6000+ / RDNA 2+, or Intel Arc). Older GPUs like GTX 9xx/10xx and RX 400/500/5000 are not currently supported.".to_owned(),
             helper_action: None,
         });
+    }
+
+    // 2c. Windows Virtual Memory (Commit) headroom check (non-blocking warning when pagefile is tiny/disabled)
+    if let Some(info) = commit_info {
+        items.push(build_virtual_memory_preflight_item(info, console_profile));
     }
 
     // 3. D3D12 Agility SDK (Required on Windows 10, optional on Windows 11)
@@ -658,5 +838,72 @@ mod tests {
         assert_eq!(item_exe.label, "Game Folder");
         assert_eq!(item_exe.status, CheckStatus::Corrupt);
         assert!(item_exe.detail.contains("MicrosoftGame.config"));
+    }
+
+    #[test]
+    fn formats_windows_commit_headroom_and_warns_below_console_thresholds() {
+        let gib = 1024_u64 * 1024 * 1024;
+        // 42.5 GB available -> Ok on Series X
+        let plenty = CommitMemoryInfo {
+            available_bytes: (42.5 * gib as f64) as u64,
+            limit_bytes: 64 * gib,
+            used_bytes: (21.5 * gib as f64) as u64,
+        };
+        let ok_item = build_virtual_memory_preflight_item(plenty, "series-x");
+        assert_eq!(ok_item.id, "windows_commit");
+        assert_eq!(ok_item.label, "Windows Virtual Memory (Commit)");
+        assert_eq!(ok_item.status, CheckStatus::Ok);
+        assert!(ok_item.summary.contains("42.5 GB available"));
+
+        // 22.0 GB available -> Warning on Series X (< 26 GB), Ok on Series S (>= 18 GB)
+        let mid = CommitMemoryInfo {
+            available_bytes: 22 * gib,
+            limit_bytes: 32 * gib,
+            used_bytes: 10 * gib,
+        };
+        let sx_warn = build_virtual_memory_preflight_item(mid, "series-x");
+        assert_eq!(sx_warn.status, CheckStatus::Warning);
+        assert!(sx_warn.detail.contains("22.0 GB commit left"));
+        assert!(sx_warn.detail.contains("0xC0000409"));
+        assert!(sx_warn.detail.contains("System Managed pagefile"));
+
+        let ss_ok = build_virtual_memory_preflight_item(mid, "series-s");
+        assert_eq!(ss_ok.status, CheckStatus::Ok);
+
+        // 12.5 GB available -> Warning on Series S (< 18 GB), never blocks ready_to_play
+        let tiny = CommitMemoryInfo {
+            available_bytes: (12.5 * gib as f64) as u64,
+            limit_bytes: 24 * gib,
+            used_bytes: (11.5 * gib as f64) as u64,
+        };
+        let ss_warn = build_virtual_memory_preflight_item(tiny, "series-s");
+        assert_eq!(ss_warn.status, CheckStatus::Warning);
+        assert!(ss_warn.detail.contains("12.5 GB commit left"));
+
+        // Verify low commit never blocks ready_to_play
+        let game_dir = tempfile::tempdir().unwrap();
+        let game_exe = game_dir.path().join("GameTitle.exe");
+        std::fs::write(&game_exe, b"MZfakegame").unwrap();
+        let build_dir = tempfile::tempdir().unwrap();
+        let build_exe = build_dir.path().join("MiniVI.exe");
+        std::fs::write(&build_exe, b"MZfakebuild").unwrap();
+        let home = tempfile::tempdir().unwrap();
+
+        let report = run_preflight_with_home_and_console(
+            Some(game_dir.path().to_str().unwrap()),
+            Some(game_exe.to_str().unwrap()),
+            Some(build_exe.to_str().unwrap()),
+            &sample_hw(false),
+            home.path(),
+            "series-x",
+            Some(tiny),
+        );
+        assert!(report.ready_to_play);
+        let vm = report
+            .items
+            .iter()
+            .find(|i| i.id == "windows_commit")
+            .expect("windows_commit item present");
+        assert_eq!(vm.status, CheckStatus::Warning);
     }
 }

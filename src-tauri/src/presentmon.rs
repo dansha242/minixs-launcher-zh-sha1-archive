@@ -31,6 +31,7 @@ pub struct ActivePresentMonSession {
     pub binary_path: PathBuf,
     pub pid: Option<u32>,
     pub elevated_uac: bool,
+    pub started_at_unix: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -414,13 +415,13 @@ pub fn get_presentmon_status(
         }
         (true, true) => "Ready — running elevated for ETW capture.".to_owned(),
         (true, false) => {
-            "Binary ready — will prompt UAC once on Lab launch (or add yourself to Performance Log Users for silent capture).".to_owned()
+            "Binary ready — press F9 (or Start Capture) once in-world (prompts UAC once), or enable Performance Log Users for silent auto-start.".to_owned()
         }
         (false, true) => {
-            "ETW permission ready — click Install PresentMon (980 KB MIT) or auto-download on Lab launch.".to_owned()
+            "ETW permission ready — click Install PresentMon (980 KB MIT) or auto-download when starting capture.".to_owned()
         }
         (false, false) => {
-            "Not installed yet — auto-downloads official MIT PresentMon (980 KB) on Lab launch and prompts UAC if needed.".to_owned()
+            "Not installed yet — click Install PresentMon (980 KB MIT), or press F9 once in-world to auto-download.".to_owned()
         }
     };
 
@@ -597,6 +598,11 @@ pub async fn start_presentmon_capture(
     let args = build_presentmon_args(target_exe_name, &csv_path);
     let etw = check_etw_permission();
 
+    let started_at_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
     if etw.etw_ready() {
         let mut cmd = std::process::Command::new(&binary_path);
         cmd.args(&args)
@@ -615,6 +621,7 @@ pub async fn start_presentmon_capture(
                 binary_path,
                 pid: Some(child.id()),
                 elevated_uac: false,
+                started_at_unix,
             }),
             Err(_) => PresentMonStartOutcome::Skipped(
                 "PresentMon skipped: failed to start background capture.".to_owned(),
@@ -635,6 +642,7 @@ pub async fn start_presentmon_capture(
                     binary_path,
                     pid,
                     elevated_uac: true,
+                    started_at_unix,
                 }),
                 Err(e) => {
                     let msg = e.to_string();
@@ -692,6 +700,59 @@ fn is_process_running(pid: u32) -> bool {
 #[cfg(not(windows))]
 fn is_process_running(_pid: u32) -> bool {
     false
+}
+
+/// Immediately stops an active PresentMon capture mid-session (e.g. when the user presses `F9`
+/// or clicks **Stop Capture** while `MiniVI.exe` is still running), flushes the untouched CSV to
+/// disk, and returns its path if valid data was recorded.
+pub async fn stop_presentmon_capture(
+    session: ActivePresentMonSession,
+    max_wait_ms: u64,
+) -> Option<PathBuf> {
+    if session.elevated_uac {
+        #[cfg(windows)]
+        {
+            let _ = spawn_elevated_hidden(&session.binary_path, "--terminate_existing");
+        }
+    } else {
+        let mut stop_cmd = tokio::process::Command::new(&session.binary_path);
+        stop_cmd
+            .arg("--terminate_existing")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            stop_cmd.creation_flags(0x0800_0000);
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(2), stop_cmd.status()).await;
+    }
+
+    let deadline = Instant::now() + Duration::from_millis(max_wait_ms);
+    if let Some(pid) = session.pid {
+        while Instant::now() < deadline && is_process_running(pid) {
+            tokio::time::sleep(Duration::from_millis(120)).await;
+        }
+        #[cfg(windows)]
+        if !session.elevated_uac && is_process_running(pid) {
+            let mut kill = tokio::process::Command::new("taskkill");
+            kill.args(["/PID", &pid.to_string(), "/F"])
+                .creation_flags(0x0800_0000);
+            let _ = tokio::time::timeout(Duration::from_secs(1), kill.status()).await;
+        }
+    } else {
+        tokio::time::sleep(Duration::from_millis(600)).await;
+    }
+
+    for _ in 0..8 {
+        if let Ok(meta) = std::fs::metadata(&session.csv_path) {
+            if meta.len() > 64 {
+                return Some(session.csv_path);
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    None
 }
 
 /// Waits up to `max_wait_ms` (e.g. 3000ms) for PresentMon to flush & exit cleanly after `MiniVI.exe`

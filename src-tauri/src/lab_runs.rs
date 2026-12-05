@@ -19,6 +19,7 @@ const PRESENTMON_MIN_VALID_FRAMES: usize = 300;
 const WORLD_ENTRY_WARMUP_SKIP_SECS: f64 = 10.0;
 const WORLD_ENTRY_WARMUP_MIN_SPAN_SECS: f64 = 30.0;
 /// Discard physically implausible single-frame spikes (`< 1.0 ms`, i.e., `> 1000 FPS`).
+#[allow(dead_code)]
 const MIN_PLAUSIBLE_FRAMETIME_MS: f64 = 1.0;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -158,6 +159,7 @@ pub struct ParsedPresentMon {
     pub cpu_submit_ms: Option<f64>,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Default)]
 pub struct PresentMonFilter {
     /// Confirmed disjoint in-world time intervals `[(start_secs, end_secs), ...]` derived from
@@ -174,6 +176,7 @@ pub struct PresentMonFilter {
     pub frame_gen_on: bool,
 }
 
+#[allow(dead_code)]
 impl PresentMonFilter {
     pub fn from_parsed_log(parsed: &ParsedRunLog, frame_gen_on: bool) -> Self {
         Self {
@@ -745,6 +748,7 @@ pub fn format_duration_mmss(secs: f64) -> String {
 }
 
 /// Returns the sibling `-inworld.csv` output path for a raw PresentMon capture CSV.
+#[allow(dead_code)]
 pub fn trimmed_inworld_csv_path(raw_csv: &Path) -> PathBuf {
     let stem = raw_csv
         .file_stem()
@@ -756,14 +760,277 @@ pub fn trimmed_inworld_csv_path(raw_csv: &Path) -> PathBuf {
     raw_csv.with_file_name(format!("{stem}-inworld.csv"))
 }
 
-/// Parses a PresentMon CSV (supports both PresentMon v1 & v2 header schemas) using default
-/// in-world menu-frame filtering (`frame_gen_on = false`, dropping `< 10 ms` / `> 100 FPS` menu
-/// spikes when no log timestamp window is supplied).
+/// Computes realistic sustained peak FPS (`max_fps`) from a PresentMon frame sequence:
+/// - For clips >= 2.0 seconds: takes the maximum sustained 1-second rolling window FPS
+///   (`frames / exact_dt` over every >= 1.0s span in the CSV), preventing single-frame glitch or
+///   double-present spikes from producing fake 60+/100+ FPS readings.
+/// - For clips < 2.0 seconds: falls back to the 1% High (99th-percentile fastest) frametime
+///   rather than the single fastest raw frame `sorted[0]`.
+pub fn compute_sustained_1s_max_fps(
+    timestamps: &[Option<f64>],
+    frametimes: &[f64],
+    sorted_frametimes: &[f64],
+) -> Option<f64> {
+    let n = frametimes.len();
+    if n == 0 {
+        return None;
+    }
+
+    // Build a monotonic time axis in seconds (prefer exact PresentMon timestamps when monotonic,
+    // otherwise cumulative frametimes in seconds).
+    let use_raw_ts = timestamps.len() == n
+        && timestamps.iter().all(|t| t.is_some_and(f64::is_finite))
+        && timestamps
+            .windows(2)
+            .all(|w| w[1].unwrap_or(0.0) >= w[0].unwrap_or(0.0));
+
+    let times: Vec<f64> = if use_raw_ts {
+        timestamps.iter().map(|t| t.unwrap_or(0.0)).collect()
+    } else {
+        let mut acc = 0.0_f64;
+        let mut out = Vec::with_capacity(n);
+        for &ft in frametimes {
+            out.push(acc);
+            acc += ft / 1000.0;
+        }
+        out
+    };
+
+    let total_span = if n >= 2 {
+        (times[n - 1] - times[0]).max(0.0)
+    } else {
+        0.0
+    };
+
+    if total_span >= 2.0 {
+        let mut left = 0usize;
+        let mut best_fps = 0.0_f64;
+        for right in 1..n {
+            while left + 1 < right && (times[right] - times[left + 1]) >= 1.0 {
+                left += 1;
+            }
+            let dt = times[right] - times[left];
+            if dt >= 1.0 {
+                let fps = ((right - left) as f64) / dt;
+                if fps.is_finite() && fps > best_fps {
+                    best_fps = fps;
+                }
+            }
+        }
+        if best_fps > 0.0 {
+            return Some(round2(best_fps));
+        }
+    }
+
+    // Short-clip (< 2s) fallback: 99th-percentile fastest (1% High) frametime, skipping single
+    // glitch frame at index 0 whenever at least 2 frames are present.
+    let p01_idx = if n >= 2 {
+        ((((n - 1) as f64) * 0.01).ceil() as usize).clamp(1, n - 1)
+    } else {
+        0
+    };
+    let p01_ft = sorted_frametimes[p01_idx];
+    if p01_ft > 0.0 && p01_ft.is_finite() {
+        Some(round2(1000.0 / p01_ft))
+    } else {
+        None
+    }
+}
+
+/// Parses an untouched PresentMon CSV directly (supports both PresentMon v1 & v2 header schemas)
+/// with exact 1-to-1 parity across all valid rows in the file:
+/// - Never edits or deletes rows from the CSV.
+/// - Computes `avg_fps`, `p1_low_fps`, `min_fps`, and sustained 1-second `max_fps` directly from
+///   the exact CSV rows so copyable Lab Runs stats match the CSV 1-to-1.
 pub fn parse_presentmon_csv(csv_text: &str) -> Result<ParsedPresentMon> {
-    parse_presentmon_csv_filtered(csv_text, &PresentMonFilter::default())
+    let mut lines = csv_text.lines().filter(|l| !l.trim().is_empty());
+    let header_line = lines
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("PresentMon CSV is empty"))?;
+    let headers: Vec<String> = header_line
+        .split(',')
+        .map(|h| h.trim().trim_matches('"').to_ascii_lowercase())
+        .collect();
+
+    let find_col = |names: &[&str]| -> Option<usize> {
+        headers
+            .iter()
+            .position(|h| names.iter().any(|n| h == n))
+    };
+
+    let time_col = find_col(&["timeinseconds", "cpustarttime", "cpustarttimeinseconds"]);
+    let ft_col = find_col(&[
+        "msbetweenpresents",
+        "frametime",
+        "msbetweenappstart",
+        "msbetweendisplaychange",
+    ])
+    .ok_or_else(|| {
+        anyhow::anyhow!(
+            "PresentMon CSV missing frametime column (expected MsBetweenPresents or FrameTime)"
+        )
+    })?;
+    let gpu_busy_col = find_col(&["msgpubusy", "gpubusy", "msgputime", "gputime"]);
+    let cpu_busy_col = find_col(&[
+        "mscpubusy",
+        "cpubusy",
+        "msuntilrendercomplete",
+        "msinpresentapi",
+    ]);
+
+    let mut timestamps: Vec<Option<f64>> = Vec::new();
+    let mut frametimes: Vec<f64> = Vec::new();
+    let mut gpu_busys: Vec<f64> = Vec::new();
+    let mut cpu_busys: Vec<f64> = Vec::new();
+
+    for line in lines {
+        let cols: Vec<&str> = line.split(',').collect();
+        let Some(ft_raw) = cols.get(ft_col) else {
+            continue;
+        };
+        let Ok(ft) = ft_raw.trim().trim_matches('"').parse::<f64>() else {
+            continue;
+        };
+        if !ft.is_finite() || ft <= 0.0 || ft >= 10_000.0 {
+            continue;
+        }
+        let ts = time_col.and_then(|ti| {
+            cols.get(ti)
+                .and_then(|s| s.trim().trim_matches('"').parse::<f64>().ok())
+                .filter(|v| v.is_finite())
+        });
+        let gpu_busy = gpu_busy_col.and_then(|gi| {
+            cols.get(gi)
+                .and_then(|s| s.trim().trim_matches('"').parse::<f64>().ok())
+                .filter(|v| v.is_finite() && *v >= 0.0 && *v < 10_000.0)
+        });
+        let cpu_busy = cpu_busy_col.and_then(|ci| {
+            cols.get(ci)
+                .and_then(|s| s.trim().trim_matches('"').parse::<f64>().ok())
+                .filter(|v| v.is_finite() && *v >= 0.0 && *v < 10_000.0)
+        });
+        timestamps.push(ts);
+        frametimes.push(ft);
+        if let Some(g) = gpu_busy {
+            gpu_busys.push(g);
+        }
+        if let Some(c) = cpu_busy {
+            cpu_busys.push(c);
+        }
+    }
+
+    let valid_frames = frametimes.len();
+    let first_ts = timestamps.iter().flatten().copied().next();
+    let last_ts = timestamps.iter().rev().flatten().copied().next();
+    let duration_secs = match (first_ts, last_ts) {
+        (Some(a), Some(b)) if b > a => b - a,
+        _ => frametimes.iter().sum::<f64>() / 1000.0,
+    };
+
+    let (avg_fps, p1_low_fps, min_fps, max_fps, avg_ft) = if valid_frames > 0 {
+        let sum_ft: f64 = frametimes.iter().sum();
+        let mean_ft = sum_ft / valid_frames as f64;
+        let mut sorted = frametimes.clone();
+        sorted.sort_by(|a, b| a.total_cmp(b));
+        let max_ft = sorted[valid_frames - 1];
+        let p99_idx = (((valid_frames - 1) as f64) * 0.99).ceil() as usize;
+        let p99_ft = sorted[p99_idx.min(valid_frames - 1)];
+        let sustained_max_fps = compute_sustained_1s_max_fps(&timestamps, &frametimes, &sorted);
+        (
+            Some(round2(1000.0 / mean_ft)),
+            Some(round2(1000.0 / p99_ft)),
+            Some(round2(1000.0 / max_ft)),
+            sustained_max_fps,
+            Some(round2(mean_ft)),
+        )
+    } else {
+        (None, None, None, None, None)
+    };
+
+    let gpu_busy_ms = if !gpu_busys.is_empty() {
+        Some(round2(gpu_busys.iter().sum::<f64>() / gpu_busys.len() as f64))
+    } else {
+        None
+    };
+    let cpu_submit_ms = if !cpu_busys.is_empty() {
+        Some(round2(cpu_busys.iter().sum::<f64>() / cpu_busys.len() as f64))
+    } else {
+        None
+    };
+
+    let ready =
+        duration_secs >= PRESENTMON_MIN_DURATION_SECS && valid_frames >= PRESENTMON_MIN_VALID_FRAMES;
+
+    Ok(ParsedPresentMon {
+        duration_secs: round2(duration_secs),
+        raw_duration_secs: round2(duration_secs),
+        excluded_duration_secs: 0.0,
+        valid_frames,
+        total_frames: valid_frames,
+        excluded_frames: 0,
+        ready,
+        avg_fps,
+        p1_low_fps,
+        min_fps,
+        max_fps,
+        avg_frametime_ms: avg_ft,
+        gpu_busy_ms,
+        cpu_submit_ms,
+    })
+}
+
+/// Checks whether a manually imported / raw PresentMon CSV appears to contain menu or loading
+/// screen frames (e.g. >100 FPS spikes alongside a <33 FPS gameplay median when Frame Gen is off).
+/// Returns an actionable warning without ever modifying the CSV or desyncing copyable stats.
+pub fn detect_menu_frames_warning(
+    csv_text: &str,
+    frame_gen_on: bool,
+) -> Option<String> {
+    if frame_gen_on {
+        return None;
+    }
+    let mut lines = csv_text.lines().filter(|l| !l.trim().is_empty());
+    let header_line = lines.next()?;
+    let headers: Vec<String> = header_line
+        .split(',')
+        .map(|h| h.trim().trim_matches('"').to_ascii_lowercase())
+        .collect();
+    let ft_col = headers.iter().position(|h| {
+        matches!(
+            h.as_str(),
+            "msbetweenpresents" | "frametime" | "msbetweenappstart" | "msbetweendisplaychange"
+        )
+    })?;
+    let mut fts: Vec<f64> = Vec::new();
+    for line in lines {
+        if let Some(raw) = line.split(',').nth(ft_col) {
+            if let Ok(ft) = raw.trim().trim_matches('"').parse::<f64>() {
+                if ft.is_finite() && ft > 0.0 && ft < 10_000.0 {
+                    fts.push(ft);
+                }
+            }
+        }
+    }
+    if fts.len() < 30 {
+        return None;
+    }
+    let fast_menu_count = fts.iter().filter(|&&ft| ft < 10.0).count();
+    let mut sorted = fts.clone();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let median_ft = sorted[sorted.len() / 2];
+    let fast_ratio = (fast_menu_count as f64) / (fts.len() as f64);
+    if median_ft >= 30.0 && fast_ratio >= 0.05 {
+        Some(format!(
+            "Heads up: {:.0}% of frames in this CSV are >100 FPS (<10 ms), which usually means capture started in menus/loading. Stats match the exact CSV 1:1 — press F9 once in-world for a clean capture.",
+            fast_ratio * 100.0
+        ))
+    } else {
+        None
+    }
 }
 
 /// Parses a PresentMon CSV and restricts frame stats to confirmed in-world intervals.
+#[allow(dead_code)]
 pub fn parse_presentmon_csv_filtered(
     csv_text: &str,
     filter: &PresentMonFilter,
@@ -776,6 +1043,7 @@ pub fn parse_presentmon_csv_filtered(
 /// skipping initial 10s world-entry warmup, mid-session pause menus, and implausible `< 1.0 ms`
 /// / pause-transition spikes), computes all FPS & timing stats strictly from kept in-world frames,
 /// AND returns a trimmed in-world-only CSV preserving the exact original header and columns.
+#[allow(dead_code)]
 pub fn filter_presentmon_csv(
     csv_text: &str,
     filter: &PresentMonFilter,
@@ -877,7 +1145,7 @@ pub fn filter_presentmon_csv(
     //   during a 3-15 FPS gameplay session).
     let in_world_min_ft_ms = if !filter.frame_gen_on {
         if let Some(log_max) = filter.log_max_in_world_fps.filter(|v| v.is_finite() && *v > 0.0) {
-            let max_plausible_fps = (log_max * 3.0).max(60.0);
+            let max_plausible_fps = (log_max * 3.0).max(15.0);
             (1000.0 / max_plausible_fps).max(MIN_PLAUSIBLE_FRAMETIME_MS)
         } else {
             MIN_PLAUSIBLE_FRAMETIME_MS
@@ -1012,15 +1280,16 @@ pub fn filter_presentmon_csv(
         let mean_ft = sum_ft / valid_frames as f64;
         let mut sorted = frametimes.clone();
         sorted.sort_by(|a, b| a.total_cmp(b));
-        let min_ft = sorted[0];
         let max_ft = sorted[valid_frames - 1];
         let p99_idx = (((valid_frames - 1) as f64) * 0.99).ceil() as usize;
         let p99_ft = sorted[p99_idx.min(valid_frames - 1)];
+        let sel_ts: Vec<Option<f64>> = selected.iter().map(|r| r.ts).collect();
+        let sustained_max_fps = compute_sustained_1s_max_fps(&sel_ts, &frametimes, &sorted);
         (
             Some(round2(1000.0 / mean_ft)),
             Some(round2(1000.0 / p99_ft)),
             Some(round2(1000.0 / max_ft)),
-            Some(round2(1000.0 / min_ft)),
+            sustained_max_fps,
             Some(round2(mean_ft)),
         )
     } else {
@@ -1348,52 +1617,33 @@ pub fn refresh_lab_run_metrics(record: &mut LabRunRecord, victory_home: &Path) {
         record.performance.full_session_duration_secs = wall_duration;
     }
 
-    // 3. Apply PresentMon CSV metrics if attached (supersedes log FPS/frametime/GPU/CPU metrics),
-    //    strictly filtered to confirmed in-world intervals (`draws >= 500`), and write a trimmed
-    //    in-world-only CSV (`*-inworld.csv`) preserving exact original headers/columns so PortWatch
-    //    never averages menu or loading frames from the CSV!
+    // 3. Apply PresentMon CSV metrics directly from the exact attached CSV file (never edits or
+    //    deletes rows from the CSV so PortWatch sees a 100% genuine, contiguous CSV whose numbers
+    //    match copyable Lab Runs stats 1-to-1).
+    let _ = parsed_log_opt;
     let source_csv_owned: Option<String> = record
-        .raw_presentmon_csv_path
+        .presentmon_csv_path
         .as_deref()
         .filter(|p| Path::new(p).is_file())
-        .map(str::to_owned)
-        .or_else(|| record.presentmon_csv_path.clone());
+        .map(str::to_owned);
 
     if let Some(ref source_csv_path) = source_csv_owned {
         if let Ok(csv_text) = std::fs::read_to_string(source_csv_path) {
             let fg_on = record.settings.frame_gen != "off";
-            let pm_filter = match parsed_log_opt.as_ref() {
-                Some(parsed) => PresentMonFilter::from_parsed_log(parsed, fg_on),
-                None => PresentMonFilter {
-                    frame_gen_on: fg_on,
-                    ..Default::default()
-                },
-            };
-            if let Ok((pm, trimmed_csv)) = filter_presentmon_csv(&csv_text, &pm_filter) {
+            if let Ok(pm) = parse_presentmon_csv(&csv_text) {
                 record.attachments.presentmon_duration_secs = Some(pm.duration_secs);
                 record.attachments.presentmon_raw_duration_secs = Some(pm.raw_duration_secs);
-                record.attachments.presentmon_excluded_duration_secs =
-                    Some(pm.excluded_duration_secs);
+                record.attachments.presentmon_excluded_duration_secs = Some(0.0);
                 record.attachments.presentmon_valid_frames = Some(pm.valid_frames);
-                record.attachments.presentmon_excluded_frames = Some(pm.excluded_frames);
-                record.attachments.presentmon_in_world_filtered = pm.excluded_frames > 0;
+                record.attachments.presentmon_excluded_frames = Some(0);
+                record.attachments.presentmon_in_world_filtered = false;
                 record.attachments.presentmon_ready = pm.ready;
 
-                if pm.valid_frames > 0 {
-                    // Save trimmed in-world-only CSV alongside the raw capture whenever menu/loading
-                    // rows were removed, keeping raw_presentmon_csv_path intact for idempotent rescans.
-                    if pm.excluded_frames > 0 {
-                        let raw_p = Path::new(source_csv_path);
-                        let trimmed_p = trimmed_inworld_csv_path(raw_p);
-                        if std::fs::write(&trimmed_p, trimmed_csv.as_bytes()).is_ok() {
-                            if record.raw_presentmon_csv_path.is_none() {
-                                record.raw_presentmon_csv_path = Some(source_csv_path.clone());
-                            }
-                            record.presentmon_csv_path =
-                                Some(trimmed_p.to_string_lossy().into_owned());
-                        }
-                    }
+                if let Some(menu_warn) = detect_menu_frames_warning(&csv_text, fg_on) {
+                    record.presentmon_note = Some(menu_warn);
+                }
 
+                if pm.valid_frames > 0 {
                     record.performance.source = "presentmon".to_owned();
                     record.performance.session_duration_secs = Some(pm.duration_secs);
                     record.performance.full_session_duration_secs =
@@ -1483,7 +1733,7 @@ pub fn attach_presentmon_to_run(
         .find(|r| r.id == run_id)
         .ok_or_else(|| anyhow::anyhow!("Lab run '{run_id}' not found"))?;
     let csv_str = csv_path.to_string_lossy().into_owned();
-    record.raw_presentmon_csv_path = Some(csv_str.clone());
+    record.raw_presentmon_csv_path = None;
     record.presentmon_csv_path = Some(csv_str);
     record.presentmon_note = None;
     refresh_lab_run_metrics(record, victory_home);
@@ -2013,111 +2263,70 @@ ERROR victory_gpu::host::dred: DRED auto-breadcrumb report captured after DXGI_E
     }
 
     #[test]
-    fn trims_presentmon_csv_and_excludes_loading_pause_and_spike_frames_end_to_end() {
-        // Synthetic 8 GB 4K RT run:
-        // - t=0..35s: 300 FPS loading & main menu (7..400 draws)
-        // - t=40..50s: initial 10s world-entry warmup (contains a 99 FPS transition spike)
-        // - t=50..130s: in-world gameplay segment #1 (3.5..15 FPS, 5200+ draws) + stray 0.4ms & 99 FPS spikes
-        // - t=135..195s: mid-session pause menu (300 FPS, 180 draws)
-        // - t=200..260s: in-world gameplay segment #2 (10..15 FPS, 5800+ draws)
-        // - t=265..280s: exit menu (450 FPS, 35 draws)
-        let log = "\
-# version=v2026.12.04.01 console=series-x build=release switches: VICTORY_RES=4k VICTORY_HW_RT=1
-2026-12-04T20:00:00.000Z INFO victory_gpu::host: boot started
-2026-12-04T20:00:10.000Z INFO victory_gpu::host: 310.0 fps, 3.2 ms/frame (0.4 preparing; 1.2 on the GPU), 7 draws/frame
-2026-12-04T20:00:35.000Z INFO victory_gpu::host: 280.0 fps, 3.6 ms/frame (0.5 preparing; 1.8 on the GPU), 400 draws/frame
-2026-12-04T20:00:40.000Z INFO victory_gpu::host: 4.0 fps, 250.0 ms/frame (4.2 preparing; 240.0 on the GPU), 5200 draws/frame
-2026-12-04T20:01:20.000Z INFO victory_gpu::host: 12.0 fps, 83.3 ms/frame (3.8 preparing; 76.0 on the GPU), 5600 draws/frame
-2026-12-04T20:02:10.000Z INFO victory_gpu::host: 15.0 fps, 66.7 ms/frame (3.1 preparing; 60.5 on the GPU), 6100 draws/frame
-2026-12-04T20:02:15.000Z INFO victory_gpu::host: 300.0 fps, 3.3 ms/frame (0.4 preparing; 1.5 on the GPU), 180 draws/frame
-2026-12-04T20:03:15.000Z INFO victory_gpu::host: 295.0 fps, 3.4 ms/frame (0.4 preparing; 1.6 on the GPU), 210 draws/frame
-2026-12-04T20:03:20.000Z INFO victory_gpu::host: 10.0 fps, 100.0 ms/frame (3.5 preparing; 92.0 on the GPU), 5800 draws/frame
-2026-12-04T20:04:20.000Z INFO victory_gpu::host: 14.0 fps, 71.4 ms/frame (3.0 preparing; 64.0 on the GPU), 5900 draws/frame
-2026-12-04T20:04:25.000Z INFO victory_gpu::host: 450.0 fps, 2.2 ms/frame (0.3 preparing; 1.0 on the GPU), 35 draws/frame
-";
-        let parsed = parse_run_log(log);
-        // Strictly 2 disjoint in-world intervals: warmup skipped on segment #1 (40..130 -> 50..130),
-        // pause menu (135..195) excluded completely, segment #2 is 200..260.
-        assert_eq!(parsed.in_world_intervals, vec![(50.0, 130.0), (200.0, 260.0)]);
-        assert_eq!(parsed.skipped_menu_windows, 5);
-        // Log-only stats strictly come from draws >= 500 (never 310/280/300/450 FPS)
-        assert_eq!(parsed.performance.max_fps, Some(15.0));
-        assert_eq!(parsed.performance.min_fps, Some(4.0));
-        assert!(parsed.performance.avg_fps.unwrap() < 15.0);
-
+    fn sustained_1s_max_fps_rejects_single_glitch_spike_and_keeps_exact_csv_parity() {
+        // Reproduces a 5.5 FPS (~181.82 ms) 4K RT in-world run with a single 16.6 ms double-present
+        // glitch frame. Old `1000.0 / sorted[0]` falsely reported `60.0 fps`; 1-second sustained
+        // window FPS must report ~6.3 FPS (realistic sustained peak, NEVER 60.0 or 100+!).
         let header = "Application,ProcessID,SwapChainAddress,PresentRuntime,TimeInSeconds,MsBetweenPresents,MsGPUBusy,MsCPUBusy";
         let mut csv = format!("{header}\n");
-        // Startup 300 FPS loading/menu frames (t=2..35s)
-        for i in 0..150 {
-            let t = 2.0 + i as f64 * 0.22;
-            csv.push_str(&format!("MiniVI.exe,4242,0x1,DXGI,{t:.3},3.33,1.20,0.40\n"));
-        }
-        // Initial 10s world-entry warmup (t=40..49.5s) with 99 FPS transition spikes
-        for i in 0..20 {
-            let t = 40.0 + i as f64 * 0.45;
-            csv.push_str(&format!("MiniVI.exe,4242,0x1,DXGI,{t:.3},10.10,4.00,1.00\n"));
-        }
-        // In-world segment #1 (t=50..130s): 200 real frames alternating 3.33 FPS (300ms) and 15 FPS (66.67ms)
-        for i in 0..200 {
-            let t = 50.0 + i as f64 * 0.40;
-            let ft = if i % 2 == 0 { 300.0 } else { 66.67 };
-            csv.push_str(&format!("MiniVI.exe,4242,0x1,DXGI,{t:.3},{ft:.2},60.00,3.00\n"));
-        }
-        // Inject implausible < 1.0 ms duplicate present + unlogged 99 FPS pause blink inside segment #1
-        csv.push_str("MiniVI.exe,4242,0x1,DXGI,88.100,0.40,0.10,0.10\n");
-        csv.push_str("MiniVI.exe,4242,0x1,DXGI,88.200,10.10,2.00,0.50\n");
-        // Mid-session pause menu (t=135..195s): 200 frames at 300 FPS
-        for i in 0..200 {
-            let t = 135.0 + i as f64 * 0.30;
-            csv.push_str(&format!("MiniVI.exe,4242,0x1,DXGI,{t:.3},3.33,1.40,0.40\n"));
-        }
-        // In-world segment #2 (t=200..260s): 150 real frames at 12.5 FPS (80ms)
-        for i in 0..150 {
-            let t = 200.0 + i as f64 * 0.40;
-            csv.push_str(&format!("MiniVI.exe,4242,0x1,DXGI,{t:.3},80.00,72.00,3.20\n"));
-        }
-        // Exit menu (t=265..280s): 60 frames at 450 FPS
-        for i in 0..60 {
-            let t = 265.0 + i as f64 * 0.25;
-            csv.push_str(&format!("MiniVI.exe,4242,0x1,DXGI,{t:.3},2.22,0.90,0.30\n"));
+        let mut t = 0.0_f64;
+        for i in 0..400 {
+            let ft = if i == 150 { 16.6 } else { 181.82 };
+            csv.push_str(&format!("MiniVI.exe,4242,0x1,DXGI,{t:.4},{ft:.2},175.00,4.00\n"));
+            t += ft / 1000.0;
         }
 
-        let filter = PresentMonFilter::from_parsed_log(&parsed, false);
-        let (pm, trimmed_csv) = filter_presentmon_csv(&csv, &filter).unwrap();
+        let pm = parse_presentmon_csv(&csv).unwrap();
+        assert_eq!(pm.valid_frames, 400);
+        assert_eq!(pm.excluded_frames, 0);
+        assert!(pm.ready, "400 frames over ~72s must satisfy PortWatch readiness");
+        let avg = pm.avg_fps.unwrap();
+        let max = pm.max_fps.unwrap();
+        assert!(
+            (avg - 5.5).abs() < 0.15,
+            "expected ~5.5 avg FPS, got {avg}"
+        );
+        assert!(
+            max > 5.5 && max < 8.5,
+            "1s sustained max_fps must ignore single 16.6ms glitch (expected ~6.3, got {max})"
+        );
+        assert!(max < 10.0, "fake 60.0 FPS spike must be impossible, got {max}");
 
-        // Only the 200 + 150 = 350 real in-world frames survive
-        assert_eq!(pm.valid_frames, 350);
-        assert_eq!(pm.excluded_frames, 150 + 20 + 2 + 200 + 60);
-        assert!(pm.ready, "350 frames across ~139s in-world must satisfy PortWatch readiness");
-        // Duration excludes startup, warmup, mid-session pause gap, and exit menu (~79.6s + ~59.6s ≈ 139.2s)
-        assert!(pm.duration_secs > 135.0 && pm.duration_secs < 145.0, "got {}", pm.duration_secs);
-        assert!(pm.excluded_duration_secs > 130.0, "got {}", pm.excluded_duration_secs);
-        // max_fps is strictly 15.0 (NEVER 99, 300, 450, or 2500 FPS!)
-        assert_eq!(pm.max_fps, Some(15.0));
-        assert!(pm.avg_fps.unwrap() > 6.5 && pm.avg_fps.unwrap() < 8.5, "got {:?}", pm.avg_fps);
+        // Short clip (< 2s) fallback: 1% High frametime skips single fastest glitch at index 0
+        let short_glitch_csv = "\
+TimeInSeconds,MsBetweenPresents
+0.000,16.6
+0.017,181.8
+0.199,181.8
+0.381,181.8
+0.563,181.8
+0.745,181.8
+";
+        let pm_short = parse_presentmon_csv(short_glitch_csv).unwrap();
+        assert_eq!(pm_short.valid_frames, 6);
+        assert!(
+            pm_short.max_fps.unwrap() < 10.0,
+            "short clip 1% high fallback must not report 60 FPS, got {:?}",
+            pm_short.max_fps
+        );
 
-        // Trimmed CSV preserves exact original header/columns and excludes every menu/pause/spike row
-        let trimmed_lines: Vec<&str> = trimmed_csv.lines().collect();
-        assert_eq!(trimmed_lines[0], header);
-        assert_eq!(trimmed_lines.len(), 1 + 350);
-        assert!(!trimmed_csv.contains(",3.33,"));
-        assert!(!trimmed_csv.contains(",2.22,"));
-        assert!(!trimmed_csv.contains(",0.40,"));
-        assert!(!trimmed_csv.contains(",10.10,"));
-
-        // Verify attach_presentmon_to_run writes <stem>-inworld.csv on disk & updates Lab report
+        // Verify attach_presentmon_to_run NEVER modifies or replaces the attached CSV file
+        // and reports exact 1-to-1 stats matching the CSV.
         let tmp = tempfile::tempdir().unwrap();
         let runs_path = tmp.path().join("lab_runs.json");
         let victory_home = tmp.path().join("victory");
-        let logs_dir = victory_home.join("logs");
-        std::fs::create_dir_all(&logs_dir).unwrap();
-        let log_file = logs_dir.join("minivi-play-test.log");
-        std::fs::write(&log_file, log).unwrap();
-        let raw_csv_file = tmp.path().join("presentmon-run.csv");
-        std::fs::write(&raw_csv_file, &csv).unwrap();
+        std::fs::create_dir_all(victory_home.join("logs")).unwrap();
+        let csv_file = tmp.path().join("presentmon.csv");
+        std::fs::write(&csv_file, &csv).unwrap();
 
         let hw = crate::hardware::HardwareInfo {
-            gpu: crate::hardware::make_gpu_info("NVIDIA GeForce RTX 4060 Ti".to_owned(), 0x10DE, 0, 8192, 8192),
+            gpu: crate::hardware::make_gpu_info(
+                "NVIDIA GeForce RTX 4060 Ti".to_owned(),
+                0x10DE,
+                0,
+                8192,
+                8192,
+            ),
             all_gpus: vec![],
             system_ram_mb: 32768,
             system_ram_gb_label: "32 GB".to_owned(),
@@ -2128,37 +2337,49 @@ ERROR victory_gpu::host::dred: DRED auto-breadcrumb report captured after DXGI_E
             cpu_name: "Test CPU".to_owned(),
             gpu_driver: Some("621.24".to_owned()),
         };
-        let mut rec = start_lab_run(
+        let rec = start_lab_run(
             &runs_path,
             &victory_home,
             &hw,
             "portwatch-lab-rt",
             &LaunchSettings::default(),
-            "0.1.44",
-            "v2026.12.04.01",
+            "0.1.47",
+            "v2026.12.05.01",
         )
         .unwrap();
-        // Bind log path explicitly and attach raw CSV
-        let mut stored = load_lab_runs_from(&runs_path);
-        stored[0].log_path = Some(log_file.to_string_lossy().into_owned());
-        save_lab_runs_to(&runs_path, &stored).unwrap();
+        let updated = attach_presentmon_to_run(&runs_path, &victory_home, &rec.id, &csv_file).unwrap();
+        assert_eq!(
+            updated.presentmon_csv_path.as_deref(),
+            Some(csv_file.to_string_lossy().as_ref()),
+            "attached CSV path must stay untouched (no rewritten -inworld.csv)"
+        );
+        assert!(
+            !trimmed_inworld_csv_path(&csv_file).exists(),
+            "must never create edited/trimmed CSV copy on disk"
+        );
+        assert_eq!(updated.performance.avg_fps, pm.avg_fps);
+        assert_eq!(updated.performance.p1_low_fps, pm.p1_low_fps);
+        assert_eq!(updated.performance.max_fps, pm.max_fps);
+        assert_eq!(updated.performance.sample_count, 400);
+        assert!(updated.presentmon_note.is_none());
 
-        rec = attach_presentmon_to_run(&runs_path, &victory_home, &rec.id, &raw_csv_file).unwrap();
-        let expected_trimmed_path = trimmed_inworld_csv_path(&raw_csv_file);
-        assert!(expected_trimmed_path.is_file(), "trimmed in-world CSV must be written on disk");
-        assert_eq!(
-            rec.presentmon_csv_path.as_deref(),
-            Some(expected_trimmed_path.to_string_lossy().as_ref())
+        // Manually imported old CSV that started in 300 FPS menus triggers a clean warning
+        // WITHOUT editing rows or desyncing stats from the CSV.
+        let mut menu_csv = format!("{header}\n");
+        let mut mt = 0.0_f64;
+        for _ in 0..50 {
+            menu_csv.push_str(&format!("MiniVI.exe,4242,0x1,DXGI,{mt:.4},3.33,1.0,0.4\n"));
+            mt += 0.00333;
+        }
+        for _ in 0..350 {
+            menu_csv.push_str(&format!("MiniVI.exe,4242,0x1,DXGI,{mt:.4},100.00,92.0,3.0\n"));
+            mt += 0.100;
+        }
+        let warn = detect_menu_frames_warning(&menu_csv, false);
+        assert!(
+            warn.as_deref().unwrap_or("").contains("F9"),
+            "expected F9 menu warning for imported boot-time CSV, got {warn:?}"
         );
-        assert_eq!(
-            rec.raw_presentmon_csv_path.as_deref(),
-            Some(raw_csv_file.to_string_lossy().as_ref())
-        );
-        assert_eq!(rec.performance.max_fps, Some(15.0));
-        assert!(rec.attachments.presentmon_in_world_filtered);
-        let md = build_objective_report_markdown(&rec);
-        assert!(md.contains("excluded"));
-        assert!(md.contains("menus/loading"));
-        assert!(md.contains("trimmed to in-world only"));
+        assert!(detect_menu_frames_warning(&menu_csv, true).is_none());
     }
 }

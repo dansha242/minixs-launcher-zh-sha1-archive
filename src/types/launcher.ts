@@ -127,6 +127,7 @@ export interface LauncherConfig {
   cold_launch_count?: number;
   tester_key?: string | null;
   tester_name?: string | null;
+  tester_show_name_default?: boolean;
 }
 
 export type CheckStatus = "ok" | "warning" | "missing" | "corrupt" | "optional";
@@ -317,6 +318,7 @@ export interface BootstrapState {
   toolchain: BuildToolchainStatus;
   process_status: ProcessStatusPayload;
   preload_progress: PreloadProgressPayload | null;
+  presentmon_recording: PresentMonRecordingState;
   session_logs: ProcessLogLine[];
   victory_logs: LogFileSummary[];
   victory_home_path: string;
@@ -474,9 +476,26 @@ export interface PresentMonStatus {
 }
 
 export interface PresentMonStatusEvent {
-  state: "started" | "skipped" | "attached" | string;
+  state: "started" | "recording" | "stopped" | "skipped" | "attached" | "idle" | string;
   run_id: string;
+  started_at_unix?: number | null;
   note: string;
+}
+
+export interface PresentMonRecordingState {
+  active: boolean;
+  run_id: string | null;
+  started_at_unix: number | null;
+  note: string | null;
+}
+
+export interface LabRunReadyEvent {
+  run_id: string;
+  preset: string;
+  minivi_version: string;
+  avg_fps: number | null;
+  duration_secs: number;
+  presentmon_ready: boolean;
 }
 
 export interface PerfLogPromptCandidate {
@@ -546,6 +565,23 @@ export interface TesterVerifyCommandResult {
   config: LauncherConfig | null;
 }
 
+export type FeedbackLogSourceMode = "none" | "latest" | "lab_run" | "log_file";
+
+export interface FeedbackLogChoice {
+  id: string;
+  kind: "latest" | "lab_run" | "log_file" | string;
+  lab_run_id: string | null;
+  log_path: string | null;
+  label: string;
+  timestamp_epoch: number;
+  minivi_version: string | null;
+  res: string | null;
+  rt_mode: string | null;
+  preset: string | null;
+  avg_fps: number | null;
+  exit_status: string;
+}
+
 export interface TesterFeedbackInput {
   category: TesterFeedbackCategory;
   severity: TesterFeedbackSeverity;
@@ -554,6 +590,11 @@ export interface TesterFeedbackInput {
   details: string;
   location: string | null;
   attach_log: boolean;
+  show_name: boolean;
+  remember_show_name: boolean;
+  log_source_mode?: FeedbackLogSourceMode;
+  selected_lab_run_id?: string | null;
+  selected_log_path?: string | null;
 }
 
 export interface TesterFeedbackSubmitResult {
@@ -570,13 +611,20 @@ export interface TesterFeedbackSubmitResult {
 export interface TesterReportSummary {
   id: number;
   received_at: string;
+  show_name?: boolean;
   category: string;
   severity: string;
   repro: string;
   title: string;
+  details?: string;
+  location?: string | null;
   status: "open" | "triaged" | "fixed" | "wontfix" | string;
   admin_note: string | null;
   minivi_version: string | null;
+  gpu?: string | null;
+  vram_gb?: number | null;
+  res?: string | null;
+  rt_mode?: string | null;
   report_log_id: number | null;
 }
 
@@ -584,6 +632,35 @@ export interface TesterMyReportsResult {
   ok: boolean;
   tester_name: string | null;
   reports: TesterReportSummary[];
+  error: string | null;
+}
+
+export interface PublicQaReportItem {
+  id: number;
+  received_at: string;
+  author: string;
+  is_anonymous: boolean;
+  category: string;
+  severity: string;
+  repro: string;
+  title: string;
+  details: string;
+  location: string | null;
+  status: "open" | "triaged" | "fixed" | "wontfix" | string;
+  admin_note: string | null;
+  minivi_version: string | null;
+  gpu: string | null;
+  vram_gb: number | null;
+  ram_gb: number | null;
+  res: string | null;
+  rt_mode: string | null;
+  fg_mode: string | null;
+  avg_fps: number | null;
+}
+
+export interface PublicQaFeedResult {
+  ok: boolean;
+  reports: PublicQaReportItem[];
   error: string | null;
 }
 

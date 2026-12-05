@@ -184,6 +184,10 @@ pub struct LauncherConfig {
     /// Display name returned by `POST /tester/verify` for the verified tester key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tester_name: Option<String>,
+    /// Remembered preference for showing the tester's name publicly on QA & Feedback reports
+    /// (`false` by default = shown publicly as `"Verified Tester"`).
+    #[serde(default)]
+    pub tester_show_name_default: bool,
 }
 
 /// Records a Play launch on `minivi_version` and automatically marks `last_warmed_minivi_version`
@@ -250,6 +254,7 @@ impl Default for LauncherConfig {
             cold_launch_count: 0,
             tester_key: None,
             tester_name: None,
+            tester_show_name_default: false,
         }
     }
 }

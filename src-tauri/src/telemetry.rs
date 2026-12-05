@@ -1775,6 +1775,57 @@ pub struct TesterFeedbackInput {
     pub location: Option<String>,
     #[serde(default)]
     pub attach_log: bool,
+    /// Public author visibility: `false` (default) displays `"Verified Tester"` in the public feed;
+    /// `true` shows the tester's name publicly. Dev always sees the tester name privately.
+    #[serde(default)]
+    pub show_name: bool,
+    /// When `true`, persists `show_name` into `cfg.tester_show_name_default` for future reports.
+    #[serde(default)]
+    pub remember_show_name: bool,
+    /// Optional explicit log attachment source: `"none" | "latest" | "lab_run" | "log_file"`.
+    #[serde(default)]
+    pub log_source_mode: Option<String>,
+    /// Selected Lab Run ID when `log_source_mode == "lab_run"`.
+    #[serde(default)]
+    pub selected_lab_run_id: Option<String>,
+    /// Selected `.log` file path when `log_source_mode == "log_file"`.
+    #[serde(default)]
+    pub selected_log_path: Option<String>,
+}
+
+/// Metadata parsed from a specifically selected saved Lab Run or `.log` file so reporting an
+/// earlier run attaches that run's exact version/res/RT/FPS/switches rather than current defaults.
+#[derive(Debug, Clone, Default)]
+pub struct SelectedRunMetadata {
+    pub minivi_version: Option<String>,
+    pub console: Option<String>,
+    pub res: Option<String>,
+    pub upscaler: Option<String>,
+    pub rt_mode: Option<String>,
+    pub fg_mode: Option<String>,
+    pub preset: Option<String>,
+    pub avg_fps: Option<f64>,
+    pub duration_secs: Option<u64>,
+    pub exit_status: Option<String>,
+    pub crash_sig: Option<String>,
+    pub switches: Option<String>,
+}
+
+/// Option displayed in the QA & Feedback composer's "Attached Run / Log" dropdown.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FeedbackLogChoice {
+    pub id: String,
+    pub kind: String, // "latest" | "lab_run" | "log_file"
+    pub lab_run_id: Option<String>,
+    pub log_path: Option<String>,
+    pub label: String,
+    pub timestamp_epoch: u64,
+    pub minivi_version: Option<String>,
+    pub res: Option<String>,
+    pub rt_mode: Option<String>,
+    pub preset: Option<String>,
+    pub avg_fps: Option<f64>,
+    pub exit_status: String, // "clean" | "crash" | "device_removed"
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1784,6 +1835,7 @@ pub struct TesterFeedbackPayload {
     pub repro: String,
     pub title: String,
     pub details: String,
+    pub show_name: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub location: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1861,6 +1913,8 @@ pub struct TesterReportSummary {
     #[serde(default, deserialize_with = "deserialize_string_or_number")]
     pub received_at: String,
     #[serde(default)]
+    pub show_name: bool,
+    #[serde(default)]
     pub category: String,
     #[serde(default)]
     pub severity: String,
@@ -1869,11 +1923,23 @@ pub struct TesterReportSummary {
     #[serde(default)]
     pub title: String,
     #[serde(default)]
+    pub details: String,
+    #[serde(default)]
+    pub location: Option<String>,
+    #[serde(default)]
     pub status: String,
     #[serde(default)]
     pub admin_note: Option<String>,
     #[serde(default)]
     pub minivi_version: Option<String>,
+    #[serde(default)]
+    pub gpu: Option<String>,
+    #[serde(default)]
+    pub vram_gb: Option<u64>,
+    #[serde(default)]
+    pub res: Option<String>,
+    #[serde(default)]
+    pub rt_mode: Option<String>,
     #[serde(default)]
     pub report_log_id: Option<u64>,
 }
@@ -1883,6 +1949,56 @@ pub struct TesterMyReportsResult {
     pub ok: bool,
     pub tester_name: Option<String>,
     pub reports: Vec<TesterReportSummary>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PublicQaReportItem {
+    pub id: u64,
+    #[serde(default, deserialize_with = "deserialize_string_or_number")]
+    pub received_at: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub is_anonymous: bool,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub severity: String,
+    #[serde(default)]
+    pub repro: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub details: String,
+    #[serde(default)]
+    pub location: Option<String>,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub admin_note: Option<String>,
+    #[serde(default)]
+    pub minivi_version: Option<String>,
+    #[serde(default)]
+    pub gpu: Option<String>,
+    #[serde(default)]
+    pub vram_gb: Option<u64>,
+    #[serde(default)]
+    pub ram_gb: Option<u64>,
+    #[serde(default)]
+    pub res: Option<String>,
+    #[serde(default)]
+    pub rt_mode: Option<String>,
+    #[serde(default)]
+    pub fg_mode: Option<String>,
+    #[serde(default)]
+    pub avg_fps: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PublicQaFeedResult {
+    pub ok: bool,
+    pub reports: Vec<PublicQaReportItem>,
     pub error: Option<String>,
 }
 
@@ -2041,6 +2157,231 @@ pub fn parse_tester_my_reports_response(status_code: u16, body: &str) -> TesterM
     }
 }
 
+pub fn parse_public_qa_feed_response(status_code: u16, body: &str) -> PublicQaFeedResult {
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(body) {
+        let ok = (200..300).contains(&status_code)
+            && v.get("ok").and_then(|b| b.as_bool()).unwrap_or(false);
+        if ok {
+            let reports: Vec<PublicQaReportItem> = v
+                .get("reports")
+                .and_then(|arr| serde_json::from_value(arr.clone()).ok())
+                .unwrap_or_default();
+            return PublicQaFeedResult {
+                ok: true,
+                reports,
+                error: None,
+            };
+        }
+    }
+    PublicQaFeedResult {
+        ok: false,
+        reports: Vec::new(),
+        error: Some(format_tester_api_error(status_code, body)),
+    }
+}
+
+/// Extracts sanitized run metadata from a saved `LabRunRecord` when selected in the QA composer.
+pub fn extract_lab_run_metadata(
+    run: &LabRunRecord,
+    sanitize_ctx: &SanitizeContext,
+) -> SelectedRunMetadata {
+    let s = &run.settings;
+    let res = if s.console_profile == "series-s" {
+        format!("{}p", s.series_s_res.trim())
+    } else {
+        match s.resolution.as_str() {
+            "4k" => "4k".to_owned(),
+            "1080to1440" => "1080to1440".to_owned(),
+            _ => "1440p".to_owned(),
+        }
+    };
+    let upscaler = match s.upscaler.as_str() {
+        "dlss" => format!("dlss-{}", s.dlss_mode),
+        "fsr" => "fsr-quality".to_owned(),
+        _ => "off".to_owned(),
+    };
+    let fg_mode = match s.frame_gen.as_str() {
+        "off" | "auto" | "2x" | "3x" | "4x" | "5x" | "6x" => s.frame_gen.clone(),
+        _ => "off".to_owned(),
+    };
+    let duration_secs = run
+        .attachments
+        .presentmon_duration_secs
+        .or(run.performance.session_duration_secs)
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .map(|v| v.round() as u64)
+        .or_else(|| run.ended_at.map(|e| e.saturating_sub(run.started_at)));
+    let dred = run.stability.dred_count as u64;
+    let dev_rem = run.stability.device_removed_count as u64;
+    let fatal = run.stability.fatal_error_count as u64;
+    let exit_status = classify_exit_status(run.stability.exit_code, false, dev_rem, dred);
+    let crash_sig = if exit_status == "crash" || exit_status == "device_removed" || fatal > 0 {
+        let log_txt = run
+            .log_path
+            .as_deref()
+            .and_then(|p| std::fs::read_to_string(p).ok());
+        let (_k, sig) = extract_crash_diagnostics(
+            None,
+            log_txt.as_deref(),
+            None,
+            run.stability.exit_code,
+            dred,
+            dev_rem,
+        );
+        sanitize_crash_sig(&sig)
+    } else {
+        None
+    };
+
+    let mut tmp_cfg = LauncherConfig::default();
+    tmp_cfg.launch_settings = s.clone();
+    let switches = format_tester_switches_summary(&tmp_cfg, sanitize_ctx);
+
+    SelectedRunMetadata {
+        minivi_version: Some(sanitize_telemetry_field(&run.minivi_version, 60))
+            .filter(|v| !v.is_empty()),
+        console: Some(if s.console_profile == "series-s" {
+            "series-s".to_owned()
+        } else {
+            "series-x".to_owned()
+        }),
+        res: Some(res),
+        upscaler: Some(upscaler),
+        rt_mode: Some(classify_rt_mode(s).to_owned()),
+        fg_mode: Some(fg_mode),
+        preset: Some(sanitize_telemetry_field(&run.preset, 32)).filter(|v| !v.is_empty()),
+        avg_fps: round_opt_f64(run.performance.avg_fps),
+        duration_secs,
+        exit_status: Some(exit_status),
+        crash_sig,
+        switches,
+    }
+}
+
+/// Parses sanitized run metadata directly from an arbitrary `minivi-play-*.log` (or custom `.log`)
+/// file so selecting an older log attaches that log's real MiniVI version, resolution, RT mode,
+/// switches, FPS, duration, and crash signature rather than the current settings.
+pub fn extract_selected_log_metadata(
+    raw_log: &str,
+    sanitize_ctx: &SanitizeContext,
+) -> SelectedRunMetadata {
+    let parsed = parse_run_log(raw_log);
+    let switches_raw = parsed.header.switches.trim();
+    let sw_upper = switches_raw.to_ascii_uppercase();
+
+    let minivi_version = parsed
+        .header
+        .version
+        .as_deref()
+        .map(|v| sanitize_telemetry_field(v, 60))
+        .filter(|v| !v.is_empty());
+    let console = parsed.header.console.as_deref().and_then(|c| {
+        let low = c.trim().to_ascii_lowercase();
+        if low.contains("series-s") || low == "s" {
+            Some("series-s".to_owned())
+        } else if low.contains("series-x") || low == "x" {
+            Some("series-x".to_owned())
+        } else {
+            None
+        }
+    });
+
+    // Infer res / rt_mode / upscaler / fg_mode from log header switches when present
+    let res = if sw_upper.contains("--RES 4K") || sw_upper.contains("RES=4K") {
+        Some("4k".to_owned())
+    } else if sw_upper.contains("1080TO1440") {
+        Some("1080to1440".to_owned())
+    } else if sw_upper.contains("--RES 1440") || sw_upper.contains("RES=1440") {
+        Some("1440p".to_owned())
+    } else if sw_upper.contains("1080P") || sw_upper.contains("--RES 1080") {
+        Some("1080p".to_owned())
+    } else {
+        None
+    };
+
+    let rt_mode = if sw_upper.contains("HW_RT=1") {
+        Some("hw".to_owned())
+    } else if sw_upper.contains("BVH_BUILDER=1") || sw_upper.contains("RAYS=1") {
+        Some("sw".to_owned())
+    } else if !switches_raw.is_empty() {
+        Some("off".to_owned())
+    } else {
+        None
+    };
+
+    let upscaler = if sw_upper.contains("--DLSS QUALITY") {
+        Some("dlss-quality".to_owned())
+    } else if sw_upper.contains("--DLSS BALANCED") {
+        Some("dlss-balanced".to_owned())
+    } else if sw_upper.contains("--DLSS PERFORMANCE") {
+        Some("dlss-performance".to_owned())
+    } else if sw_upper.contains("--DLSS DLAA") {
+        Some("dlss-dlaa".to_owned())
+    } else if sw_upper.contains("UPSCALER=6") {
+        Some("fsr-quality".to_owned())
+    } else if sw_upper.contains("--DLSS OFF") {
+        Some("off".to_owned())
+    } else {
+        None
+    };
+
+    let dred = parsed.stability.dred_count as u64;
+    let dev_rem = parsed.stability.device_removed_count as u64;
+    let fatal = parsed.stability.fatal_error_count as u64;
+    let exit_status = if dev_rem > 0 || dred > 0 {
+        "device_removed".to_owned()
+    } else if fatal > 0 {
+        "crash".to_owned()
+    } else {
+        "clean".to_owned()
+    };
+    let crash_sig = if exit_status != "clean" {
+        let (_k, sig) = extract_crash_diagnostics(None, Some(raw_log), None, None, dred, dev_rem);
+        sanitize_crash_sig(&sig)
+    } else {
+        None
+    };
+
+    let duration_secs = parsed
+        .performance
+        .session_duration_secs
+        .or(parsed.raw_log_duration_secs)
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .map(|v| v.round() as u64);
+
+    // Sanitize switches from the log header so zero local paths or keys leak
+    let switches = if !switches_raw.is_empty() {
+        let filtered: Vec<&str> = switches_raw
+            .split_whitespace()
+            .filter(|tok| {
+                let up = tok.to_ascii_uppercase();
+                !up.contains("CACHE_DIR=") && !up.contains("DATA_DIR=")
+            })
+            .collect();
+        let joined = filtered.join(" ");
+        let clean = sanitize_text(&joined, sanitize_ctx);
+        let safe = sanitize_telemetry_field(&clean, 500);
+        (!safe.is_empty()).then_some(safe)
+    } else {
+        None
+    };
+
+    SelectedRunMetadata {
+        minivi_version,
+        console,
+        res,
+        upscaler,
+        rt_mode,
+        fg_mode: None,
+        preset: None,
+        avg_fps: round_opt_f64(parsed.performance.avg_fps),
+        duration_secs,
+        exit_status: Some(exit_status),
+        crash_sig,
+        switches,
+    }
+}
+
 /// Builds a compact, strictly path-free summary of active MiniVI launch flags and overrides
 /// (excluding local game/cache/data paths and any secrets).
 pub fn format_tester_switches_summary(
@@ -2078,14 +2419,17 @@ pub fn format_tester_switches_summary(
 }
 
 /// Validates and builds the privacy-sanitized JSON payload for `POST {base}/tester/feedback`.
+/// When `selected_meta` is provided (from a chosen saved Lab Run or custom `.log` file), its
+/// metadata overrides current settings/latest-run defaults so earlier runs are reported accurately.
 /// Returns `(payload, log_attached, log_trimmed)`.
 #[allow(clippy::too_many_arguments)]
-pub fn build_tester_feedback_payload(
+pub fn build_tester_feedback_payload_with_selected(
     cfg: &LauncherConfig,
     hw: &HardwareInfo,
     app_version: &str,
     input: &TesterFeedbackInput,
     candidate: Option<&PerfLogPromptCandidate>,
+    selected_meta: Option<&SelectedRunMetadata>,
     raw_log: Option<&str>,
     sanitize_ctx: &SanitizeContext,
 ) -> Result<(TesterFeedbackPayload, bool, bool), String> {
@@ -2158,47 +2502,91 @@ pub fn build_tester_feedback_payload(
         .map(|d| sanitize_telemetry_field(d, 32))
         .filter(|d| !d.is_empty());
     let s = &cfg.launch_settings;
-    let console = if s.console_profile == "series-s" {
+    let default_console = if s.console_profile == "series-s" {
         "series-s"
     } else {
         "series-x"
     };
-    let fg_mode = match s.frame_gen.as_str() {
+    let default_fg_mode = match s.frame_gen.as_str() {
         "off" | "auto" | "2x" | "3x" | "4x" | "5x" | "6x" => s.frame_gen.as_str(),
         _ => "off",
     };
 
-    let minivi_version = candidate
-        .map(|c| sanitize_telemetry_field(&c.minivi_version, 60))
-        .filter(|v| !v.is_empty() && v != "none")
+    let minivi_version = selected_meta
+        .and_then(|m| m.minivi_version.clone())
+        .or_else(|| {
+            candidate
+                .map(|c| sanitize_telemetry_field(&c.minivi_version, 60))
+                .filter(|v| !v.is_empty() && v != "none")
+        })
         .unwrap_or_else(|| sanitize_minivi_version(cfg));
-    let res = candidate
-        .map(|c| sanitize_telemetry_field(&c.res, 24))
-        .filter(|v| !v.is_empty())
+    let console = selected_meta
+        .and_then(|m| m.console.clone())
+        .unwrap_or_else(|| default_console.to_owned());
+    let res = selected_meta
+        .and_then(|m| m.res.clone())
+        .or_else(|| {
+            candidate
+                .map(|c| sanitize_telemetry_field(&c.res, 24))
+                .filter(|v| !v.is_empty())
+        })
         .unwrap_or_else(|| format_res_slug(cfg));
-    let rt_mode = candidate
-        .map(|c| sanitize_telemetry_field(&c.rt_mode, 16))
-        .filter(|v| !v.is_empty())
+    let upscaler = selected_meta
+        .and_then(|m| m.upscaler.clone())
+        .unwrap_or_else(|| format_upscaler_slug(cfg));
+    let rt_mode = selected_meta
+        .and_then(|m| m.rt_mode.clone())
+        .or_else(|| {
+            candidate
+                .map(|c| sanitize_telemetry_field(&c.rt_mode, 16))
+                .filter(|v| !v.is_empty())
+        })
         .unwrap_or_else(|| classify_rt_mode(s).to_owned());
-    let preset = candidate
-        .map(|c| sanitize_telemetry_field(&c.preset, 32))
-        .filter(|v| !v.is_empty())
+    let fg_mode = selected_meta
+        .and_then(|m| m.fg_mode.clone())
+        .unwrap_or_else(|| default_fg_mode.to_owned());
+    let preset = selected_meta
+        .and_then(|m| m.preset.clone())
+        .or_else(|| {
+            candidate
+                .map(|c| sanitize_telemetry_field(&c.preset, 32))
+                .filter(|v| !v.is_empty())
+        })
         .unwrap_or_else(|| classify_preset_slug(&cfg.active_profile_id, s).to_owned());
 
-    let avg_fps = candidate.and_then(|c| round_opt_f64(c.avg_fps));
-    let duration_secs = candidate.map(|c| c.duration_secs);
-    let exit_status = candidate
-        .map(|c| sanitize_telemetry_field(&c.exit_status, 32))
-        .filter(|v| !v.is_empty());
-    let crash_sig = candidate
-        .and_then(|c| c.crash_sig.as_deref())
-        .and_then(sanitize_crash_sig);
+    let avg_fps = selected_meta
+        .and_then(|m| round_opt_f64(m.avg_fps))
+        .or_else(|| candidate.and_then(|c| round_opt_f64(c.avg_fps)));
+    let duration_secs = selected_meta
+        .and_then(|m| m.duration_secs)
+        .or_else(|| candidate.map(|c| c.duration_secs));
+    let exit_status = selected_meta
+        .and_then(|m| m.exit_status.clone())
+        .or_else(|| {
+            candidate
+                .map(|c| sanitize_telemetry_field(&c.exit_status, 32))
+                .filter(|v| !v.is_empty())
+        });
+    let crash_sig = selected_meta
+        .and_then(|m| m.crash_sig.clone())
+        .or_else(|| {
+            candidate
+                .and_then(|c| c.crash_sig.as_deref())
+                .and_then(sanitize_crash_sig)
+        });
+    let switches = selected_meta
+        .and_then(|m| m.switches.clone())
+        .or_else(|| format_tester_switches_summary(cfg, sanitize_ctx));
 
-    let switches = format_tester_switches_summary(cfg, sanitize_ctx);
+    let want_log = match input.log_source_mode.as_deref() {
+        Some("none") => false,
+        Some("latest") | Some("lab_run") | Some("log_file") => true,
+        _ => input.attach_log,
+    };
 
     let mut log_attached = false;
     let mut log_trimmed = false;
-    let log_text = if input.attach_log {
+    let log_text = if want_log {
         if let Some(raw) = raw_log.map(str::trim).filter(|r| !r.is_empty()) {
             let title_exe_owned = cfg
                 .title_exe_path()
@@ -2227,6 +2615,7 @@ pub fn build_tester_feedback_payload(
         repro,
         title: title_clean,
         details: details_clean,
+        show_name: input.show_name,
         location: location_clean,
         install_id,
         launcher_version: Some(sanitize_telemetry_field(app_version, 24)),
@@ -2245,11 +2634,11 @@ pub fn build_tester_feedback_payload(
         ram_gb: Some(ram_gb),
         os: Some(short_os_label(hw)),
         driver,
-        console: Some(console.to_owned()),
+        console: Some(console),
         res: Some(res),
-        upscaler: Some(format_upscaler_slug(cfg)),
+        upscaler: Some(upscaler),
         rt_mode: Some(rt_mode),
-        fg_mode: Some(fg_mode.to_owned()),
+        fg_mode: Some(fg_mode),
         preset: Some(preset),
         avg_fps,
         duration_secs,
@@ -2262,9 +2651,33 @@ pub fn build_tester_feedback_payload(
     Ok((payload, log_attached, log_trimmed))
 }
 
-/// Calls `POST {base}/tester/verify` with header `X-Tester-Key` (10s timeout, strictly on-demand).
+#[allow(dead_code, clippy::too_many_arguments)]
+pub fn build_tester_feedback_payload(
+    cfg: &LauncherConfig,
+    hw: &HardwareInfo,
+    app_version: &str,
+    input: &TesterFeedbackInput,
+    candidate: Option<&PerfLogPromptCandidate>,
+    raw_log: Option<&str>,
+    sanitize_ctx: &SanitizeContext,
+) -> Result<(TesterFeedbackPayload, bool, bool), String> {
+    build_tester_feedback_payload_with_selected(
+        cfg,
+        hw,
+        app_version,
+        input,
+        candidate,
+        None,
+        raw_log,
+        sanitize_ctx,
+    )
+}
+
+/// Calls `POST {base}/tester/verify` with header `X-Tester-Key` and detected hardware hint JSON
+/// (`{ gpu, vram_gb, ram_gb }`, 10s timeout, strictly on-demand).
 pub async fn verify_tester_key_remote(
     cfg: &LauncherConfig,
+    hw: &HardwareInfo,
     app_version: &str,
     tester_key: &str,
 ) -> anyhow::Result<TesterVerifyResult> {
@@ -2287,15 +2700,49 @@ pub async fn verify_tester_key_remote(
         .user_agent(format!("MiniVI-Launcher/{app_version}"))
         .build()?;
 
+    let gpu = sanitize_telemetry_field(&hw.gpu.name, 80);
+    let vram_gb = ((hw.gpu.vram_mb as f64) / 1024.0).round() as u64;
+    let ram_gb = ((hw.system_ram_mb as f64) / 1024.0).round() as u64;
+    let hw_body = serde_json::json!({
+        "gpu": if gpu.is_empty() { "Unknown GPU".to_owned() } else { gpu },
+        "vram_gb": vram_gb,
+        "ram_gb": ram_gb,
+    });
+
     let resp = client
         .post(&url)
         .header("X-Tester-Key", key)
+        .json(&hw_body)
         .send()
         .await
         .map_err(|e| anyhow::anyhow!("Could not reach tester verification server: {e}"))?;
     let status_code = resp.status().as_u16();
     let body = resp.text().await.unwrap_or_default();
     Ok(parse_tester_verify_response(status_code, &body))
+}
+
+/// Calls `GET {base}/tester/public-feed` with NO auth header (edge-cached 120s on Cloudflare,
+/// strictly on-demand when opening the QA & Feedback tab or clicking Refresh).
+pub async fn fetch_public_qa_feed_remote(
+    cfg: &LauncherConfig,
+    app_version: &str,
+) -> anyhow::Result<PublicQaFeedResult> {
+    let url = resolve_tester_endpoint_url(cfg, "tester/public-feed").ok_or_else(|| {
+        anyhow::anyhow!("Telemetry endpoint URL is not configured (must start with https://).")
+    })?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(TESTER_API_TIMEOUT_SECS))
+        .user_agent(format!("MiniVI-Launcher/{app_version}"))
+        .build()?;
+
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| anyhow::anyhow!("Could not reach QA public feed server: {e}"))?;
+    let status_code = resp.status().as_u16();
+    let body = resp.text().await.unwrap_or_default();
+    Ok(parse_public_qa_feed_response(status_code, &body))
 }
 
 /// Calls `POST {base}/tester/feedback` with header `X-Tester-Key` (10s timeout, strictly on-demand).
@@ -3257,6 +3704,11 @@ mod tests {
             details: "Crashed with key mvi_t_SecretInviteKey98765 at C:\\Users\\Alice\\Desktop\\log.txt".to_owned(),
             location: Some("Intro interior / highway".to_owned()),
             attach_log: true,
+            show_name: false,
+            remember_show_name: false,
+            log_source_mode: None,
+            selected_lab_run_id: None,
+            selected_log_path: None,
         };
         let candidate = PerfLogPromptCandidate {
             duration_secs: 420,
@@ -3352,5 +3804,72 @@ mod tests {
         assert_eq!(reports_ok.reports.len(), 1);
         assert_eq!(reports_ok.reports[0].status, "triaged");
         assert_eq!(reports_ok.reports[0].admin_note.as_deref(), Some("Fixed in v0.1.321"));
+
+        // Anonymous-by-default `show_name` serialization (false vs true)
+        assert!(!payload.show_name);
+        assert!(json.contains(r#""show_name":false"#));
+        let mut named_input = input.clone();
+        named_input.show_name = true;
+        let (named_payload, _, _) = build_tester_feedback_payload(
+            &cfg,
+            &hw,
+            "0.1.47",
+            &named_input,
+            Some(&candidate),
+            Some(raw_log),
+            &sanitize_ctx,
+        )
+        .expect("named payload");
+        assert!(named_payload.show_name);
+        let named_json = serde_json::to_string(&named_payload).unwrap();
+        assert!(named_json.contains(r#""show_name":true"#));
+
+        // Public QA feed parsing (anonymous + named + admin_note)
+        let pub_feed = parse_public_qa_feed_response(
+            200,
+            r#"{"ok":true,"reports":[{"id":7,"received_at":"2026-12-05T06:00:00Z","author":"Verified Tester","is_anonymous":true,"category":"perf","severity":"high","repro":"always","title":"Stutter on highway","details":"Frame drop after 2m","location":"Highway","status":"triaged","admin_note":"Investigating","minivi_version":"v0.1.325","gpu":"RTX 4060 Ti","vram_gb":8,"ram_gb":32,"res":"4k","rt_mode":"hw","fg_mode":"off","avg_fps":24.5}]}"#,
+        );
+        assert!(pub_feed.ok);
+        assert_eq!(pub_feed.reports.len(), 1);
+        assert_eq!(pub_feed.reports[0].author, "Verified Tester");
+        assert!(pub_feed.reports[0].is_anonymous);
+        assert_eq!(pub_feed.reports[0].avg_fps, Some(24.5));
+
+        // Selected custom older .log file overrides current settings metadata and scrubs paths/keys
+        let old_log = "\
+# version=v0.1.299 console=series-s build=release switches: --res 1080p --dlss quality --set VICTORY_HW_RT=1 --set VICTORY_CACHE_DIR=C:\\Users\\Alice\\Cache
+2026-12-01T10:00:00.000Z INFO victory_gpu::host: 28.5 fps, 35.1 ms/frame (3.0 preparing; 30.0 on the GPU), 2400 draws/frame
+2026-12-01T10:02:00.000Z ERROR DXGI_ERROR_DEVICE_HUNG 0x887A0006 key=mvi_t_SecretInviteKey98765
+";
+        let old_meta = extract_selected_log_metadata(old_log, &sanitize_ctx);
+        assert_eq!(old_meta.minivi_version.as_deref(), Some("v0.1.299"));
+        assert_eq!(old_meta.console.as_deref(), Some("series-s"));
+        assert_eq!(old_meta.res.as_deref(), Some("1080p"));
+        assert_eq!(old_meta.rt_mode.as_deref(), Some("hw"));
+        assert_eq!(old_meta.avg_fps, Some(28.5));
+        assert_eq!(old_meta.exit_status.as_deref(), Some("device_removed"));
+        assert!(!old_meta.switches.as_deref().unwrap_or("").contains("Alice"));
+        assert!(!old_meta.switches.as_deref().unwrap_or("").contains("CACHE_DIR"));
+
+        let mut custom_file_input = input.clone();
+        custom_file_input.log_source_mode = Some("log_file".to_owned());
+        let (sel_payload, sel_attached, _) = build_tester_feedback_payload_with_selected(
+            &cfg,
+            &hw,
+            "0.1.47",
+            &custom_file_input,
+            Some(&candidate),
+            Some(&old_meta),
+            Some(old_log),
+            &sanitize_ctx,
+        )
+        .expect("selected log payload");
+        assert!(sel_attached);
+        assert_eq!(sel_payload.minivi_version.as_deref(), Some("v0.1.299"));
+        assert_eq!(sel_payload.console.as_deref(), Some("series-s"));
+        assert_eq!(sel_payload.avg_fps, Some(28.5));
+        let sel_json = serde_json::to_string(&sel_payload).unwrap();
+        assert!(!sel_json.contains("mvi_t_SecretInviteKey98765"));
+        assert!(!sel_json.contains("Alice"));
     }
 }
