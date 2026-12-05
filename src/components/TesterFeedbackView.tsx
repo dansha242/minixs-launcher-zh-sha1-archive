@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -9,6 +10,7 @@ import {
   KeyRound,
   LogOut,
   MessageSquare,
+  Pencil,
   Plus,
   RefreshCw,
   Send,
@@ -45,6 +47,7 @@ interface TesterFeedbackViewProps {
   hasRecentLog: boolean;
   onVerifyTesterKey: (key: string) => Promise<TesterVerifyCommandResult>;
   onClearTesterKey: () => Promise<void>;
+  onUpdateTesterName: (name: string) => Promise<void>;
   onSaveShowNameDefault: (showName: boolean) => Promise<void>;
   onFetchPublicFeed: () => Promise<PublicQaFeedResult>;
   onFetchMyReports: () => Promise<TesterMyReportsResult>;
@@ -223,6 +226,7 @@ export function TesterFeedbackView({
   hasRecentLog,
   onVerifyTesterKey,
   onClearTesterKey,
+  onUpdateTesterName,
   onSaveShowNameDefault,
   onFetchPublicFeed,
   onFetchMyReports,
@@ -235,6 +239,12 @@ export function TesterFeedbackView({
   const [verifyingKey, setVerifyingKey] = useState(false);
   const [keyError, setKeyError] = useState<string | null>(null);
   const [signingOut, setSigningOut] = useState(false);
+
+  // Inline display name rename state
+  const [editingName, setEditingName] = useState(false);
+  const [nameDraft, setNameDraft] = useState("");
+  const [savingName, setSavingName] = useState(false);
+  const [nameError, setNameError] = useState<string | null>(null);
 
   // Composer state (collapsible; shown when verified tester clicks "+ New Report")
   const [composerOpen, setComposerOpen] = useState(false);
@@ -356,6 +366,52 @@ export function TesterFeedbackView({
       setKeyError(err instanceof Error ? err.message : String(err));
     } finally {
       setVerifyingKey(false);
+    }
+  };
+
+  const handleStartRename = () => {
+    if (!testerName || savingName) return;
+    setNameDraft(testerName);
+    setNameError(null);
+    setEditingName(true);
+  };
+
+  const handleCancelRename = () => {
+    if (savingName) return;
+    setEditingName(false);
+    setNameError(null);
+  };
+
+  const handleSaveRename = async () => {
+    if (!testerName || savingName) return;
+    const trimmed = nameDraft.trim();
+    if (trimmed.length < 2) {
+      setNameError("Display name must be at least 2 characters.");
+      return;
+    }
+    if (trimmed.length > 40) {
+      setNameError("Display name must be 40 characters or fewer.");
+      return;
+    }
+    if (trimmed === testerName) {
+      setEditingName(false);
+      setNameError(null);
+      return;
+    }
+    setSavingName(true);
+    setNameError(null);
+    try {
+      await onUpdateTesterName(trimmed);
+      setEditingName(false);
+      // Refresh both the public QA feed and My Reports so non-anonymous reports show the new name right away
+      void loadPublicFeed();
+      if (filter !== "mine") {
+        void loadMyReports();
+      }
+    } catch (err) {
+      setNameError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingName(false);
     }
   };
 
@@ -495,9 +551,69 @@ export function TesterFeedbackView({
             <div className="qa-access-verified-left">
               <span className="qa-verified-dot" aria-hidden="true" />
               <div className="qa-access-identity">
-                <span className="qa-access-name">
-                  Verified Tester: <strong className="mono">{testerName}</strong>
-                </span>
+                {editingName ? (
+                  <div className="qa-rename-wrap">
+                    <div className="qa-rename-form">
+                      <span className="qa-access-name">Verified Tester:</span>
+                      <input
+                        type="text"
+                        className="text-input qa-rename-input mono"
+                        value={nameDraft}
+                        maxLength={40}
+                        autoFocus
+                        disabled={savingName}
+                        aria-label="Tester display name"
+                        onChange={(e) => {
+                          setNameDraft(e.target.value);
+                          if (nameError) setNameError(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            void handleSaveRename();
+                          } else if (e.key === "Escape") {
+                            e.preventDefault();
+                            handleCancelRename();
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        disabled={savingName || nameDraft.trim().length < 2}
+                        onClick={() => void handleSaveRename()}
+                      >
+                        <Check size={12} />
+                        <span>{savingName ? "Saving..." : "Save"}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        disabled={savingName}
+                        onClick={handleCancelRename}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                    {nameError && <div className="qa-rename-error">{nameError}</div>}
+                  </div>
+                ) : (
+                  <span className="qa-access-name-row">
+                    <span className="qa-access-name">
+                      Verified Tester: <strong className="mono">{testerName}</strong>
+                    </span>
+                    <button
+                      type="button"
+                      className="qa-rename-btn"
+                      title="Edit display name"
+                      aria-label="Edit display name"
+                      onClick={handleStartRename}
+                    >
+                      <Pencil size={11} />
+                      <span>Rename</span>
+                    </button>
+                  </span>
+                )}
                 <span className="qa-gpu-pill mono">
                   {hardware.gpu.name} · {vramGb} GB
                 </span>
@@ -525,6 +641,8 @@ export function TesterFeedbackView({
                   try {
                     await onClearTesterKey();
                     setComposerOpen(false);
+                    setEditingName(false);
+                    setNameError(null);
                     if (filter === "mine") setFilter("all");
                   } finally {
                     setSigningOut(false);

@@ -1682,6 +1682,11 @@ export default function App() {
                 setState((prev) => (prev ? { ...prev, config } : prev));
                 showToast("Signed out of Selected Tester mode.");
               }}
+              onUpdateTesterName={async (name) => {
+                const config = await api.updateTesterName(name);
+                setState((prev) => (prev ? { ...prev, config } : prev));
+                showToast("Display name updated.");
+              }}
               onSaveShowNameDefault={async (showName) => {
                 const config = await api.setTesterShowNameDefault(showName);
                 setState((prev) => (prev ? { ...prev, config } : prev));

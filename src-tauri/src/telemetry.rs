@@ -1403,19 +1403,30 @@ pub fn is_perf_log_prompt_eligible(duration_secs: u64, exit_status: &str) -> boo
         || matches!(exit_status, "crash" | "device_removed")
 }
 
-/// Resolves the canonical Cloudflare Worker base URL from the configured or compiled-in
-/// telemetry endpoint, stripping any trailing path suffix such as `/ping` or `/report-log`.
-pub fn resolve_telemetry_base_url(cfg: &LauncherConfig) -> Option<String> {
-    let endpoint = resolve_telemetry_endpoint(cfg)?;
-    let trimmed = endpoint.trim_end_matches('/');
+/// Normalizes a telemetry endpoint URL into its canonical Cloudflare Worker base URL,
+/// stripping any trailing slash or known endpoint path suffix.
+pub fn normalize_telemetry_base_url(endpoint: &str) -> Option<String> {
+    let trimmed = endpoint.trim().trim_end_matches('/');
+    if !trimmed.starts_with("https://") && !trimmed.starts_with("http://") {
+        return None;
+    }
     let base = trimmed
         .strip_suffix("/ping")
         .or_else(|| trimmed.strip_suffix("/report-log"))
         .or_else(|| trimmed.strip_suffix("/tester/verify"))
         .or_else(|| trimmed.strip_suffix("/tester/feedback"))
         .or_else(|| trimmed.strip_suffix("/tester/my-reports"))
+        .or_else(|| trimmed.strip_suffix("/tester/profile"))
+        .or_else(|| trimmed.strip_suffix("/tester/public-feed"))
         .unwrap_or(trimmed);
-    Some(base.to_owned())
+    Some(base.trim_end_matches('/').to_owned())
+}
+
+/// Resolves the canonical Cloudflare Worker base URL from the configured or compiled-in
+/// telemetry endpoint, stripping any trailing path suffix such as `/ping` or `/report-log`.
+pub fn resolve_telemetry_base_url(cfg: &LauncherConfig) -> Option<String> {
+    let endpoint = resolve_telemetry_endpoint(cfg)?;
+    normalize_telemetry_base_url(&endpoint)
 }
 
 /// Resolves `{telemetry_base}/report-log` from the configured or compiled-in telemetry endpoint.
@@ -2037,6 +2048,10 @@ pub fn format_tester_api_error(status_code: u16, body: &str) -> String {
             "Rate limit reached (HTTP 429). Please wait a few minutes before submitting again."
                 .to_owned()
         }
+        (_, "invalid_tester_name") => {
+            "Display name must be 2–40 characters and cannot contain unsupported characters."
+                .to_owned()
+        }
         _ if detail.is_empty() => {
             format!("Tester API request failed (HTTP {status_code}).")
         }
@@ -2044,6 +2059,65 @@ pub fn format_tester_api_error(status_code: u16, body: &str) -> String {
             let safe = sanitize_telemetry_field(detail, 180);
             format!("Tester API error (HTTP {status_code}): {safe}")
         }
+    }
+}
+
+pub const TESTER_NAME_MIN_CHARS: usize = 2;
+pub const TESTER_NAME_MAX_CHARS: usize = 40;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TesterProfileUpdateResult {
+    pub ok: bool,
+    pub tester_name: Option<String>,
+    pub error: Option<String>,
+}
+
+/// Validates and trims a tester display name before calling `PATCH /tester/profile`.
+pub fn validate_tester_display_name(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let len = trimmed.chars().count();
+    if len < TESTER_NAME_MIN_CHARS {
+        return Err(format!(
+            "Display name must be at least {TESTER_NAME_MIN_CHARS} characters."
+        ));
+    }
+    if len > TESTER_NAME_MAX_CHARS {
+        return Err(format!(
+            "Display name must be {TESTER_NAME_MAX_CHARS} characters or fewer."
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+pub fn parse_tester_profile_response(status_code: u16, body: &str) -> TesterProfileUpdateResult {
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(body) {
+        let ok = (200..300).contains(&status_code)
+            && v.get("ok").and_then(|b| b.as_bool()).unwrap_or(false);
+        if ok {
+            let tester_name = v
+                .get("tester_name")
+                .and_then(|s| s.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            if tester_name.is_some() {
+                return TesterProfileUpdateResult {
+                    ok: true,
+                    tester_name,
+                    error: None,
+                };
+            }
+            return TesterProfileUpdateResult {
+                ok: false,
+                tester_name: None,
+                error: Some("Server returned an empty display name.".to_owned()),
+            };
+        }
+    }
+    TesterProfileUpdateResult {
+        ok: false,
+        tester_name: None,
+        error: Some(format_tester_api_error(status_code, body)),
     }
 }
 
@@ -2781,6 +2855,39 @@ pub async fn submit_tester_feedback_remote(
         log_attached,
         log_trimmed,
     ))
+}
+
+/// Calls `PATCH {base}/tester/profile` with header `X-Tester-Key` and `{ "tester_name": ... }`
+/// (10s timeout, strictly on-demand).
+pub async fn update_tester_name_remote(
+    cfg: &LauncherConfig,
+    app_version: &str,
+    tester_key: &str,
+    new_name: &str,
+) -> anyhow::Result<TesterProfileUpdateResult> {
+    let key = tester_key.trim();
+    if key.is_empty() {
+        anyhow::bail!("No verified tester invite key is saved.");
+    }
+    let clean_name = validate_tester_display_name(new_name).map_err(|msg| anyhow::anyhow!(msg))?;
+    let url = resolve_tester_endpoint_url(cfg, "tester/profile").ok_or_else(|| {
+        anyhow::anyhow!("Telemetry endpoint URL is not configured (must start with https://).")
+    })?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(TESTER_API_TIMEOUT_SECS))
+        .user_agent(format!("MiniVI-Launcher/{app_version}"))
+        .build()?;
+
+    let resp = client
+        .patch(&url)
+        .header("X-Tester-Key", key)
+        .json(&serde_json::json!({ "tester_name": clean_name }))
+        .send()
+        .await
+        .map_err(|e| anyhow::anyhow!("Could not reach tester profile server: {e}"))?;
+    let status_code = resp.status().as_u16();
+    let body = resp.text().await.unwrap_or_default();
+    Ok(parse_tester_profile_response(status_code, &body))
 }
 
 /// Calls `GET {base}/tester/my-reports` with header `X-Tester-Key` (10s timeout, strictly on-demand).
@@ -3871,5 +3978,105 @@ mod tests {
         let sel_json = serde_json::to_string(&sel_payload).unwrap();
         assert!(!sel_json.contains("mvi_t_SecretInviteKey98765"));
         assert!(!sel_json.contains("Alice"));
+    }
+
+    #[test]
+    fn update_tester_name_validates_normalizes_urls_and_parses_responses() {
+        // 1. Base URL normalization strips /tester/profile and all known tester/telemetry suffixes
+        let cases = [
+            "https://minivi-launcher-telemetry.example.workers.dev",
+            "https://minivi-launcher-telemetry.example.workers.dev/",
+            "https://minivi-launcher-telemetry.example.workers.dev/ping",
+            "https://minivi-launcher-telemetry.example.workers.dev/report-log/",
+            "https://minivi-launcher-telemetry.example.workers.dev/tester/verify",
+            "https://minivi-launcher-telemetry.example.workers.dev/tester/feedback",
+            "https://minivi-launcher-telemetry.example.workers.dev/tester/my-reports",
+            "https://minivi-launcher-telemetry.example.workers.dev/tester/profile",
+            "https://minivi-launcher-telemetry.example.workers.dev/tester/profile/",
+            "https://minivi-launcher-telemetry.example.workers.dev/tester/public-feed",
+        ];
+        for endpoint in cases {
+            assert_eq!(
+                normalize_telemetry_base_url(endpoint).as_deref(),
+                Some("https://minivi-launcher-telemetry.example.workers.dev"),
+                "failed normalizing {endpoint}"
+            );
+            let mut cfg = LauncherConfig::default();
+            cfg.telemetry_endpoint = Some(endpoint.to_owned());
+            assert_eq!(
+                resolve_tester_endpoint_url(&cfg, "tester/profile").as_deref(),
+                Some("https://minivi-launcher-telemetry.example.workers.dev/tester/profile"),
+                "failed resolving tester/profile from {endpoint}"
+            );
+        }
+        assert!(normalize_telemetry_base_url("not-a-url").is_none());
+
+        // 2. Display name validation (2..=40 chars after trim)
+        assert!(validate_tester_display_name("").is_err());
+        assert!(validate_tester_display_name("   ").is_err());
+        assert!(validate_tester_display_name("a").is_err());
+        assert!(validate_tester_display_name(" a ").is_err());
+        let too_long = "a".repeat(41);
+        assert!(validate_tester_display_name(&too_long).is_err());
+
+        assert_eq!(validate_tester_display_name("vx").unwrap(), "vx");
+        assert_eq!(
+            validate_tester_display_name("  Vox_Tester  ").unwrap(),
+            "Vox_Tester"
+        );
+        let max_valid = "x".repeat(40);
+        assert_eq!(
+            validate_tester_display_name(&max_valid).unwrap(),
+            max_valid
+        );
+
+        // 3. PATCH /tester/profile response parsing (200 ok + error codes)
+        let ok_res = parse_tester_profile_response(
+            200,
+            r#"{"ok":true,"tester_name":"VoxLab"}"#,
+        );
+        assert!(ok_res.ok);
+        assert_eq!(ok_res.tester_name.as_deref(), Some("VoxLab"));
+        assert!(ok_res.error.is_none());
+
+        let empty_name_res = parse_tester_profile_response(
+            200,
+            r#"{"ok":true,"tester_name":"   "}"#,
+        );
+        assert!(!empty_name_res.ok);
+        assert!(empty_name_res.error.is_some());
+
+        let bad_name_res = parse_tester_profile_response(
+            400,
+            r#"{"ok":false,"error":"invalid_tester_name"}"#,
+        );
+        assert!(!bad_name_res.ok);
+        assert!(bad_name_res
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("2–40 characters"));
+
+        let unauth_res = parse_tester_profile_response(
+            401,
+            r#"{"ok":false,"error":"invalid_tester_key"}"#,
+        );
+        assert!(!unauth_res.ok);
+        assert!(unauth_res
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("Invalid tester invite key"));
+
+        let revoked_res = parse_tester_profile_response(
+            403,
+            r#"{"ok":false,"error":"tester_key_revoked"}"#,
+        );
+        assert!(!revoked_res.ok);
+        assert!(revoked_res
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("revoked"));
     }
 }

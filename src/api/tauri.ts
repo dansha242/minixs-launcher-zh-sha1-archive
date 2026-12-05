@@ -214,6 +214,8 @@ export const api = {
   clearTesterKey: () => invoke<LauncherConfig>("clear_tester_key"),
   setTesterShowNameDefault: (showName: boolean) =>
     invoke<LauncherConfig>("set_tester_show_name_default", { showName }),
+  updateTesterName: (name: string) =>
+    invoke<LauncherConfig>("update_tester_name", { name }),
   fetchPublicQaFeed: () => invoke<PublicQaFeedResult>("fetch_public_qa_feed"),
   listFeedbackLogChoices: () => invoke<FeedbackLogChoice[]>("list_feedback_log_choices"),
   submitTesterFeedback: (input: TesterFeedbackInput) =>

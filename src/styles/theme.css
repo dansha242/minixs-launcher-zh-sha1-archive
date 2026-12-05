@@ -3157,6 +3157,66 @@ body,
   color: var(--text-primary);
 }
 
+.qa-access-name-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.qa-rename-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 120ms ease, background 120ms ease, border-color 120ms ease;
+}
+
+.qa-rename-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-control);
+  border-color: var(--border-strong);
+}
+
+.qa-rename-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.qa-rename-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.qa-rename-input {
+  width: 170px;
+  height: 26px;
+  padding: 2px 8px;
+  font-size: 12px;
+}
+
+.qa-rename-form .btn {
+  height: 26px;
+  padding: 0 9px;
+  font-size: 11.5px;
+}
+
+.qa-rename-error {
+  font-size: 11px;
+  color: var(--danger);
+}
+
 .qa-gpu-pill {
   font-size: 11px;
   padding: 2px 8px;

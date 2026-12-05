@@ -73,11 +73,12 @@ use crate::telemetry::{
     dispatch_telemetry_ping, ensure_telemetry_install_id, extract_crash_diagnostics,
     extract_lab_run_metadata, extract_selected_log_metadata, fetch_my_tester_reports_remote,
     fetch_online_count, fetch_public_qa_feed_remote, generate_uuid_v4, send_telemetry_ping,
-    should_poll_standalone_online, submit_tester_feedback_remote, upload_performance_log_report,
-    verify_tester_key_remote, FeedbackLogChoice, PerfLogPromptCandidate, PublicQaFeedResult,
-    SelectedRunMetadata, SharePerfLogResult, TelemetryEventKind, TelemetryPreview,
-    TesterFeedbackInput, TesterFeedbackSubmitResult, TesterMyReportsResult, TesterVerifyResult,
-    ONLINE_POLL_INTERVAL_SECS, TELEMETRY_HEARTBEAT_INTERVAL_SECS,
+    should_poll_standalone_online, submit_tester_feedback_remote, update_tester_name_remote,
+    upload_performance_log_report, verify_tester_key_remote, FeedbackLogChoice,
+    PerfLogPromptCandidate, PublicQaFeedResult, SelectedRunMetadata, SharePerfLogResult,
+    TelemetryEventKind, TelemetryPreview, TesterFeedbackInput, TesterFeedbackSubmitResult,
+    TesterMyReportsResult, TesterVerifyResult, ONLINE_POLL_INTERVAL_SECS,
+    TELEMETRY_HEARTBEAT_INTERVAL_SECS,
 };
 use crate::updater::{
     check_build_toolchain, check_launcher_update, check_release_install_allowed,
@@ -1750,6 +1751,56 @@ async fn set_tester_show_name_default(
 }
 
 #[tauri::command]
+async fn update_tester_name(
+    name: String,
+    state: State<'_, AppState>,
+) -> Result<LauncherConfig, String> {
+    let cfg_snapshot = state.config.lock().await.clone();
+    let tester_key = cfg_snapshot
+        .tester_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .ok_or_else(|| "No verified tester invite key is saved.".to_owned())?
+        .to_owned();
+
+    let res = update_tester_name_remote(
+        &cfg_snapshot,
+        env!("CARGO_PKG_VERSION"),
+        &tester_key,
+        &name,
+    )
+    .await
+    .map_err(|e| format!("{e:#}"))?;
+
+    if !res.ok {
+        return Err(res
+            .error
+            .unwrap_or_else(|| "Could not update display name.".to_owned()));
+    }
+
+    let canonical_name = res
+        .tester_name
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| name.trim().to_owned());
+
+    let mut cfg = state.config.lock().await;
+    if cfg
+        .tester_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .is_none()
+    {
+        return Err("Signed out of Selected Tester mode.".to_owned());
+    }
+    cfg.tester_name = Some(canonical_name);
+    save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+    Ok(cfg.clone())
+}
+
+#[tauri::command]
 async fn fetch_public_qa_feed(state: State<'_, AppState>) -> Result<PublicQaFeedResult, String> {
     let cfg_snapshot = state.config.lock().await.clone();
     fetch_public_qa_feed_remote(&cfg_snapshot, env!("CARGO_PKG_VERSION"))
@@ -2538,6 +2589,7 @@ pub fn run() {
             verify_tester_key,
             clear_tester_key,
             set_tester_show_name_default,
+            update_tester_name,
             fetch_public_qa_feed,
             list_feedback_log_choices,
             submit_tester_feedback,
