@@ -4002,7 +4002,7 @@ mod tests {
                 "failed normalizing {endpoint}"
             );
             let mut cfg = LauncherConfig::default();
-            cfg.telemetry_endpoint = Some(endpoint.to_owned());
+            cfg.telemetry_endpoint_url = Some(endpoint.to_owned());
             assert_eq!(
                 resolve_tester_endpoint_url(&cfg, "tester/profile").as_deref(),
                 Some("https://minivi-launcher-telemetry.example.workers.dev/tester/profile"),
