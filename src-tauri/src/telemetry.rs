@@ -2116,9 +2116,7 @@ pub fn build_tester_application_payload(
     input: &TesterApplicationInput,
     sanitize_ctx: &SanitizeContext,
 ) -> Result<TesterApplicationPayload, String> {
-    let contact_handle = sanitize_text(input.contact_handle.trim(), sanitize_ctx)
-        .trim()
-        .to_owned();
+    let contact_handle = sanitize_telemetry_field(input.contact_handle.trim(), 128);
     let handle_len = contact_handle.chars().count();
     if handle_len < TESTER_APPLY_HANDLE_MIN_CHARS {
         return Err(format!(
@@ -2131,9 +2129,7 @@ pub fn build_tester_application_payload(
         ));
     }
 
-    let desired_name = sanitize_text(input.desired_name.trim(), sanitize_ctx)
-        .trim()
-        .to_owned();
+    let desired_name = sanitize_telemetry_field(input.desired_name.trim(), 128);
     let name_len = desired_name.chars().count();
     if name_len < TESTER_NAME_MIN_CHARS {
         return Err(format!(
@@ -4302,10 +4298,9 @@ mod tests {
 
         let hw = sample_hw();
         let sanitize_ctx = SanitizeContext {
-            username: Some("Alice".to_owned()),
+            username: Some("BobUser".to_owned()),
             title_dir: Some(r"D:\SecretGames\Title".to_owned()),
-            victory_dir: None,
-            extra_terms: Vec::new(),
+            ..SanitizeContext::default()
         };
 
         let valid_input = TesterApplicationInput {
@@ -4315,7 +4310,7 @@ mod tests {
             tests_run: 24,
             portwatch_reports: 5,
             has_run_minivi: true,
-            reason: "  I test daily on RTX 4060 Ti and log frame pacing from C:\\Users\\Alice\\logs  "
+            reason: "  I test daily on RTX 4060 Ti and log frame pacing from C:\\Users\\BobUser\\logs  "
                 .to_owned(),
         };
 
@@ -4354,12 +4349,12 @@ mod tests {
         assert_eq!(payload.tests_run, 24);
         assert_eq!(payload.portwatch_reports, 5);
         assert!(payload.has_run_minivi);
-        assert!(!payload.reason.contains("C:\\Users\\Alice"));
+        assert!(!payload.reason.contains("C:\\Users\\BobUser"));
         assert_eq!(payload.gpu, "NVIDIA GeForce RTX 4060 Ti");
         assert_eq!(payload.vram_gb, 8);
         assert_eq!(payload.ram_gb, 32);
         assert_eq!(payload.cpu, "Intel Core i7-13700F");
-        assert_eq!(payload.os, "Windows 11 (26100)");
+        assert_eq!(payload.os, "Windows 11");
         assert_eq!(payload.launcher_version, "0.1.48");
         assert_eq!(payload.install_id, cfg.telemetry_install_id);
 
