@@ -14,13 +14,32 @@ import {
   Trash2,
 } from "lucide-react";
 
-import type { LabRunRecord } from "../types/launcher";
+import type { LabRunRecord, PresentMonStatus } from "../types/launcher";
 
 const PORTWATCH_REPORT_URL = "https://portwatch-vi.xyz/lab/#report";
+const PORTWATCH_MIN_FRAMES = 300;
+
+function getPresentMonCaptureState(run: LabRunRecord) {
+  const frames = run.attachments.presentmon_valid_frames ?? 0;
+  const durationSecs = run.attachments.presentmon_duration_secs ?? 0;
+  const hasFile = Boolean(run.presentmon_csv_path);
+  const isReady = Boolean(run.attachments.presentmon_ready && frames >= PORTWATCH_MIN_FRAMES);
+  const warningBadgeText =
+    !hasFile || frames < PORTWATCH_MIN_FRAMES
+      ? `Only ${frames} frames captured — PortWatch requires ≥ 300 frames / 1+ min`
+      : `Only ${durationSecs.toFixed(1)}s captured (${frames} frames) — PortWatch requires ≥ 300 frames / 1+ min`;
+  const listBadgeText =
+    !hasFile || frames < PORTWATCH_MIN_FRAMES
+      ? `Only ${frames} frames (< 300)`
+      : `${durationSecs.toFixed(0)}s (< 60s)`;
+  return { frames, durationSecs, hasFile, isReady, warningBadgeText, listBadgeText };
+}
 
 interface LabRunsViewProps {
   runs: LabRunRecord[];
   focusRunId?: string | null;
+  presentMonStatus: PresentMonStatus | null;
+  onGrantPresentMonEtw: () => void;
   onRefreshRuns: () => void;
   onRefreshRun: (runId: string) => void;
   onAttachPresentmon: (runId: string) => void;
@@ -157,6 +176,8 @@ function computePortWatchFields(run: LabRunRecord) {
 export function LabRunsView({
   runs,
   focusRunId,
+  presentMonStatus,
+  onGrantPresentMonEtw,
   onRefreshRuns,
   onRefreshRun,
   onAttachPresentmon,
@@ -191,6 +212,8 @@ export function LabRunsView({
 
   const selected = runs.find((r) => r.id === selectedId) ?? runs[0] ?? null;
   const pw = selected ? computePortWatchFields(selected) : null;
+  const selectedPm = selected ? getPresentMonCaptureState(selected) : null;
+  const etwNeedsSetup = Boolean(presentMonStatus && !presentMonStatus.etw_ready);
 
   const copyRaw = async (key: string, value: string | null) => {
     if (!value || value === "N/A") return;
@@ -330,16 +353,27 @@ export function LabRunsView({
                     {crashTotal > 0 && (
                       <span className="lab-badge err mono">{crashTotal} crash</span>
                     )}
-                    {run.attachments.presentmon_ready && (
-                      <span className="lab-badge ok">
-                        <Check size={11} strokeWidth={1.75} />
-                        <span>
-                          {run.presentmon_csv_path?.toLowerCase().endsWith(".json")
-                            ? "CapFrameX JSON"
-                            : "PresentMon CSV"}
+                    {(() => {
+                      const pm = getPresentMonCaptureState(run);
+                      if (pm.isReady) {
+                        return (
+                          <span className="lab-badge ok">
+                            <Check size={11} strokeWidth={1.75} />
+                            <span>
+                              {run.presentmon_csv_path?.toLowerCase().endsWith(".json")
+                                ? "CapFrameX JSON"
+                                : "PresentMon CSV"}
+                            </span>
+                          </span>
+                        );
+                      }
+                      return (
+                        <span className="lab-badge warn" title={pm.warningBadgeText}>
+                          <AlertTriangle size={11} strokeWidth={2} />
+                          <span>{pm.listBadgeText}</span>
                         </span>
-                      </span>
-                    )}
+                      );
+                    })()}
                     {run.attachments.has_4k_evidence && (
                       <span className="lab-badge ok">
                         <Check size={11} strokeWidth={1.75} />
@@ -370,7 +404,39 @@ export function LabRunsView({
 
       {/* Right Detail Column: 1:1 PortWatch Lab Form Sheet */}
       <section className="lab-detail-pane">
-        {!selected || !pw ? (
+        {etwNeedsSetup && (
+          <div style={{ padding: "12px 18px 0" }}>
+            <div
+              className="notice-strip warn"
+              style={{ justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}
+            >
+              <div style={{ display: "flex", alignItems: "flex-start", gap: 8, flex: 1, minWidth: 260 }}>
+                <AlertTriangle
+                  size={15}
+                  strokeWidth={1.9}
+                  style={{ color: "var(--warn)", flexShrink: 0, marginTop: 1 }}
+                />
+                <span style={{ fontSize: 12, color: "var(--text-secondary)", lineHeight: 1.45 }}>
+                  <strong style={{ color: "var(--text-primary)" }}>
+                    Silent PresentMon capture isn&apos;t enabled yet.
+                  </strong>{" "}
+                  Add your Windows user to <span className="mono">Performance Log Users</span> once
+                  so Lab Runs auto-capture &ge; 300-frame CSVs without ever running as Admin (or
+                  press <span className="mono">F9</span> once loaded in-world).
+                </span>
+              </div>
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ height: 27, padding: "0 11px", fontSize: 11.5, flexShrink: 0 }}
+                onClick={onGrantPresentMonEtw}
+              >
+                Enable Silent PresentMon Capture (one-time)
+              </button>
+            </div>
+          </div>
+        )}
+        {!selected || !pw || !selectedPm ? (
           <div className="lab-empty-detail">
             <h2 style={{ margin: 0, fontSize: 16 }}>PortWatch Lab Report Sheet</h2>
             <p
@@ -409,7 +475,7 @@ export function LabRunsView({
                       </>
                     )}
                   </span>
-                  {selected.attachments.presentmon_ready && (
+                  {selectedPm.isReady ? (
                     <span className="lab-badge ok">
                       <Check size={12} strokeWidth={1.75} />
                       <span>
@@ -417,6 +483,11 @@ export function LabRunsView({
                           ? "CapFrameX Ready (4x)"
                           : "PresentMon Ready (4x)"}
                       </span>
+                    </span>
+                  ) : (
+                    <span className="lab-badge warn" title={selectedPm.warningBadgeText}>
+                      <AlertTriangle size={12} strokeWidth={2} />
+                      <span>{selectedPm.warningBadgeText}</span>
                     </span>
                   )}
                   {selected.attachments.has_4k_evidence && (
@@ -709,16 +780,19 @@ export function LabRunsView({
                       <span className="lab-field-label">
                         Frame-time capture (PresentMon .csv or CapFrameX .json)
                       </span>
-                      <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                        {selected.attachments.presentmon_ready
-                          ? `Ready (${selected.attachments.presentmon_duration_secs?.toFixed(1)}s · ${selected.attachments.presentmon_valid_frames} in-world frames${
+                      <span
+                        style={{
+                          fontSize: 11.5,
+                          color: selectedPm.isReady ? "var(--text-muted)" : "var(--warn)",
+                        }}
+                      >
+                        {selectedPm.isReady
+                          ? `Ready (${selectedPm.durationSecs.toFixed(1)}s · ${selectedPm.frames} in-world frames${
                               selected.attachments.presentmon_in_world_filtered
                                 ? " · trimmed in-world CSV"
                                 : ""
                             })`
-                          : selected.presentmon_csv_path
-                          ? `Short/incomplete (${selected.attachments.presentmon_duration_secs?.toFixed(1) ?? 0}s in-world · needs >=60s)`
-                          : "Not captured — attach a 60s+ PresentMon (.csv) or CapFrameX (.json) capture for +2 evidence"}
+                          : selectedPm.warningBadgeText}
                       </span>
                     </div>
                     <div style={{ display: "flex", gap: 6, flexWrap: "wrap", justifyContent: "flex-end" }}>
@@ -728,28 +802,48 @@ export function LabRunsView({
                         style={{ height: 26, padding: "0 9px", fontSize: 11.5 }}
                         onClick={() => onRevealPresentmon(selected.presentmon_csv_path)}
                         title={
-                          selected.presentmon_csv_path
+                          !selectedPm.isReady && selected.presentmon_csv_path
+                            ? `Incomplete CSV (${selectedPm.warningBadgeText}) — open folder to inspect`
+                            : selected.presentmon_csv_path
                             ? `Open folder & highlight ${selected.presentmon_csv_path}`
                             : "Open lab_runs folder"
                         }
                       >
                         <FolderOpen size={13} strokeWidth={1.5} />
-                        <span>Open Capture Folder</span>
+                        <span>
+                          {!selectedPm.isReady && selected.presentmon_csv_path
+                            ? "Inspect Folder (Incomplete)"
+                            : "Open Capture Folder"}
+                        </span>
                       </button>
                       {selected.presentmon_csv_path && (
                         <button
                           type="button"
                           className="btn"
                           style={{ height: 26, padding: "0 9px", fontSize: 11.5 }}
-                          onClick={() => copyRaw("csv_path", selected.presentmon_csv_path)}
-                          title="Copy full path to paste into PortWatch's Browse file dialog"
+                          disabled={!selectedPm.isReady}
+                          onClick={() => {
+                            if (!selectedPm.isReady) return;
+                            copyRaw("csv_path", selected.presentmon_csv_path);
+                          }}
+                          title={
+                            selectedPm.isReady
+                              ? "Copy full path to paste into PortWatch's Browse file dialog"
+                              : `Export blocked: ${selectedPm.warningBadgeText}`
+                          }
                         >
                           {copiedKey === "csv_path" ? (
                             <Check size={13} strokeWidth={1.75} style={{ color: "var(--ok)" }} />
                           ) : (
                             <Copy size={13} strokeWidth={1.5} />
                           )}
-                          <span>{copiedKey === "csv_path" ? "Copied Path" : "Copy File Path"}</span>
+                          <span>
+                            {!selectedPm.isReady
+                              ? "CSV Incomplete (<300 frames)"
+                              : copiedKey === "csv_path"
+                              ? "Copied Path"
+                              : "Copy File Path"}
+                          </span>
                         </button>
                       )}
                       <button
@@ -764,6 +858,44 @@ export function LabRunsView({
                       </button>
                     </div>
                   </div>
+                  {!selectedPm.isReady && (
+                    <div
+                      className="notice-strip warn"
+                      style={{
+                        marginTop: 8,
+                        justifyContent: "space-between",
+                        gap: 10,
+                        flexWrap: "wrap",
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 2,
+                          flex: 1,
+                          minWidth: 220,
+                        }}
+                      >
+                        <strong style={{ fontSize: 12 }}>{selectedPm.warningBadgeText}</strong>
+                        <span style={{ fontSize: 11.5, color: "var(--text-secondary)" }}>
+                          {etwNeedsSetup
+                            ? "Enable Silent Capture once (adds your Windows user to Performance Log Users via one UAC prompt — no Admin needed on future launches), or press F9 once you're loaded in-world to record 60s+."
+                            : "Silent Capture is already enabled. Wait until you're loaded in-world, then press F9 (or let auto-capture run for 60s+) so PresentMon records ≥ 300 in-world frames."}
+                        </span>
+                      </div>
+                      {etwNeedsSetup && (
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          style={{ height: 26, padding: "0 10px", fontSize: 11.5, flexShrink: 0 }}
+                          onClick={onGrantPresentMonEtw}
+                        >
+                          Enable Silent Capture — No Admin Needed
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
                 <p style={{ margin: "6px 0 0", fontSize: 11, color: "var(--text-muted)" }}>
                   Supports PresentMon (.csv) and CapFrameX (.json). PortWatch validates every frame and rejects duplicate captures or recordings under 60s / with flat frame times.

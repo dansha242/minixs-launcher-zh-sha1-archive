@@ -2772,43 +2772,60 @@ pub fn refresh_lab_run_metrics(record: &mut LabRunRecord, victory_home: &Path) {
         .map(str::to_owned);
 
     if let Some(ref source_csv_path) = source_csv_owned {
-        if let Ok(capture_text) = std::fs::read_to_string(source_csv_path) {
+        let parsed_pm = std::fs::read_to_string(source_csv_path)
+            .ok()
+            .and_then(|capture_text| {
+                let capture_path = Path::new(source_csv_path);
+                parse_frametime_capture(capture_path, &capture_text)
+                    .ok()
+                    .map(|pm| (pm, capture_text))
+            });
+
+        if let Some((pm, capture_text)) = parsed_pm {
             let fg_on = record.settings.frame_gen != "off";
             let capture_path = Path::new(source_csv_path);
-            if let Ok(pm) = parse_frametime_capture(capture_path, &capture_text) {
-                record.attachments.presentmon_duration_secs = Some(pm.duration_secs);
-                record.attachments.presentmon_raw_duration_secs = Some(pm.raw_duration_secs);
-                record.attachments.presentmon_excluded_duration_secs = Some(0.0);
-                record.attachments.presentmon_valid_frames = Some(pm.valid_frames);
-                record.attachments.presentmon_excluded_frames = Some(0);
-                record.attachments.presentmon_in_world_filtered = false;
-                record.attachments.presentmon_ready = pm.ready;
+            record.attachments.presentmon_duration_secs = Some(pm.duration_secs);
+            record.attachments.presentmon_raw_duration_secs = Some(pm.raw_duration_secs);
+            record.attachments.presentmon_excluded_duration_secs = Some(0.0);
+            record.attachments.presentmon_valid_frames = Some(pm.valid_frames);
+            record.attachments.presentmon_excluded_frames = Some(0);
+            record.attachments.presentmon_in_world_filtered = false;
+            record.attachments.presentmon_ready = pm.ready;
 
-                if let Some(menu_warn) =
-                    detect_capture_menu_frames_warning(capture_path, &capture_text, fg_on)
-                {
-                    record.presentmon_note = Some(menu_warn);
-                }
-
-                if pm.valid_frames > 0 {
-                    record.performance.source = "presentmon".to_owned();
-                    record.performance.session_duration_secs = Some(pm.duration_secs);
-                    record.performance.full_session_duration_secs =
-                        wall_duration.or(Some(pm.raw_duration_secs));
-                    record.performance.avg_fps = pm.avg_fps;
-                    record.performance.p1_low_fps = pm.p1_low_fps;
-                    record.performance.min_fps = pm.min_fps;
-                    record.performance.max_fps = pm.max_fps;
-                    record.performance.avg_frametime_ms = pm.avg_frametime_ms;
-                    if pm.gpu_busy_ms.is_some() {
-                        record.performance.gpu_busy_ms = pm.gpu_busy_ms;
-                    }
-                    if pm.cpu_submit_ms.is_some() {
-                        record.performance.cpu_submit_ms = pm.cpu_submit_ms;
-                    }
-                    record.performance.sample_count = pm.valid_frames;
-                }
+            if let Some(menu_warn) =
+                detect_capture_menu_frames_warning(capture_path, &capture_text, fg_on)
+            {
+                record.presentmon_note = Some(menu_warn);
             }
+
+            if pm.valid_frames > 0 {
+                record.performance.source = "presentmon".to_owned();
+                record.performance.session_duration_secs = Some(pm.duration_secs);
+                record.performance.full_session_duration_secs =
+                    wall_duration.or(Some(pm.raw_duration_secs));
+                record.performance.avg_fps = pm.avg_fps;
+                record.performance.p1_low_fps = pm.p1_low_fps;
+                record.performance.min_fps = pm.min_fps;
+                record.performance.max_fps = pm.max_fps;
+                record.performance.avg_frametime_ms = pm.avg_frametime_ms;
+                if pm.gpu_busy_ms.is_some() {
+                    record.performance.gpu_busy_ms = pm.gpu_busy_ms;
+                }
+                if pm.cpu_submit_ms.is_some() {
+                    record.performance.cpu_submit_ms = pm.cpu_submit_ms;
+                }
+                record.performance.sample_count = pm.valid_frames;
+            }
+        } else {
+            // Empty, header-only, or unreadable CSV: never report as ready or silently hand out
+            // stale frame counts.
+            record.attachments.presentmon_duration_secs = Some(0.0);
+            record.attachments.presentmon_raw_duration_secs = Some(0.0);
+            record.attachments.presentmon_excluded_duration_secs = Some(0.0);
+            record.attachments.presentmon_valid_frames = Some(0);
+            record.attachments.presentmon_excluded_frames = Some(0);
+            record.attachments.presentmon_in_world_filtered = false;
+            record.attachments.presentmon_ready = false;
         }
     } else {
         record.attachments.presentmon_duration_secs = None;
@@ -3109,7 +3126,17 @@ pub fn build_objective_report_markdown(run: &LabRunRecord) -> String {
                 run.attachments.presentmon_valid_frames.unwrap_or(0)
             )
         } else {
-            "Not ready (<60s in-world or not attached)".to_owned()
+            let frames = run.attachments.presentmon_valid_frames.unwrap_or(0);
+            if frames < PRESENTMON_MIN_VALID_FRAMES {
+                format!(
+                    "Incomplete (Only {frames} frames captured — PortWatch requires >= {PRESENTMON_MIN_VALID_FRAMES} frames / 1+ min)"
+                )
+            } else {
+                format!(
+                    "Incomplete ({:.1}s / {frames} frames — PortWatch requires >= {PRESENTMON_MIN_VALID_FRAMES} frames / 1+ min)",
+                    run.attachments.presentmon_duration_secs.unwrap_or(0.0)
+                )
+            }
         },
         vram_used = fmt_opt_f1(vram_gb),
         ram_used = fmt_opt_f1(ram_gb),
@@ -3830,6 +3857,54 @@ WARN larp_gpu::residency: mild pressure observed
         assert!(
             ts_huge.mem_points.iter().any(|p| p.ram_mb == Some(14200)),
             "downsampling must preserve peak RAM spike inside its bucket"
+        );
+    }
+
+    #[test]
+    fn empty_and_short_presentmon_csv_are_flagged_incomplete() {
+        let dir = tempfile::tempdir().unwrap();
+        let hw = HardwareInfo::default();
+        let runs_path = dir.path().join("lab_runs.json");
+        let mut rec = start_lab_run(
+            &runs_path,
+            dir.path(),
+            &hw,
+            "portwatch-lab",
+            &LaunchSettings::default(),
+            "0.1.61",
+            "v2.0.0",
+        )
+        .unwrap();
+
+        // 1. Empty / header-only presentmon.csv -> 0 frames, NOT ready
+        let empty_csv = dir.path().join("empty_presentmon.csv");
+        std::fs::write(&empty_csv, "Application,TimeInSeconds,MsBetweenPresents\r\n").unwrap();
+        rec.presentmon_csv_path = Some(empty_csv.to_string_lossy().into_owned());
+        refresh_lab_run_metrics(&mut rec, dir.path());
+        assert!(!rec.attachments.presentmon_ready);
+        assert_eq!(rec.attachments.presentmon_valid_frames, Some(0));
+        let md_empty = format_objective_report_markdown(&rec);
+        assert!(
+            md_empty.contains("Only 0 frames captured"),
+            "expected explicit 0-frame warning in report, got: {md_empty}"
+        );
+
+        // 2. Short 120-frame CSV (< 300 frames) -> 120 frames, NOT ready
+        let short_csv = dir.path().join("short_presentmon.csv");
+        let mut csv = String::from("Application,TimeInSeconds,MsBetweenPresents\r\n");
+        for i in 0..120 {
+            let t = i as f64 * 0.033;
+            csv.push_str(&format!("MiniXS.exe,{t:.4},33.3\r\n"));
+        }
+        std::fs::write(&short_csv, csv).unwrap();
+        rec.presentmon_csv_path = Some(short_csv.to_string_lossy().into_owned());
+        refresh_lab_run_metrics(&mut rec, dir.path());
+        assert!(!rec.attachments.presentmon_ready);
+        assert_eq!(rec.attachments.presentmon_valid_frames, Some(120));
+        let md_short = format_objective_report_markdown(&rec);
+        assert!(
+            md_short.contains("Only 120 frames captured"),
+            "expected explicit 120-frame warning in report, got: {md_short}"
         );
     }
 }

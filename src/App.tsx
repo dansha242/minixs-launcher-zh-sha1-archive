@@ -1524,6 +1524,15 @@ export default function App() {
                   setTogglingPresentMon(false);
                 }
               }}
+              onGrantPresentMonEtw={async () => {
+                try {
+                  const msg = await api.grantPresentmonEtwPermission();
+                  await refreshPresentMonStatus();
+                  showToast(msg);
+                } catch (e) {
+                  showToast(`ETW permission setup skipped: ${e}`);
+                }
+              }}
               labRunReady={labRunReady}
               onOpenLabRunReady={(runId) => {
                 setFocusedLabRunId(runId);
@@ -1760,6 +1769,16 @@ export default function App() {
             <LabRunsView
               runs={labRuns}
               focusRunId={focusedLabRunId}
+              presentMonStatus={presentMonStatus}
+              onGrantPresentMonEtw={async () => {
+                try {
+                  const msg = await api.grantPresentmonEtwPermission();
+                  await refreshPresentMonStatus();
+                  showToast(msg);
+                } catch (e) {
+                  showToast(`ETW permission setup skipped: ${e}`);
+                }
+              }}
               onRefreshRuns={() => {
                 refreshLabRuns();
                 showToast("Lab runs refreshed.");
@@ -1802,7 +1821,15 @@ export default function App() {
                 try {
                   const md = await api.getLabRunMarkdown(runId);
                   await navigator.clipboard.writeText(md);
-                  showToast("Objective PortWatch Lab report copied.");
+                  const matched = labRuns.find((r) => r.id === runId);
+                  const frames = matched?.attachments.presentmon_valid_frames ?? 0;
+                  if (matched && (!matched.attachments.presentmon_ready || frames < 300)) {
+                    showToast(
+                      `Report copied (note: only ${frames} PresentMon frames captured — PortWatch requires ≥ 300 frames / 1+ min).`
+                    );
+                  } else {
+                    showToast("Objective PortWatch Lab report copied.");
+                  }
                 } catch (e) {
                   showToast(`Copy report failed: ${e}`);
                 }

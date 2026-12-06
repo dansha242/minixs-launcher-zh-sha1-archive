@@ -86,6 +86,7 @@ interface PlayViewProps {
   togglingPresentMon: boolean;
   onStartPresentMon: () => void;
   onStopPresentMon: () => void;
+  onGrantPresentMonEtw: () => void;
   labRunReady: LabRunReadyEvent | null;
   onOpenLabRunReady: (runId: string) => void;
   onDismissLabRunReady: () => void;
@@ -155,11 +156,12 @@ export function PlayView({
   onRefreshToolchain,
   onOpenExternalUrl,
   onNavigate,
-  presentMonStatus: _presentMonStatus,
+  presentMonStatus,
   presentMonRecording,
   togglingPresentMon,
   onStartPresentMon,
   onStopPresentMon,
+  onGrantPresentMonEtw,
   labRunReady,
   onOpenLabRunReady,
   onDismissLabRunReady,
@@ -184,6 +186,7 @@ export function PlayView({
   const [dismissedColdNoticeFor, setDismissedColdNoticeFor] = useState<string | null>(null);
   const [dontShowColdForVersion, setDontShowColdForVersion] = useState(false);
   const [dismissedCommitWarn, setDismissedCommitWarn] = useState(false);
+  const [dismissedEtwBanner, setDismissedEtwBanner] = useState(false);
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
 
   useEffect(() => {
@@ -1054,6 +1057,66 @@ export function PlayView({
           )}
         </div>
       </section>
+
+      {!isBusy &&
+        (config.active_profile_id === "portwatch-lab" ||
+          config.active_profile_id === "portwatch-lab-rt") &&
+        presentMonStatus &&
+        !presentMonStatus.etw_ready &&
+        !dismissedEtwBanner && (
+          <div style={{ padding: "10px 24px 0" }}>
+            <div
+              className="notice-strip warn"
+              role="status"
+              aria-label="Enable Silent PresentMon Capture"
+              style={{ justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "flex-start",
+                  gap: 8,
+                  flex: 1,
+                  minWidth: 260,
+                }}
+              >
+                <AlertTriangle
+                  size={15}
+                  strokeWidth={1.9}
+                  style={{ color: "var(--warn)", flexShrink: 0, marginTop: 1 }}
+                />
+                <span style={{ fontSize: 12, color: "var(--text-secondary)", lineHeight: 1.45 }}>
+                  <strong style={{ color: "var(--text-primary)" }}>
+                    Lab Run selected — Silent PresentMon capture isn&apos;t enabled yet.
+                  </strong>{" "}
+                  Click once to add your Windows user to{" "}
+                  <span className="mono">Performance Log Users</span> (no Admin needed on future
+                  runs), or press <span className="mono">F9</span> once loaded in-world to record
+                  &ge; 300 frames / 1+ min.
+                </span>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ height: 27, padding: "0 11px", fontSize: 11.5 }}
+                  onClick={onGrantPresentMonEtw}
+                >
+                  Enable Silent PresentMon Capture (one-time)
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => setDismissedEtwBanner(true)}
+                  title="Dismiss"
+                  aria-label="Dismiss silent PresentMon capture prompt"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
       {processStatus.phase === "running" && (
         <div className="pm-live-strip" role="status">

@@ -188,7 +188,7 @@ export function parseWhatsNewBullets(
 
 export const FALLBACK_LAUNCHER_HIGHLIGHTS: string[] = [
   "Seamless upgrade to MiniXS v2.0.0: fixed SemVer vs legacy CalVer update ordering so users on v2026.12.04.10 or -test.N builds always see v2.0.0 as a new update and download MiniXS.exe + SHA-256 cleanly.",
-  "Added optional Shader Compile Threads preset (Auto / Low / Medium / High / Max for 32+ GB RAM) under Advanced Settings for faster shader warmup on high-core CPUs.",
-  "Added a clear Settings tip reminding players to configure graphics via the Launcher and keep in-game F10 Graphics on default.",
+  "Lab Runs & PresentMon UX upgrade: guards against empty or < 300-frame CSV exports with a clear warning badge and adds a 1-click \"Enable Silent PresentMon Capture (one-time)\" banner on Play & Lab Runs so no Admin launch is needed.",
+  "Added optional Shader Compile Threads preset (Auto / Low / Medium / High / Max for 32+ GB RAM) under Advanced Settings, plus a clear Settings tip to keep in-game F10 Graphics on default.",
   "Unified play-log recognition across minixs-play-, minivi-play-, and victory-play- logs for full backward and forward compatibility.",
 ];
