@@ -252,18 +252,36 @@ pub fn build_virtual_memory_preflight_item(
 }
 
 /// Minimum D3D12 Agility SDK minor version (`1.620.x`, `D3D12SDKVersion = 620`, `ID3D12Device15`)
-/// required by MiniVI v2.0 (`v2.*`) on both Windows 10 and Windows 11.
+/// required by MiniVI v2.0 (`v2.*` and CalVer `>= v2026.12.06`) on both Windows 10 and Windows 11.
 pub const MINIVI_V2_MIN_AGILITY_SDK_VERSION: u32 = 620;
 
-/// Returns `true` when `build_version` is a MiniVI v2.x build (`v2.*` / `2.*`) that requires
-/// DirectX 12 Agility SDK `1.620+` on both Windows 10 and Windows 11.
-/// Strictly returns `false` for `v2026.*` (v1.x) builds.
+/// Returns `true` when `build_version` is a MiniVI v2.0+ build — either `v2.*`/`2.*` OR CalVer
+/// `>= v2026.12.06` (e.g. `v2026.12.06.01-test.1`, `v2026.12.08.01`) — that requires DirectX 12
+/// Agility SDK `1.620+` on both Windows 10 and Windows 11.
+/// Returns `false` for older `v2026.12.04.*` / `v2026.12.05.*` v1.x builds.
 pub fn requires_agility_sdk_620(build_version: Option<&str>) -> bool {
     let Some(raw) = build_version.map(str::trim).filter(|s| !s.is_empty()) else {
         return false;
     };
     let lower = raw.to_ascii_lowercase();
-    lower.starts_with("v2.") || lower.starts_with("2.")
+    if lower.starts_with("v2.") || lower.starts_with("2.") {
+        return true;
+    }
+    let stripped = lower.strip_prefix('v').unwrap_or(&lower);
+    let numeric_head = stripped.split(['-', '+']).next().unwrap_or(stripped);
+    let mut parts = numeric_head.split('.');
+    if let (Some(y_str), Some(m_str), Some(d_str)) = (parts.next(), parts.next(), parts.next()) {
+        if let (Ok(year), Ok(month), Ok(day)) = (
+            y_str.parse::<u32>(),
+            m_str.parse::<u32>(),
+            d_str.parse::<u32>(),
+        ) {
+            if year >= 2026 && (1..=12).contains(&month) && (1..=31).contains(&day) {
+                return (year, month, day) >= (2026, 12, 6);
+            }
+        }
+    }
+    false
 }
 
 #[allow(dead_code)]
@@ -993,10 +1011,15 @@ mod tests {
     }
 
     #[test]
-    fn agility_sdk_620_required_for_v2_on_win11_but_optional_for_v2026() {
+    fn agility_sdk_620_required_for_v2_and_calver_2026_12_06_on_win11_but_optional_for_v1() {
         assert!(requires_agility_sdk_620(Some("v2.0.0-alpha.1")));
         assert!(requires_agility_sdk_620(Some("v2.0.0")));
         assert!(requires_agility_sdk_620(Some("2.1.0")));
+        assert!(requires_agility_sdk_620(Some("v2026.12.06.01-test.1")));
+        assert!(requires_agility_sdk_620(Some("v2026.12.07.01")));
+        assert!(requires_agility_sdk_620(Some("v2026.12.08.01")));
+        assert!(requires_agility_sdk_620(Some("v2027.01.01.01")));
+        assert!(!requires_agility_sdk_620(Some("v2026.12.04.10")));
         assert!(!requires_agility_sdk_620(Some("v2026.12.05.01")));
         assert!(!requires_agility_sdk_620(Some("v1.9.0")));
         assert!(!requires_agility_sdk_620(None));
@@ -1007,39 +1030,49 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let win11_hw = sample_hw(false);
 
-        // 1. v2026.* on Windows 11 with missing D3D12Core.dll remains Optional
-        let r_v1 = run_preflight_with_home_console_and_version(
-            None,
-            None,
-            Some(build_exe.to_str().unwrap()),
-            Some("v2026.12.05.01"),
-            &win11_hw,
-            home.path(),
-            "series-x",
-            None,
-        );
-        let sdk_v1 = r_v1.items.iter().find(|i| i.id == "d3d12_sdk").unwrap();
-        assert_eq!(sdk_v1.status, CheckStatus::Optional);
+        // 1. Older CalVer v1.x (`v2026.12.04.10`, `v2026.12.05.01`) on Windows 11 with missing
+        //    D3D12Core.dll remains Optional
+        for v1_tag in ["v2026.12.04.10", "v2026.12.05.01"] {
+            let r_v1 = run_preflight_with_home_console_and_version(
+                None,
+                None,
+                Some(build_exe.to_str().unwrap()),
+                Some(v1_tag),
+                &win11_hw,
+                home.path(),
+                "series-x",
+                None,
+            );
+            let sdk_v1 = r_v1.items.iter().find(|i| i.id == "d3d12_sdk").unwrap();
+            assert_eq!(sdk_v1.status, CheckStatus::Optional, "expected Optional for {v1_tag}");
+        }
 
-        // 2. v2.0.0-alpha.1 on Windows 11 with missing D3D12Core.dll -> Warning (not Optional)
-        let r_v2_missing = run_preflight_with_home_console_and_version(
-            None,
-            None,
-            Some(build_exe.to_str().unwrap()),
-            Some("v2.0.0-alpha.1"),
-            &win11_hw,
-            home.path(),
-            "series-x",
-            None,
-        );
-        let sdk_v2_missing = r_v2_missing
-            .items
-            .iter()
-            .find(|i| i.id == "d3d12_sdk")
-            .unwrap();
-        assert_eq!(sdk_v2_missing.status, CheckStatus::Warning);
-        assert!(sdk_v2_missing.detail.contains("1.620+"));
-        assert!(sdk_v2_missing.detail.contains("get-d3d12"));
+        // 2. v2.0 (`v2.0.0-alpha.1`, `v2026.12.06.01-test.1`, `v2026.12.08.01`) on Windows 11 with
+        //    missing D3D12Core.dll -> Warning (not Optional)
+        for v2_tag in ["v2.0.0-alpha.1", "v2026.12.06.01-test.1", "v2026.12.08.01"] {
+            let r_v2_missing = run_preflight_with_home_console_and_version(
+                None,
+                None,
+                Some(build_exe.to_str().unwrap()),
+                Some(v2_tag),
+                &win11_hw,
+                home.path(),
+                "series-x",
+                None,
+            );
+            let sdk_v2_missing = r_v2_missing
+                .items
+                .iter()
+                .find(|i| i.id == "d3d12_sdk")
+                .unwrap();
+            assert_eq!(
+                sdk_v2_missing.status,
+                CheckStatus::Warning,
+                "expected Warning for {v2_tag}"
+            );
+            assert!(sdk_v2_missing.detail.contains("1.620+"));
+            assert!(sdk_v2_missing.detail.contains("get-d3d12"));
+        }
 
         // Helper to craft a valid synthetic D3D12Core.dll with VS_FIXEDFILEINFO version 1.<minor>
         let make_agility_dll = |minor: u32| -> Vec<u8> {
@@ -1057,37 +1090,41 @@ mod tests {
         std::fs::create_dir_all(&d3d12_dir).unwrap();
         let dll_path = d3d12_dir.join("D3D12Core.dll");
 
-        // 3. v2.0 with Agility SDK 1.614 (< 620) -> Warning
+        // 3. v2.0 CalVer (`v2026.12.06.01-test.1` & `v2026.12.08.01`) with Agility SDK 1.614 (< 620) -> Warning
         std::fs::write(&dll_path, make_agility_dll(614)).unwrap();
-        let r_v2_old = run_preflight_with_home_console_and_version(
-            None,
-            None,
-            Some(build_exe.to_str().unwrap()),
-            Some("v2.0.0"),
-            &win11_hw,
-            home.path(),
-            "series-x",
-            None,
-        );
-        let sdk_v2_old = r_v2_old.items.iter().find(|i| i.id == "d3d12_sdk").unwrap();
-        assert_eq!(sdk_v2_old.status, CheckStatus::Warning);
-        assert!(sdk_v2_old.summary.contains("1.614"));
-        assert!(sdk_v2_old.detail.contains("1.620+"));
+        for v2_tag in ["v2.0.0", "v2026.12.06.01-test.1", "v2026.12.08.01"] {
+            let r_v2_old = run_preflight_with_home_console_and_version(
+                None,
+                None,
+                Some(build_exe.to_str().unwrap()),
+                Some(v2_tag),
+                &win11_hw,
+                home.path(),
+                "series-x",
+                None,
+            );
+            let sdk_v2_old = r_v2_old.items.iter().find(|i| i.id == "d3d12_sdk").unwrap();
+            assert_eq!(sdk_v2_old.status, CheckStatus::Warning, "expected Warning for {v2_tag}");
+            assert!(sdk_v2_old.summary.contains("1.614"));
+            assert!(sdk_v2_old.detail.contains("1.620+"));
+        }
 
-        // 4. v2.0 with Agility SDK 1.620 (>= 620) -> Ok
+        // 4. v2.0 CalVer with Agility SDK 1.620 (>= 620) -> Ok
         std::fs::write(&dll_path, make_agility_dll(620)).unwrap();
-        let r_v2_ok = run_preflight_with_home_console_and_version(
-            None,
-            None,
-            Some(build_exe.to_str().unwrap()),
-            Some("v2.0.0-alpha.1"),
-            &win11_hw,
-            home.path(),
-            "series-x",
-            None,
-        );
-        let sdk_v2_ok = r_v2_ok.items.iter().find(|i| i.id == "d3d12_sdk").unwrap();
-        assert_eq!(sdk_v2_ok.status, CheckStatus::Ok);
-        assert!(sdk_v2_ok.summary.contains("1.620"));
+        for v2_tag in ["v2.0.0-alpha.1", "v2026.12.06.01-test.1", "v2026.12.08.01"] {
+            let r_v2_ok = run_preflight_with_home_console_and_version(
+                None,
+                None,
+                Some(build_exe.to_str().unwrap()),
+                Some(v2_tag),
+                &win11_hw,
+                home.path(),
+                "series-x",
+                None,
+            );
+            let sdk_v2_ok = r_v2_ok.items.iter().find(|i| i.id == "d3d12_sdk").unwrap();
+            assert_eq!(sdk_v2_ok.status, CheckStatus::Ok, "expected Ok for {v2_tag}");
+            assert!(sdk_v2_ok.summary.contains("1.620"));
+        }
     }
 }
