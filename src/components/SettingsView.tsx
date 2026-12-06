@@ -77,9 +77,22 @@ function formatSaveModified(folder: SaveFolderInfo): string {
   return `Modified ${dateStr} · ${folder.file_count} file${folder.file_count === 1 ? "" : "s"}`;
 }
 
-const QUICK_OVERRIDES: { key: string; value: string; label: string }[] = [
+const QUICK_OVERRIDES: {
+  key: string;
+  value: string;
+  label: string;
+  v2Only?: boolean;
+  title?: string;
+}[] = [
   { key: "VICTORY_WARMUP_RESTART", value: "0", label: "No warmup restart" },
   { key: "VICTORY_PIPELINE_BOOK", value: "1", label: "Record pipelines" },
+  {
+    key: "LARP_MOUSE_CAMERA",
+    value: "direct",
+    label: "Direct mouse camera",
+    v2Only: true,
+    title: "MiniVI v2.0: sets LARP_MOUSE_CAMERA=direct for direct mouse-look camera control",
+  },
   { key: "VICTORY_SLOT_EVICT", value: "1", label: "Slot eviction" },
   { key: "VICTORY_NO_WATCHDOG", value: "1", label: "Disable watchdog" },
 ];
@@ -1591,11 +1604,12 @@ export function SettingsView({
             </div>
 
             <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-              {QUICK_OVERRIDES.map((q) => (
+              {QUICK_OVERRIDES.filter((q) => !q.v2Only || isV2Build).map((q) => (
                 <button
                   key={q.key}
                   type="button"
                   className="btn"
+                  title={q.title ?? `Adds ${q.key}=${q.value}`}
                   onClick={() => addOverride(q.key, q.value)}
                 >
                   + {q.label}

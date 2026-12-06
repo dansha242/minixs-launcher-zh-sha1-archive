@@ -132,7 +132,7 @@ fn vram_budget_change_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
-            r"(?i)\bchanged the budget of the card's memory from\s+\d+(?:\.\d+)?\s*(?:mib|mb|gib|gb)\s+to\s+(\d+(?:\.\d+)?)\s*(mib|mb|gib|gb)[^;\n]*;\s*at the last look\s+(\d+(?:\.\d+)?)\s*(mib|mb|gib|gb)\s+of the card's",
+            r"(?i)\bchanged the budget of the card's memory from\s+\d+(?:\.\d+)?(?:\s*(?:mib|mb|gib|gb))?\s+to\s+(\d+(?:\.\d+)?)\s*(mib|mb|gib|gb)[^;\n]*;\s*at the last look\s+(\d+(?:\.\d+)?)\s*(mib|mb|gib|gb)\s+of the card's",
         )
         .expect("valid budget change vram regex")
     })
@@ -256,7 +256,7 @@ fn extract_draws(line: &str) -> Option<u64> {
 
 /// Plausibility bounds for GPU VRAM usage & DXGI budget (MiB).
 /// Rejects corrupted/unitless counters or mis-scaled numbers (e.g. `205840 / 6688 MiB`).
-const MIN_PLAUSIBLE_VRAM_USED_MB: u64 = 64;
+const MIN_PLAUSIBLE_VRAM_USED_MB: u64 = 16;
 const MIN_PLAUSIBLE_VRAM_BUDGET_MB: u64 = 512;
 const MAX_PLAUSIBLE_VRAM_MB: u64 = 131_072; // 128 GiB
 
@@ -286,7 +286,7 @@ fn is_plausible_vram_pair(used_mb: u64, bud_mb: u64) -> bool {
         && used_mb <= bud_mb.saturating_mul(2)
 }
 
-fn extract_vram_pair(line: &str) -> Option<(u64, u64)> {
+pub(crate) fn extract_vram_pair(line: &str) -> Option<(u64, u64)> {
     // Structured MiniVI telemetry (`dedicated_mb=... budget_mb=...`)
     if let Some(c) = vram_telemetry_re().captures(line) {
         let used_mb = c.get(1)?.as_str().parse::<u64>().ok()?;

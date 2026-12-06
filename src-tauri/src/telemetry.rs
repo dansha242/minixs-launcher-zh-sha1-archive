@@ -914,7 +914,10 @@ pub fn collect_session_exit_metrics(
             peak_vram_mb: rec.memory.peak_dedicated_vram_mb,
             min_vram_budget_mb: rec.memory.min_dxgi_budget_mb,
             peak_shared_vram_mb: rec.memory.peak_shared_vram_mb,
-            peak_ram_mb: rec.memory.peak_private_commit_mb,
+            peak_ram_mb: rec
+                .memory
+                .peak_private_commit_mb
+                .or(rec.memory.peak_working_set_mb),
             peak_ws_mb: rec.memory.peak_working_set_mb,
             exit_status: Some(classify_exit_status(
                 effective_exit_code,
@@ -950,7 +953,10 @@ pub fn collect_session_exit_metrics(
             peak_vram_mb: parsed.memory.peak_dedicated_vram_mb,
             min_vram_budget_mb: parsed.memory.min_dxgi_budget_mb,
             peak_shared_vram_mb: parsed.memory.peak_shared_vram_mb,
-            peak_ram_mb: parsed.memory.peak_private_commit_mb,
+            peak_ram_mb: parsed
+                .memory
+                .peak_private_commit_mb
+                .or(parsed.memory.peak_working_set_mb),
             peak_ws_mb: parsed.memory.peak_working_set_mb,
             exit_status: Some(classify_exit_status(
                 effective_exit_code,
@@ -4886,5 +4892,61 @@ mod tests {
         assert_eq!(pub_feed.reports[0].images.len(), 1);
         assert_eq!(pub_feed.reports[0].images[0].id, 12);
         assert_eq!(pub_feed.reports[0].images[0].url, "/tester/feedback/image/12");
+    }
+
+    #[test]
+    fn session_exit_metrics_populates_v2_larp_ram_ws_and_vram() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = dir.path().join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        let log_path = logs.join("minivi-play-20261206-080000-1234.log");
+        std::fs::write(
+            &log_path,
+            "\
+# version=v2026.12.06.04-test.4 console=series-x build=release switches: LARP_HW_RT=0
+INFO larp_gpu::host: the card's own: budget 11400 MB, in use 1420 MB
+INFO larp_gpu::host: 17.1 fps, 58.3 ms/frame (11.3 ms preparing: copies 0.0 ms 0.3 MB; 4.9 ms on the GPU; 0.0 ms copying back 0.0 MB), 7620 draws/frame; dropped per frame: 0 without a host pipeline (0 being made), 0 indirect executions; RAM 11903 MB (11.62 GiB), commit 26064 MB (25.45 GiB)
+INFO larp_gpu::host: the texture queue's room: 5315 MB in use - 120 MB free (90.0 % of a budget of 11400 MB): ok
+",
+        )
+        .unwrap();
+
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let metrics = collect_session_exit_metrics(
+            dir.path(),
+            None,
+            now.saturating_sub(120),
+            now,
+            Some(0),
+            false,
+            None,
+            None,
+        );
+        assert_eq!(metrics.peak_ws_mb, Some(11903));
+        assert_eq!(metrics.peak_ram_mb, Some(26064));
+        assert_eq!(metrics.peak_vram_mb, Some(5315));
+        assert_eq!(metrics.min_vram_budget_mb, Some(11400));
+
+        // Fallback: if only working-set RAM is logged (no commit line), peak_ram_mb falls back to peak_ws_mb
+        std::fs::write(
+            &log_path,
+            "INFO larp_gpu::host: 22.0 fps, 45.4 ms/frame, 6000 draws/frame; RAM 9800 MB (9.57 GiB)\n",
+        )
+        .unwrap();
+        let fallback_metrics = collect_session_exit_metrics(
+            dir.path(),
+            None,
+            now.saturating_sub(60),
+            now,
+            Some(0),
+            false,
+            None,
+            None,
+        );
+        assert_eq!(fallback_metrics.peak_ws_mb, Some(9800));
+        assert_eq!(fallback_metrics.peak_ram_mb, Some(9800));
     }
 }

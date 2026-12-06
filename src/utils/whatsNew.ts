@@ -187,8 +187,7 @@ export function parseWhatsNewBullets(
 }
 
 export const FALLBACK_LAUNCHER_HIGHLIGHTS: string[] = [
-  "Quick Report / Detailed Report composer + Screenshot attachments in QA & Feedback: drop, pick, or Ctrl+V paste up to 3 screenshots (auto-compressed to <= 1280px WebP/JPEG <= 250 KB) with clickable thumbnails and full-size lightbox viewer on report cards.",
-  "Zero-DM tester auto-claim: approved tester applications automatically claim and activate their invite key on startup, when opening QA & Feedback, or when clicking Refresh, showing a clean approval banner with 1-click Copy !verify Command and Copy Key buttons.",
-  "Tester-friendly prerelease pill: verified testers (or anyone enabling Hide prerelease warning banner for test builds) see a subtle, dismissible Tester Preview Build pill on -test.N builds instead of the red recall alert.",
-  "Added '+ Download another build...' to the Play bar active-build dropdown so jumping to Releases is always one click away, plus a clearer tooltip while the game is running.",
+  "Full MiniVI v2.0 memory & VRAM telemetry: accurately parses v2.0 RAM, private commit, and DXGI video memory lines so MiniVI Live and PortWatch Lab reports show real RAM/VRAM numbers instead of blanks.",
+  "Added 1-click '+ Direct mouse camera' preset chip in Advanced Environment Overrides when using a MiniVI v2.0 build so testers can enable direct mouse-look camera without typing overrides manually.",
+  "Updated the 10–12 GB GPU recommendation hint to reflect MiniVI v2.0's automatic 10–12 GB VRAM headroom management (3500 MB stream budget + texture aliasing).",
 ];

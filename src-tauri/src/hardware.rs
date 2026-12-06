@@ -473,7 +473,7 @@ pub fn recommend_settings(hw: &HardwareInfo) -> HardwareRecommendation {
             settings.ray_tracing = false;
             settings.ray_tracing_mode = "off".to_owned();
             notes.push(
-                "10-12 GB VRAM tier detected: Series X at native 1440p with full stock texture settings."
+                "10-12 GB VRAM tier detected: Series X at native 1440p recommended. MiniVI v2.0 automatically manages 10-12 GB VRAM headroom (safe 3500 MB DXGI stream budget + texture aliasing)."
                     .to_owned(),
             );
         }
@@ -1120,6 +1120,10 @@ mod tests {
         let rec = recommend_settings(&hw);
         assert!(hw.is_windows_10);
         assert!(rec.notes.iter().any(|n| n.contains("Agility SDK")));
+        assert!(
+            rec.notes.iter().any(|n| n.contains("3500 MB") && n.contains("10-12 GB VRAM headroom")),
+            "10-12 GB tier tip should mention automatic MiniVI v2.0 headroom management"
+        );
     }
 
     #[test]

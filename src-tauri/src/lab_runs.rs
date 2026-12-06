@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{launcher_data_dir, LaunchSettings};
 use crate::hardware::{classify_preset_slug, classify_rt_mode, HardwareInfo};
-use crate::logs::MIN_IN_WORLD_DRAWS;
+use crate::logs::{extract_vram_pair, MIN_IN_WORLD_DRAWS};
 use crate::screenshots::{read_png_dimensions, screenshots_dir};
 
 const MAX_STORED_LAB_RUNS: usize = 100;
@@ -368,9 +368,12 @@ pub fn parse_run_log(log_text: &str) -> ParsedRunLog {
     static DEDICATED_RE: OnceLock<Regex> = OnceLock::new();
     static BUDGET_RE: OnceLock<Regex> = OnceLock::new();
     static SHARED_RE: OnceLock<Regex> = OnceLock::new();
+    static SHARED_PROSE_OWN_RE: OnceLock<Regex> = OnceLock::new();
+    static SHARED_PROSE_USED_RE: OnceLock<Regex> = OnceLock::new();
     static PRIVATE_COMMIT_RE: OnceLock<Regex> = OnceLock::new();
     static WORKING_SET_RE: OnceLock<Regex> = OnceLock::new();
-    static CARD_CENSUS_RE: OnceLock<Regex> = OnceLock::new();
+    static LARP_RAM_RE: OnceLock<Regex> = OnceLock::new();
+    static LARP_COMMIT_RE: OnceLock<Regex> = OnceLock::new();
 
     let fps_re = FPS_RE.get_or_init(|| {
         Regex::new(r"(?i)\b(\d{1,4}(?:\.\d{1,2})?)\s*fps,").expect("valid fps regex")
@@ -401,15 +404,31 @@ pub fn parse_run_log(log_text: &str) -> ParsedRunLog {
         .get_or_init(|| Regex::new(r"(?i)\bbudget_mb\s*=\s*(\d+)\b").expect("valid budget_mb regex"));
     let shared_re = SHARED_RE
         .get_or_init(|| Regex::new(r"(?i)\bshared_mb\s*=\s*(\d+)\b").expect("valid shared_mb regex"));
+    let shared_prose_own_re = SHARED_PROSE_OWN_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\bthe PC's shared with the card:\s*budget\s+\d+\s*m(?:i)?b,\s*in\s+use\s+(\d+)\s*m(?:i)?b\b",
+        )
+        .expect("valid shared prose own regex")
+    });
+    let shared_prose_used_re = SHARED_PROSE_USED_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\b(\d+)\s*m(?:i)?b\s+of\s+the\s+PC's\s+(?:memory\s+shared\s+with\s+it|shared\s+memory)\b",
+        )
+        .expect("valid shared prose used regex")
+    });
     let private_commit_re = PRIVATE_COMMIT_RE.get_or_init(|| {
         Regex::new(r"(?i)\bprivate_commit_mb\s*=\s*(\d+)\b").expect("valid private_commit_mb regex")
     });
     let working_set_re = WORKING_SET_RE.get_or_init(|| {
         Regex::new(r"(?i)\bworking_set_mb\s*=\s*(\d+)\b").expect("valid working_set_mb regex")
     });
-    let card_census_re = CARD_CENSUS_RE.get_or_init(|| {
-        Regex::new(r"(?i)\bthe card(?::|\s+has)\s+(\d+)\s*m(?:i)?b\s+in\s+use\s+of\s+a\s+budget\s+of\s+(\d+)\s*m(?:i)?b\b")
-            .expect("valid card census regex")
+    // MiniVI v2.0 (`larp-gpu`) 5s frame-stats line:
+    // `...; RAM 11903 MB (11.62 GiB), commit 26064 MB (25.45 GiB)`
+    let larp_ram_re = LARP_RAM_RE.get_or_init(|| {
+        Regex::new(r"(?i)\bRAM\s+(\d+)\s*M(?:i)?B\b").expect("valid larp RAM regex")
+    });
+    let larp_commit_re = LARP_COMMIT_RE.get_or_init(|| {
+        Regex::new(r"(?i)\bcommit\s+(\d+)\s*M(?:i)?B\b").expect("valid larp commit regex")
     });
 
     let mut parsed = ParsedRunLog::default();
@@ -513,9 +532,10 @@ pub fn parse_run_log(log_text: &str) -> ParsedRunLog {
             }
         }
 
-        // Memory telemetry lines
+        // Memory telemetry lines (supports both MiniVI v1 structured key=val lines and
+        // MiniVI v2.0 `larp-gpu` frame-stats RAM/commit + prose video-memory lines).
         if let Some(ded) = extract_u64_kv(line, dedicated_re) {
-            if (64..=262_144).contains(&ded) {
+            if (16..=262_144).contains(&ded) {
                 parsed.memory.peak_dedicated_vram_mb = Some(
                     parsed
                         .memory
@@ -534,51 +554,60 @@ pub fn parse_run_log(log_text: &str) -> ParsedRunLog {
                 );
             }
         }
-        if let Some(cap) = card_census_re.captures(line) {
-            if let (Ok(used), Ok(bud)) = (cap[1].parse::<u64>(), cap[2].parse::<u64>()) {
-                if (64..=262_144).contains(&used) && (512..=262_144).contains(&bud) {
-                    parsed.memory.peak_dedicated_vram_mb = Some(
-                        parsed
-                            .memory
-                            .peak_dedicated_vram_mb
-                            .map_or(used, |cur| cur.max(used)),
-                    );
-                    parsed.memory.min_dxgi_budget_mb = Some(
-                        parsed
-                            .memory
-                            .min_dxgi_budget_mb
-                            .map_or(bud, |cur| cur.min(bud)),
-                    );
+        if let Some((used, bud)) = extract_vram_pair(line) {
+            parsed.memory.peak_dedicated_vram_mb = Some(
+                parsed
+                    .memory
+                    .peak_dedicated_vram_mb
+                    .map_or(used, |cur| cur.max(used)),
+            );
+            parsed.memory.min_dxgi_budget_mb = Some(
+                parsed
+                    .memory
+                    .min_dxgi_budget_mb
+                    .map_or(bud, |cur| cur.min(bud)),
+            );
+        }
+        if let Some(sh) = extract_u64_kv(line, shared_re)
+            .or_else(|| extract_u64_kv(line, shared_prose_own_re))
+            .or_else(|| extract_u64_kv(line, shared_prose_used_re))
+        {
+            if sh <= 524_288 {
+                parsed.memory.peak_shared_vram_mb = Some(
+                    parsed
+                        .memory
+                        .peak_shared_vram_mb
+                        .map_or(sh, |cur| cur.max(sh)),
+                );
+            }
+        }
+        if let Some(pc) = extract_u64_kv(line, private_commit_re)
+            .or_else(|| extract_u64_kv(line, larp_commit_re))
+        {
+            if (1..=1_048_576).contains(&pc) {
+                if parsed.memory.first_private_commit_mb.is_none() {
+                    parsed.memory.first_private_commit_mb = Some(pc);
                 }
+                parsed.memory.last_private_commit_mb = Some(pc);
+                parsed.memory.peak_private_commit_mb = Some(
+                    parsed
+                        .memory
+                        .peak_private_commit_mb
+                        .map_or(pc, |cur| cur.max(pc)),
+                );
             }
         }
-        if let Some(sh) = extract_u64_kv(line, shared_re) {
-            parsed.memory.peak_shared_vram_mb = Some(
-                parsed
-                    .memory
-                    .peak_shared_vram_mb
-                    .map_or(sh, |cur| cur.max(sh)),
-            );
-        }
-        if let Some(pc) = extract_u64_kv(line, private_commit_re) {
-            if parsed.memory.first_private_commit_mb.is_none() {
-                parsed.memory.first_private_commit_mb = Some(pc);
+        if let Some(ws) = extract_u64_kv(line, working_set_re)
+            .or_else(|| extract_u64_kv(line, larp_ram_re))
+        {
+            if (1..=1_048_576).contains(&ws) {
+                parsed.memory.peak_working_set_mb = Some(
+                    parsed
+                        .memory
+                        .peak_working_set_mb
+                        .map_or(ws, |cur| cur.max(ws)),
+                );
             }
-            parsed.memory.last_private_commit_mb = Some(pc);
-            parsed.memory.peak_private_commit_mb = Some(
-                parsed
-                    .memory
-                    .peak_private_commit_mb
-                    .map_or(pc, |cur| cur.max(pc)),
-            );
-        }
-        if let Some(ws) = extract_u64_kv(line, working_set_re) {
-            parsed.memory.peak_working_set_mb = Some(
-                parsed
-                    .memory
-                    .peak_working_set_mb
-                    .map_or(ws, |cur| cur.max(ws)),
-            );
         }
 
         // Stability counters
@@ -2776,5 +2805,58 @@ TimeInSeconds,MsBetweenPresents
         assert_eq!(updated.performance.avg_fps, pm_cfx.avg_fps);
         assert_eq!(updated.performance.p1_low_fps, pm_cfx.p1_low_fps);
         assert_eq!(updated.performance.sample_count, 400);
+    }
+
+    #[test]
+    fn parses_minivi_v2_larp_ram_commit_and_vram_lines_accurately() {
+        let v2_log = "\
+# version=v2026.12.06.04-test.4 console=series-x build=release switches: LARP_HW_RT=0
+INFO larp: starting commit 0a1b2c3d on 32 GB RAM host
+INFO larp_gpu::host: video memory as the system counts it, at start: the card's own: budget 11400 MB, in use 1420 MB, 5700 MB could still be reserved, 0 MB reserved; the PC's shared with the card: budget 16384 MB, in use 120 MB
+INFO larp_gpu::host: 18.4 fps, 54.3 ms/frame (10.1 ms preparing: copies 0.1 ms 0.4 MB; 4.2 ms on the GPU; 0.1 ms copying back 0.0 MB), 6940 draws/frame; dropped per frame: 0 without a host pipeline (0 being made), 0 indirect executions; RAM 10420 MB (10.18 GiB), commit 23100 MB (22.56 GiB)
+INFO larp_gpu::host: the texture queue's room: 5315 MB in use - 120 MB free in texture blocks + 320 MB kept for card copies of title buffers + 96 MB kept for render targets = 5611 MB against a line of 13877 MB (90.0 % of a budget of 15419 MB): ok
+INFO larp_gpu::host: 17.1 fps, 58.3 ms/frame (11.3 ms preparing: copies 0.0 ms 0.3 MB; 4.9 ms on the GPU; 0.0 ms copying back 0.0 MB), 7620 draws/frame; dropped per frame: 0 without a host pipeline (0 being made), 0 indirect executions; RAM 11903 MB (11.62 GiB), commit 26064 MB (25.45 GiB)
+INFO larp_gpu::host: the system changed the budget of the card's memory from 11400 MB to 10300 MB (frame 420); at the last look 8900 MB of the card's and 510 MB of the PC's shared memory were in use
+INFO larp_gpu::host: 19.2 fps, 52.1 ms/frame (9.8 ms preparing: copies 0.0 ms 0.2 MB; 4.1 ms on the GPU; 0.0 ms copying back 0.0 MB), 7100 draws/frame; dropped per frame: 0 without a host pipeline (0 being made), 0 indirect executions; RAM 11500 MB (11.23 GiB), commit 25200 MB (24.61 GiB)
+";
+        let p = parse_run_log(v2_log);
+        assert_eq!(p.header.version.as_deref(), Some("v2026.12.06.04-test.4"));
+        assert_eq!(p.performance.source, "log");
+        assert_eq!(p.performance.sample_count, 3);
+        assert_eq!(p.performance.min_fps, Some(17.1));
+        assert_eq!(p.performance.max_fps, Some(19.2));
+
+        // RAM & commit from v2.0 5s frame-stats lines (ignoring git commit hash / prose)
+        assert_eq!(p.memory.peak_working_set_mb, Some(11903));
+        assert_eq!(p.memory.first_private_commit_mb, Some(23100));
+        assert_eq!(p.memory.last_private_commit_mb, Some(25200));
+        assert_eq!(p.memory.peak_private_commit_mb, Some(26064));
+
+        // VRAM & DXGI budget across all 3 v2.0 video memory line formats:
+        // - the card's own: budget 11400 MB, in use 1420 MB (shared 120 MB)
+        // - the texture queue's room: 5315 MB in use ... budget of 15419 MB
+        // - changed the budget ... to 10300 MB ...; at the last look 8900 MB ... (shared 510 MB)
+        assert_eq!(p.memory.peak_dedicated_vram_mb, Some(8900));
+        assert_eq!(p.memory.min_dxgi_budget_mb, Some(10300));
+        assert_eq!(p.memory.peak_shared_vram_mb, Some(510));
+
+        // Individual VRAM line checks in isolation to verify each format parses on its own
+        let own_only = parse_run_log(
+            "INFO larp_gpu::host: the card's own: budget 7400 MB, in use 1850 MB\n",
+        );
+        assert_eq!(own_only.memory.peak_dedicated_vram_mb, Some(1850));
+        assert_eq!(own_only.memory.min_dxgi_budget_mb, Some(7400));
+
+        let tex_only = parse_run_log(
+            "INFO larp_gpu::host: the texture queue's room: 5315 MB in use - 120 MB free (90.0 % of a budget of 7120 MB): ok\n",
+        );
+        assert_eq!(tex_only.memory.peak_dedicated_vram_mb, Some(5315));
+        assert_eq!(tex_only.memory.min_dxgi_budget_mb, Some(7120));
+
+        let budget_change_only = parse_run_log(
+            "INFO larp_gpu::host: changed the budget of the card's memory from 8100 MB to 6950 MB (frame 88); at the last look 6120 MB of the card's\n",
+        );
+        assert_eq!(budget_change_only.memory.peak_dedicated_vram_mb, Some(6120));
+        assert_eq!(budget_change_only.memory.min_dxgi_budget_mb, Some(6950));
     }
 }
