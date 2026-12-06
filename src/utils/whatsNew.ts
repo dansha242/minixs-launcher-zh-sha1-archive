@@ -187,8 +187,7 @@ export function parseWhatsNewBullets(
 }
 
 export const FALLBACK_LAUNCHER_HIGHLIGHTS: string[] = [
-  "Switched the built-in telemetry, tester QA, and log-reporting API endpoint to https://api.minixs.dev (auto-migrating saved legacy workers.dev URLs) so users in China connect out of the box.",
-  "Fixed MiniVI v2.0 launch compatibility: explicitly passes VICTORY_HW_RT=0 / LARP_HW_RT=0 when Ray Tracing is Off, passes --res 1080p/900p/720p for Series S, routes both VICTORY_* and LARP_* cache/data directories, shows simultaneous Controller + Mouse & Keyboard support, and hides/tags v1-only flags.",
-  "Smarter recommended defaults for modern 8 GB GPUs (RTX 3060 Ti / 3070 / 4060 / 4060 Ti / 5060 / RX 7600+): recommends Series S at 1080p with Quality upscaling instead of lumping them with 6 GB or entry cards.",
-  "Added a 1-click Configure NVIDIA Shader Heap (2048 MB) helper in Setup & Preflight for NVIDIA GPUs on MiniVI v2.0 builds (with a Revert button running nv-profile --remove).",
+  "Zero-DM tester auto-claim: approved tester applications now automatically claim and activate their invite key on launcher startup or when opening QA & Feedback, unlocking MiniVI v2.0 pre-releases with a clean approval banner and 1-click Copy !verify Command / Copy Key buttons.",
+  "Softened prerelease notices for verified testers: -test.N pre-release builds now show a subtle blue Pre-release test build pill instead of the red recall / hold-off warning box (which remains reserved for actual recalled stable builds).",
+  "Includes all v0.1.52 improvements: China-accessible https://api.minixs.dev endpoint, MiniVI v2.0 settings/CLI compatibility, smarter modern 8 GB GPU recommendations, and the 1-click NVIDIA Shader Heap (2048 MB) preflight helper.",
 ];
