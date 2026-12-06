@@ -129,6 +129,7 @@ export interface LauncherConfig {
   tester_name?: string | null;
   tester_show_name_default?: boolean;
   tester_application_id?: number | null;
+  hide_prerelease_warning?: boolean;
 }
 
 export type CheckStatus = "ok" | "warning" | "missing" | "corrupt" | "optional";
@@ -601,19 +602,38 @@ export interface FeedbackLogChoice {
   exit_status: string;
 }
 
+export type TesterFeedbackReportMode = "quick" | "detailed";
+
+export interface TesterFeedbackImageInput {
+  data_base64: string;
+  content_type: string;
+  width: number;
+  height: number;
+}
+
+export interface TesterFeedbackImageRef {
+  id: number;
+  url: string;
+  width: number;
+  height: number;
+  bytes: number;
+}
+
 export interface TesterFeedbackInput {
   category: TesterFeedbackCategory;
-  severity: TesterFeedbackSeverity;
-  repro: TesterFeedbackRepro;
-  title: string;
+  severity?: TesterFeedbackSeverity;
+  repro?: TesterFeedbackRepro;
+  title?: string;
   details: string;
-  location: string | null;
+  report_mode?: TesterFeedbackReportMode;
+  location?: string | null;
   attach_log: boolean;
   show_name: boolean;
   remember_show_name: boolean;
   log_source_mode?: FeedbackLogSourceMode;
   selected_lab_run_id?: string | null;
   selected_log_path?: string | null;
+  images?: TesterFeedbackImageInput[];
 }
 
 export interface TesterFeedbackSubmitResult {
@@ -645,6 +665,7 @@ export interface TesterReportSummary {
   res?: string | null;
   rt_mode?: string | null;
   report_log_id: number | null;
+  images?: TesterFeedbackImageRef[];
 }
 
 export interface TesterMyReportsResult {
@@ -675,6 +696,7 @@ export interface PublicQaReportItem {
   rt_mode: string | null;
   fg_mode: string | null;
   avg_fps: number | null;
+  images?: TesterFeedbackImageRef[];
 }
 
 export interface PublicQaFeedResult {

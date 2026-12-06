@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -94,6 +94,7 @@ interface PlayViewProps {
   onDismissColdLaunchNotice: (version: string) => void;
   isVerifiedTester: boolean;
   onApplyForTester: () => void;
+  onSetHidePrereleaseWarning?: (hide: boolean) => void;
 }
 
 const FLUXER_COMMUNITY_URL = "https://fluxer.gg/uEV5HznW";
@@ -167,8 +168,10 @@ export function PlayView({
   onDismissColdLaunchNotice,
   isVerifiedTester,
   onApplyForTester,
+  onSetHidePrereleaseWarning,
 }: PlayViewProps) {
   const [paneMode, setPaneMode] = useState<"releases" | "source">("releases");
+  const releasesPaneRef = useRef<HTMLElement | null>(null);
   const [selectedTag, setSelectedTag] = useState<string>("");
   const [buildProfile, setBuildProfile] = useState<"release" | "diag">("release");
   const [showMiniViNotes, setShowMiniViNotes] = useState(false);
@@ -177,6 +180,7 @@ export function PlayView({
   const [buildsExpanded, setBuildsExpanded] = useState(false);
   const [versionPickerOpen, setVersionPickerOpen] = useState(false);
   const [dismissedV2Notice, setDismissedV2Notice] = useState(false);
+  const [dismissedTesterPill, setDismissedTesterPill] = useState(false);
   const [dismissedColdNoticeFor, setDismissedColdNoticeFor] = useState<string | null>(null);
   const [dontShowColdForVersion, setDontShowColdForVersion] = useState(false);
   const [dismissedCommitWarn, setDismissedCommitWarn] = useState(false);
@@ -272,10 +276,11 @@ export function PlayView({
     activeBuild != null &&
     (isTestPrereleaseTag(activeBuild.version) || Boolean(installedActiveRelease?.prerelease));
 
+  const suppressPrereleaseWarning = isVerifiedTester || Boolean(config.hide_prerelease_warning);
   const activeBuildWarningText = activeShaWarning ?? installedActiveRelease?.warning ?? null;
   const isActiveBuildWarnedOrPrerelease =
     activeBuild != null &&
-    !(isVerifiedTester && isActiveTestPrerelease) &&
+    !(suppressPrereleaseWarning && isActiveTestPrerelease) &&
     (Boolean(activeBuildWarningText) || Boolean(installedActiveRelease?.prerelease));
 
   const launcherSelfWarning =
@@ -836,8 +841,28 @@ export function PlayView({
               <span className={`dot ${st.dot}`} />
               <span>{st.label}</span>
             </span>
-            {isVerifiedTester && isActiveTestPrerelease && (
-              <span className="lab-badge accent">Pre-release test build</span>
+            {suppressPrereleaseWarning && isActiveTestPrerelease && !dismissedTesterPill && (
+              <span className="lab-badge accent" style={{ gap: 5 }}>
+                <span>Tester Preview Build</span>
+                <button
+                  type="button"
+                  onClick={() => setDismissedTesterPill(true)}
+                  title="Dismiss pill"
+                  aria-label="Dismiss Tester Preview Build pill"
+                  style={{
+                    background: "none",
+                    border: "none",
+                    color: "inherit",
+                    padding: 0,
+                    cursor: "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    opacity: 0.8,
+                  }}
+                >
+                  <X size={10} />
+                </button>
+              </span>
             )}
           </div>
           <button
@@ -948,8 +973,25 @@ export function PlayView({
             className="select mono"
             style={{ minWidth: 190 }}
             value={config.active_build_id ?? ""}
-            onChange={(e) => onSelectBuild(e.target.value)}
-            disabled={config.builds.length === 0 || isBusy}
+            onChange={(e) => {
+              if (e.target.value === "__download_another__") {
+                setPaneMode("releases");
+                setVersionPickerOpen(true);
+                window.requestAnimationFrame(() => {
+                  releasesPaneRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+                });
+                return;
+              }
+              if (e.target.value) {
+                onSelectBuild(e.target.value);
+              }
+            }}
+            disabled={isBusy}
+            title={
+              isBusy
+                ? "Stop the running game or task before switching MiniVI builds"
+                : "Switch installed MiniVI build or choose '+ Download another build...'"
+            }
           >
             {config.builds.length === 0 ? (
               <option value="">No build selected</option>
@@ -960,6 +1002,7 @@ export function PlayView({
                 </option>
               ))
             )}
+            <option value="__download_another__">+ Download another build...</option>
           </select>
 
           <select
@@ -1189,16 +1232,28 @@ export function PlayView({
                   "Pre-release builds are not recommended for regular play and may contain regressions."}
               </span>
             </div>
-            {recommendedRelease && recommendedRelease.tag_name !== activeBuild.version && (
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={isBusy || buildProgress != null}
-                onClick={handleSwitchToRecommended}
-              >
-                Switch to Recommended ({recommendedRelease.tag_name})
-              </button>
-            )}
+            <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+              {isActiveTestPrerelease && onSetHidePrereleaseWarning && (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => onSetHidePrereleaseWarning(true)}
+                  title="Hide prerelease caution banners for -test.N builds (can be re-enabled in Settings)"
+                >
+                  Hide for test builds
+                </button>
+              )}
+              {recommendedRelease && recommendedRelease.tag_name !== activeBuild.version && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={isBusy || buildProgress != null}
+                  onClick={handleSwitchToRecommended}
+                >
+                  Switch to Recommended ({recommendedRelease.tag_name})
+                </button>
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -1216,7 +1271,7 @@ export function PlayView({
       {/* Split Lower Workspace: Releases/Source (Left) + Preflight & Local Builds (Right) */}
       <div className="play-split">
         {/* Left Pane: MiniVI Releases & Source Builder */}
-        <section className="play-pane">
+        <section className="play-pane" ref={releasesPaneRef}>
           <div className="pane-head">
             <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
               <h2 className="pane-title">Releases</h2>
@@ -1427,7 +1482,7 @@ export function PlayView({
                     </div>
                   )}
 
-                  {isVerifiedTester &&
+                  {suppressPrereleaseWarning &&
                   (activeRelease.prerelease || isTestPrereleaseTag(activeRelease.tag_name)) ? (
                     <div
                       style={{
@@ -1437,7 +1492,7 @@ export function PlayView({
                         flexWrap: "wrap",
                       }}
                     >
-                      <span className="lab-badge accent">Pre-release test build</span>
+                      <span className="lab-badge accent">Tester Preview Build</span>
                       <span style={{ color: "var(--text-muted)", fontSize: 11.5 }}>
                         Early-access test build for verified testers.
                       </span>

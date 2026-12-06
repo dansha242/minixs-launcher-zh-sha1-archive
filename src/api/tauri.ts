@@ -221,6 +221,8 @@ export const api = {
   clearTesterKey: () => invoke<LauncherConfig>("clear_tester_key"),
   setTesterShowNameDefault: (showName: boolean) =>
     invoke<LauncherConfig>("set_tester_show_name_default", { showName }),
+  setHidePrereleaseWarning: (hide: boolean) =>
+    invoke<LauncherConfig>("set_hide_prerelease_warning", { hide }),
   updateTesterName: (name: string) =>
     invoke<LauncherConfig>("update_tester_name", { name }),
   submitTesterApplication: (input: TesterApplicationInput) =>

@@ -4226,3 +4226,239 @@ body,
   gap: 8px;
   flex-wrap: wrap;
 }
+
+/* Quick Report category pills, screenshot dropzone, card thumbnails & lightbox */
+.qa-quick-cats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.qa-quick-cat-pill {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-control);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.qa-quick-cat-pill:hover {
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+
+.qa-quick-cat-pill.active {
+  border-color: var(--accent);
+  background: rgba(59, 130, 246, 0.18);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.qa-shot-dropzone {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 7px;
+  border: 1px dashed var(--border-strong);
+  background: rgba(255, 255, 255, 0.015);
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.qa-shot-dropzone.active {
+  border-color: var(--accent);
+  background: rgba(59, 130, 246, 0.1);
+}
+
+.qa-shot-dropzone-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.qa-shot-dropzone-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.qa-shot-preview-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.qa-shot-preview-item {
+  position: relative;
+  width: 128px;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--bg-console);
+}
+
+.qa-shot-preview-img {
+  display: block;
+  width: 100%;
+  height: 74px;
+  object-fit: cover;
+}
+
+.qa-shot-preview-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 3px 6px;
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.qa-shot-remove-btn {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(0, 0, 0, 0.72);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.qa-shot-remove-btn:hover {
+  background: var(--err);
+  border-color: var(--err);
+}
+
+.qa-card-thumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding: 0 14px 10px;
+}
+
+.qa-card-thumb-btn {
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  overflow: hidden;
+  background: var(--bg-console);
+  cursor: zoom-in;
+  width: 84px;
+  height: 50px;
+  transition: border-color 120ms ease, transform 120ms ease;
+}
+
+.qa-card-thumb-btn:hover {
+  border-color: var(--accent);
+  transform: translateY(-1px);
+}
+
+.qa-card-thumb-btn img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.qa-lightbox-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: rgba(0, 0, 0, 0.8);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.qa-lightbox-dialog {
+  max-width: min(92vw, 1180px);
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  overflow: hidden;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+}
+
+.qa-lightbox-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.qa-lightbox-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+
+.qa-lightbox-stage {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #0b0e14;
+  padding: 12px;
+  min-width: 320px;
+  min-height: 220px;
+}
+
+.qa-lightbox-img {
+  display: block;
+  max-width: min(86vw, 1120px);
+  max-height: 76vh;
+  object-fit: contain;
+  border-radius: 4px;
+}
+
+.qa-lightbox-nav {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(15, 23, 42, 0.78);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.qa-lightbox-nav:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.qa-lightbox-nav.prev {
+  left: 14px;
+}
+
+.qa-lightbox-nav.next {
+  right: 14px;
+}

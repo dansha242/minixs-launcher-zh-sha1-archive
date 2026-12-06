@@ -616,7 +616,7 @@ export default function App() {
           setClaimedApproval({ key: res.claim.key, testerName });
           setCopiedClaimKind(null);
           refreshReleases();
-          showToast(`Approved! MiniVI v2.0 tester access activated for ${testerName}.`);
+          showToast("Your tester access was approved and activated automatically!");
         } else if (opts?.manual) {
           const st = (res.claim.status || "").toLowerCase();
           if (st === "pending") {
@@ -1474,6 +1474,15 @@ export default function App() {
                 setAutoOpenTesterApp(true);
                 setActiveTab("tester");
               }}
+              onSetHidePrereleaseWarning={async (hide) => {
+                const config = await api.setHidePrereleaseWarning(hide);
+                setState((prev) => (prev ? { ...prev, config } : prev));
+                showToast(
+                  hide
+                    ? "Prerelease warning banner hidden for test builds."
+                    : "Prerelease warning banner re-enabled."
+                );
+              }}
             />
           )}
 
@@ -1520,6 +1529,16 @@ export default function App() {
                   enabled
                     ? "Launcher will auto-update on startup when new versions release."
                     : "Launcher will notify you when updates are available."
+                );
+              }}
+              hidePrereleaseWarning={Boolean(state.config.hide_prerelease_warning)}
+              onToggleHidePrereleaseWarning={async (hide) => {
+                const config = await api.setHidePrereleaseWarning(hide);
+                setState((prev) => (prev ? { ...prev, config } : prev));
+                showToast(
+                  hide
+                    ? "Prerelease warning banner hidden for test builds."
+                    : "Prerelease warning banner re-enabled."
                 );
               }}
               autoSendReports={state.config.auto_send_reports}
@@ -1823,6 +1842,7 @@ export default function App() {
             <TesterFeedbackView
               testerName={testerName}
               testerShowNameDefault={Boolean(state.config.tester_show_name_default)}
+              telemetryEndpointUrl={state.config.telemetry_endpoint_url}
               appliedApplicationId={state.config.tester_application_id ?? null}
               autoOpenApplication={autoOpenTesterApp}
               onConsumeAutoOpenApplication={() => setAutoOpenTesterApp(false)}

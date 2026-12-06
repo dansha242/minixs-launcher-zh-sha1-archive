@@ -4,9 +4,11 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   FileText,
   FolderOpen,
+  Image as ImageIcon,
   KeyRound,
   LogOut,
   MessageSquare,
@@ -15,10 +17,17 @@ import {
   RefreshCw,
   Send,
   ShieldCheck,
+  Upload,
   UserPlus,
   X,
 } from "lucide-react";
 
+import {
+  compressFeedbackScreenshot,
+  MAX_FEEDBACK_IMAGES,
+  resolveFeedbackImageUrl,
+  type CompressedFeedbackImage,
+} from "../utils/imageCompress";
 import type {
   FeedbackLogChoice,
   FeedbackLogSourceMode,
@@ -30,7 +39,9 @@ import type {
   TesterApplicationInput,
   TesterApplicationResult,
   TesterFeedbackCategory,
+  TesterFeedbackImageRef,
   TesterFeedbackInput,
+  TesterFeedbackReportMode,
   TesterFeedbackRepro,
   TesterFeedbackSeverity,
   TesterFeedbackSubmitResult,
@@ -42,6 +53,7 @@ import type {
 interface TesterFeedbackViewProps {
   testerName: string | null;
   testerShowNameDefault: boolean;
+  telemetryEndpointUrl?: string | null;
   appliedApplicationId: number | null;
   autoOpenApplication: boolean;
   onConsumeAutoOpenApplication: () => void;
@@ -65,6 +77,13 @@ interface TesterFeedbackViewProps {
 }
 
 type FeedFilter = "all" | "open" | "triaged" | "fixed" | "mine";
+
+const QUICK_CATEGORIES: { value: TesterFeedbackCategory; label: string }[] = [
+  { value: "crash", label: "Bug / Crash" },
+  { value: "perf", label: "Stutter / FPS" },
+  { value: "visual", label: "Visual / Graphics" },
+  { value: "suggestion", label: "Idea / Feedback" },
+];
 
 const CATEGORIES: { value: TesterFeedbackCategory; label: string }[] = [
   { value: "crash", label: "Crash / Hang" },
@@ -173,9 +192,13 @@ interface UnifiedFeedCard {
   rt_mode: string | null;
   avg_fps: number | null;
   report_log_id: number | null;
+  images: TesterFeedbackImageRef[];
 }
 
-function normalizePublicItem(r: PublicQaReportItem): UnifiedFeedCard {
+function normalizePublicItem(
+  r: PublicQaReportItem,
+  telemetryEndpointUrl?: string | null
+): UnifiedFeedCard {
   return {
     id: r.id,
     received_at: r.received_at,
@@ -196,10 +219,18 @@ function normalizePublicItem(r: PublicQaReportItem): UnifiedFeedCard {
     rt_mode: r.rt_mode,
     avg_fps: r.avg_fps,
     report_log_id: null,
+    images: (r.images ?? []).map((img) => ({
+      ...img,
+      url: resolveFeedbackImageUrl(img.url, telemetryEndpointUrl),
+    })),
   };
 }
 
-function normalizeMyReportItem(r: TesterReportSummary, testerName: string): UnifiedFeedCard {
+function normalizeMyReportItem(
+  r: TesterReportSummary,
+  testerName: string,
+  telemetryEndpointUrl?: string | null
+): UnifiedFeedCard {
   return {
     id: r.id,
     received_at: r.received_at,
@@ -220,12 +251,17 @@ function normalizeMyReportItem(r: TesterReportSummary, testerName: string): Unif
     rt_mode: r.rt_mode ?? null,
     avg_fps: null,
     report_log_id: r.report_log_id,
+    images: (r.images ?? []).map((img) => ({
+      ...img,
+      url: resolveFeedbackImageUrl(img.url, telemetryEndpointUrl),
+    })),
   };
 }
 
 export function TesterFeedbackView({
   testerName,
   testerShowNameDefault,
+  telemetryEndpointUrl,
   appliedApplicationId,
   autoOpenApplication,
   onConsumeAutoOpenApplication,
@@ -275,14 +311,53 @@ export function TesterFeedbackView({
 
   // Composer state (collapsible; shown when verified tester clicks "+ New Report")
   const [composerOpen, setComposerOpen] = useState(false);
+  const [reportMode, setReportMode] = useState<TesterFeedbackReportMode>("quick");
   const [category, setCategory] = useState<TesterFeedbackCategory>("crash");
   const [severity, setSeverity] = useState<TesterFeedbackSeverity>("medium");
   const [repro, setRepro] = useState<TesterFeedbackRepro>("sometimes");
   const [title, setTitle] = useState("");
   const [location, setLocation] = useState("");
   const [details, setDetails] = useState("");
+  const [quickAttachLatestLog, setQuickAttachLatestLog] = useState<boolean>(true);
   const [showName, setShowName] = useState<boolean>(testerShowNameDefault);
   const [rememberShowName, setRememberShowName] = useState<boolean>(false);
+
+  // Screenshot attachment state (up to 3 compressed WebP/JPEG images <= 250 KB)
+  const [attachedImages, setAttachedImages] = useState<CompressedFeedbackImage[]>([]);
+  const [compressingImages, setCompressingImages] = useState(false);
+  const [imageError, setImageError] = useState<string | null>(null);
+  const [dropActive, setDropActive] = useState(false);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Lightbox modal state for full-size report screenshot viewing
+  const [lightbox, setLightbox] = useState<{
+    images: TesterFeedbackImageRef[];
+    index: number;
+    title: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!lightbox) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setLightbox(null);
+      } else if (e.key === "ArrowLeft") {
+        setLightbox((prev) =>
+          prev && prev.images.length > 1
+            ? { ...prev, index: (prev.index - 1 + prev.images.length) % prev.images.length }
+            : prev
+        );
+      } else if (e.key === "ArrowRight") {
+        setLightbox((prev) =>
+          prev && prev.images.length > 1
+            ? { ...prev, index: (prev.index + 1) % prev.images.length }
+            : prev
+        );
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [lightbox]);
 
   // Selectable Run / Log attachment state
   const [logChoices, setLogChoices] = useState<FeedbackLogChoice[]>([]);
@@ -514,6 +589,57 @@ export function TesterFeedbackView({
     }
   };
 
+  const handleAddScreenshotFiles = async (rawFiles: FileList | File[]) => {
+    const files = Array.from(rawFiles).filter((f) => f.type.startsWith("image/"));
+    if (files.length === 0) {
+      setImageError("Please choose or paste PNG, JPEG, or WebP screenshot images.");
+      return;
+    }
+    const remaining = MAX_FEEDBACK_IMAGES - attachedImages.length;
+    if (remaining <= 0) {
+      setImageError(`You can attach up to ${MAX_FEEDBACK_IMAGES} screenshots per report.`);
+      return;
+    }
+    const slice = files.slice(0, remaining);
+    setCompressingImages(true);
+    setImageError(null);
+    const added: CompressedFeedbackImage[] = [];
+    const errs: string[] = [];
+    for (const file of slice) {
+      try {
+        const compressed = await compressFeedbackScreenshot(file, file.name || "pasted-screenshot.png");
+        added.push(compressed);
+      } catch (err) {
+        errs.push(err instanceof Error ? err.message : String(err));
+      }
+    }
+    if (added.length > 0) {
+      setAttachedImages((prev) => [...prev, ...added].slice(0, MAX_FEEDBACK_IMAGES));
+    }
+    if (files.length > remaining) {
+      errs.push(`Only the first ${remaining} image${remaining === 1 ? "" : "s"} were added (max ${MAX_FEEDBACK_IMAGES}).`);
+    }
+    if (errs.length > 0) {
+      setImageError(errs.join(" "));
+    }
+    setCompressingImages(false);
+  };
+
+  const handleComposerPaste = (e: React.ClipboardEvent) => {
+    const items = Array.from(e.clipboardData?.items ?? []);
+    const imageFiles: File[] = [];
+    for (const item of items) {
+      if (item.kind === "file" && item.type.startsWith("image/")) {
+        const f = item.getAsFile();
+        if (f) imageFiles.push(f);
+      }
+    }
+    if (imageFiles.length > 0) {
+      e.preventDefault();
+      void handleAddScreenshotFiles(imageFiles);
+    }
+  };
+
   const handleBrowseLogFile = async () => {
     const picked = await onPickLogFile();
     if (!picked) return;
@@ -527,13 +653,17 @@ export function TesterFeedbackView({
 
   const titleTrimmed = title.trim();
   const detailsTrimmed = details.trim();
+  const isQuickMode = reportMode === "quick";
   const canSubmit =
     Boolean(testerName) &&
     !submitting &&
-    titleTrimmed.length >= 3 &&
-    titleTrimmed.length <= 140 &&
-    detailsTrimmed.length >= 10 &&
-    detailsTrimmed.length <= 4000;
+    !compressingImages &&
+    (isQuickMode
+      ? detailsTrimmed.length >= 4 && detailsTrimmed.length <= 4000
+      : titleTrimmed.length >= 3 &&
+        titleTrimmed.length <= 140 &&
+        detailsTrimmed.length >= 10 &&
+        detailsTrimmed.length <= 4000);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -546,7 +676,9 @@ export function TesterFeedbackView({
     let selected_lab_run_id: string | null = null;
     let selected_log_path: string | null = null;
 
-    if (selectedLogOption === "latest") {
+    if (isQuickMode) {
+      log_source_mode = quickAttachLatestLog ? "latest" : "none";
+    } else if (selectedLogOption === "latest") {
       log_source_mode = "latest";
     } else if (selectedLogOption === "custom" && customLogPath) {
       log_source_mode = "log_file";
@@ -561,20 +693,29 @@ export function TesterFeedbackView({
       }
     }
 
+    const imagePayload = attachedImages.map((img) => ({
+      data_base64: img.data_base64,
+      content_type: img.content_type,
+      width: img.width,
+      height: img.height,
+    }));
+
     try {
       const res = await onSubmitFeedback({
+        report_mode: reportMode,
         category,
-        severity,
-        repro,
-        title: titleTrimmed,
+        severity: isQuickMode ? "medium" : severity,
+        repro: isQuickMode ? "sometimes" : repro,
+        title: isQuickMode ? "" : titleTrimmed,
         details: detailsTrimmed,
-        location: location.trim() ? location.trim().slice(0, 140) : null,
+        location: isQuickMode ? null : location.trim() ? location.trim().slice(0, 140) : null,
         attach_log: log_source_mode !== "none",
         show_name: showName,
         remember_show_name: rememberShowName,
         log_source_mode,
         selected_lab_run_id,
         selected_log_path,
+        images: imagePayload,
       });
       if (res.ok) {
         if (rememberShowName) {
@@ -584,6 +725,8 @@ export function TesterFeedbackView({
         setTitle("");
         setLocation("");
         setDetails("");
+        setAttachedImages([]);
+        setImageError(null);
         setRememberShowName(false);
         loadPublicFeed();
         if (filter === "mine") {
@@ -623,12 +766,12 @@ export function TesterFeedbackView({
 
   const visibleCards: UnifiedFeedCard[] = useMemo(() => {
     if (filter === "mine" && testerName) {
-      return myReports.map((r) => normalizeMyReportItem(r, testerName));
+      return myReports.map((r) => normalizeMyReportItem(r, testerName, telemetryEndpointUrl));
     }
-    const base = publicReports.map(normalizePublicItem);
+    const base = publicReports.map((r) => normalizePublicItem(r, telemetryEndpointUrl));
     if (filter === "all") return base;
     return base.filter((r) => r.status.toLowerCase() === filter);
-  }, [filter, myReports, publicReports, testerName]);
+  }, [filter, myReports, publicReports, testerName, telemetryEndpointUrl]);
 
   const vramGb = Math.round(hardware.gpu.vram_mb / 1024);
 
@@ -1023,11 +1166,38 @@ export function TesterFeedbackView({
 
       {/* Collapsible New Report Composer (Verified Testers Only) */}
       {testerName && composerOpen && (
-        <section className="qa-composer-card">
+        <section className="qa-composer-card" onPaste={handleComposerPaste}>
           <div className="qa-composer-head">
-            <h2>New Feedback Report</h2>
+            <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+              <h2>New Feedback Report</h2>
+              <div className="seg" role="tablist" aria-label="Feedback composer mode">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={isQuickMode}
+                  className={isQuickMode ? "active" : ""}
+                  onClick={() => {
+                    setReportMode("quick");
+                    if (!QUICK_CATEGORIES.some((c) => c.value === category)) {
+                      setCategory("crash");
+                    }
+                  }}
+                >
+                  Quick Report
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={!isQuickMode}
+                  className={!isQuickMode ? "active" : ""}
+                  onClick={() => setReportMode("detailed")}
+                >
+                  Detailed Report
+                </button>
+              </div>
+            </div>
             <span className="qa-composer-meta mono">
-              {selectedChoiceObj
+              {!isQuickMode && selectedChoiceObj
                 ? `${selectedChoiceObj.minivi_version ?? activeBuildVersion ?? "MiniVI"} · ${
                     selectedChoiceObj.res ?? effectiveResLabel(settings)
                   } · ${formatRtShort(selectedChoiceObj.rt_mode) ?? effectiveRtLabel(settings)}`
@@ -1038,175 +1208,344 @@ export function TesterFeedbackView({
           </div>
 
           <form className="qa-composer-form" onSubmit={handleSubmit}>
-            <div className="qa-grid-3">
-              <label className="qa-field">
-                <span className="qa-field-label">Category</span>
-                <select
-                  className="select qa-control"
-                  value={category}
-                  onChange={(e) => setCategory(e.target.value as TesterFeedbackCategory)}
-                >
-                  {CATEGORIES.map((c) => (
-                    <option key={c.value} value={c.value}>
-                      {c.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
+            {isQuickMode ? (
+              <>
+                <div className="qa-field">
+                  <span className="qa-field-label">Category</span>
+                  <div className="qa-quick-cats" role="radiogroup" aria-label="Quick report category">
+                    {QUICK_CATEGORIES.map((c) => (
+                      <button
+                        key={c.value}
+                        type="button"
+                        role="radio"
+                        aria-checked={category === c.value}
+                        className={`qa-quick-cat-pill ${category === c.value ? "active" : ""}`}
+                        onClick={() => setCategory(c.value)}
+                      >
+                        {c.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
 
-              <label className="qa-field">
-                <span className="qa-field-label">Severity</span>
-                <select
-                  className="select qa-control"
-                  value={severity}
-                  onChange={(e) => setSeverity(e.target.value as TesterFeedbackSeverity)}
-                >
-                  {SEVERITIES.map((s) => (
-                    <option key={s.value} value={s.value}>
-                      {s.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="qa-field">
-                <span className="qa-field-label">Reproducibility</span>
-                <select
-                  className="select qa-control"
-                  value={repro}
-                  onChange={(e) => setRepro(e.target.value as TesterFeedbackRepro)}
-                >
-                  {REPROS.map((r) => (
-                    <option key={r.value} value={r.value}>
-                      {r.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-
-            <div className="qa-grid-2">
-              <label className="qa-field">
-                <span className="field-label-row">
-                  <span className="qa-field-label">Title</span>
-                  <span className="tester-char-count mono">{titleTrimmed.length}/140</span>
-                </span>
-                <input
-                  type="text"
-                  className="input qa-control"
-                  maxLength={140}
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder="Short summary of the issue or suggestion (3–140 chars)"
-                  required
-                />
-              </label>
-
-              <label className="qa-field">
-                <span className="field-label-row">
-                  <span className="qa-field-label">Scene / Area (optional)</span>
-                  <span className="tester-char-count mono">{location.trim().length}/140</span>
-                </span>
-                <input
-                  type="text"
-                  className="input qa-control"
-                  maxLength={140}
-                  value={location}
-                  onChange={(e) => setLocation(e.target.value)}
-                  placeholder="e.g. Intro interior / highway / menu"
-                />
-              </label>
-            </div>
-
-            <label className="qa-field">
-              <span className="field-label-row">
-                <span className="qa-field-label">Details &amp; Steps to Reproduce</span>
-                <span className="tester-char-count mono">{detailsTrimmed.length}/4000</span>
-              </span>
-              <textarea
-                className="qa-textarea"
-                rows={4}
-                maxLength={4000}
-                value={details}
-                onChange={(e) => setDetails(e.target.value)}
-                placeholder="What happened, what you expected, and steps to reproduce (10–4000 chars)..."
-                required
-              />
-            </label>
-
-            {/* Selectable Run / Log Attachment */}
-            <div className="qa-attach-box">
-              <div className="qa-attach-head">
-                <span className="qa-field-label" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                  <FileText size={13} />
-                  <span>Attached Run / Log</span>
-                </span>
-                <span className="qa-attach-hint">
-                  Attaches that run&apos;s metadata + sanitized log slice
-                </span>
-              </div>
-              <div className="qa-attach-controls">
-                <select
-                  aria-label="Attached run or log file"
-                  className="select qa-control mono"
-                  style={{ flex: 1, minWidth: 0 }}
-                  value={selectedLogOption}
-                  onChange={(e) => setSelectedLogOption(e.target.value)}
-                >
-                  <option value="none">No log attached</option>
-                  <option value="latest">
-                    Latest run
-                    {lastPerfCandidate
-                      ? ` (${lastPerfCandidate.minivi_version} · ${lastPerfCandidate.res}${
-                          lastPerfCandidate.avg_fps != null
-                            ? ` · ${lastPerfCandidate.avg_fps.toFixed(1)} fps`
-                            : ""
-                        } · ${lastPerfCandidate.exit_status})`
-                      : hasRecentLog
-                      ? " (most recent session / saved log)"
-                      : " (no recent log yet)"}
-                  </option>
-                  {customLogPath && (
-                    <option value="custom">Custom file: {baseFileName(customLogPath)}</option>
-                  )}
-                  {logChoices.length > 0 && (
-                    <optgroup label="Saved Runs & Play Logs (last 15)">
-                      {logChoices.map((c) => (
-                        <option key={c.id} value={c.id}>
+                <label className="qa-field">
+                  <span className="field-label-row">
+                    <span className="qa-field-label">What happened?</span>
+                    <span className="tester-char-count mono">
+                      {detailsTrimmed.length}/4000 · Ctrl+V pastes screenshots
+                    </span>
+                  </span>
+                  <textarea
+                    className="qa-textarea"
+                    rows={3}
+                    maxLength={4000}
+                    value={details}
+                    onChange={(e) => setDetails(e.target.value)}
+                    placeholder="Quick note on the bug, stutter, visual issue, or idea (min 4 chars) — title is generated automatically..."
+                    required
+                  />
+                </label>
+              </>
+            ) : (
+              <>
+                <div className="qa-grid-3">
+                  <label className="qa-field">
+                    <span className="qa-field-label">Category</span>
+                    <select
+                      className="select qa-control"
+                      value={category}
+                      onChange={(e) => setCategory(e.target.value as TesterFeedbackCategory)}
+                    >
+                      {CATEGORIES.map((c) => (
+                        <option key={c.value} value={c.value}>
                           {c.label}
                         </option>
                       ))}
-                    </optgroup>
-                  )}
-                </select>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={handleBrowseLogFile}
-                  title="Pick any .log or .txt file from disk"
-                >
-                  <FolderOpen size={13} />
-                  <span>Browse .log file...</span>
-                </button>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  disabled={loadingLogChoices}
-                  onClick={refreshLogChoices}
-                  title="Refresh saved runs & logs list"
-                  aria-label="Refresh saved runs and logs"
-                >
-                  <RefreshCw size={13} className={loadingLogChoices ? "spin" : undefined} />
-                </button>
-              </div>
-              <div className="tester-privacy-note">
-                <ShieldCheck size={12} />
-                <span>
-                  Hardware ({hardware.gpu.name} {vramGb} GB) is attached automatically. Local Windows
-                  paths, usernames, hostnames, emails, and invite keys are always scrubbed.
+                    </select>
+                  </label>
+
+                  <label className="qa-field">
+                    <span className="qa-field-label">Severity</span>
+                    <select
+                      className="select qa-control"
+                      value={severity}
+                      onChange={(e) => setSeverity(e.target.value as TesterFeedbackSeverity)}
+                    >
+                      {SEVERITIES.map((s) => (
+                        <option key={s.value} value={s.value}>
+                          {s.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="qa-field">
+                    <span className="qa-field-label">Reproducibility</span>
+                    <select
+                      className="select qa-control"
+                      value={repro}
+                      onChange={(e) => setRepro(e.target.value as TesterFeedbackRepro)}
+                    >
+                      {REPROS.map((r) => (
+                        <option key={r.value} value={r.value}>
+                          {r.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                <div className="qa-grid-2">
+                  <label className="qa-field">
+                    <span className="field-label-row">
+                      <span className="qa-field-label">Title</span>
+                      <span className="tester-char-count mono">{titleTrimmed.length}/140</span>
+                    </span>
+                    <input
+                      type="text"
+                      className="input qa-control"
+                      maxLength={140}
+                      value={title}
+                      onChange={(e) => setTitle(e.target.value)}
+                      placeholder="Short summary of the issue or suggestion (3–140 chars)"
+                      required
+                    />
+                  </label>
+
+                  <label className="qa-field">
+                    <span className="field-label-row">
+                      <span className="qa-field-label">Scene / Area (optional)</span>
+                      <span className="tester-char-count mono">{location.trim().length}/140</span>
+                    </span>
+                    <input
+                      type="text"
+                      className="input qa-control"
+                      maxLength={140}
+                      value={location}
+                      onChange={(e) => setLocation(e.target.value)}
+                      placeholder="e.g. Intro interior / highway / menu"
+                    />
+                  </label>
+                </div>
+
+                <label className="qa-field">
+                  <span className="field-label-row">
+                    <span className="qa-field-label">Details &amp; Steps to Reproduce</span>
+                    <span className="tester-char-count mono">{detailsTrimmed.length}/4000</span>
+                  </span>
+                  <textarea
+                    className="qa-textarea"
+                    rows={4}
+                    maxLength={4000}
+                    value={details}
+                    onChange={(e) => setDetails(e.target.value)}
+                    placeholder="What happened, what you expected, and steps to reproduce (10–4000 chars)..."
+                    required
+                  />
+                </label>
+              </>
+            )}
+
+            {/* Screenshot Dropzone / File Picker / Ctrl+V Paste (Quick & Detailed) */}
+            <div className="qa-attach-box">
+              <div className="qa-attach-head">
+                <span className="qa-field-label" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                  <ImageIcon size={13} />
+                  <span>
+                    Screenshots ({attachedImages.length}/{MAX_FEEDBACK_IMAGES})
+                  </span>
+                </span>
+                <span className="qa-attach-hint">
+                  Drop, pick, or paste (<span className="mono">Ctrl+V</span>) &mdash; auto-resized
+                  &le; 1280px WebP/JPEG (&le; 250 KB)
                 </span>
               </div>
+
+              <input
+                ref={imageInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                multiple
+                style={{ display: "none" }}
+                onChange={(e) => {
+                  if (e.target.files && e.target.files.length > 0) {
+                    void handleAddScreenshotFiles(e.target.files);
+                  }
+                  e.target.value = "";
+                }}
+              />
+
+              <div
+                className={`qa-shot-dropzone ${dropActive ? "active" : ""} ${
+                  attachedImages.length >= MAX_FEEDBACK_IMAGES ? "full" : ""
+                }`}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  if (attachedImages.length < MAX_FEEDBACK_IMAGES) setDropActive(true);
+                }}
+                onDragLeave={() => setDropActive(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDropActive(false);
+                  if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+                    void handleAddScreenshotFiles(e.dataTransfer.files);
+                  }
+                }}
+              >
+                <div className="qa-shot-dropzone-row">
+                  <span className="qa-shot-dropzone-copy">
+                    <Upload size={13} />
+                    <span>
+                      {compressingImages
+                        ? "Compressing screenshot..."
+                        : attachedImages.length >= MAX_FEEDBACK_IMAGES
+                        ? `Maximum ${MAX_FEEDBACK_IMAGES} screenshots attached`
+                        : "Drag screenshots here, press Ctrl+V anywhere in this form, or browse"}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ height: 26, padding: "0 10px", fontSize: 11.5 }}
+                    disabled={compressingImages || attachedImages.length >= MAX_FEEDBACK_IMAGES}
+                    onClick={() => imageInputRef.current?.click()}
+                  >
+                    Add Screenshot...
+                  </button>
+                </div>
+
+                {attachedImages.length > 0 && (
+                  <div className="qa-shot-preview-grid">
+                    {attachedImages.map((img) => (
+                      <div key={img.id} className="qa-shot-preview-item">
+                        <img
+                          src={img.previewUrl}
+                          alt={img.fileName}
+                          className="qa-shot-preview-img"
+                        />
+                        <div className="qa-shot-preview-meta mono">
+                          <span>
+                            {img.width}×{img.height}
+                          </span>
+                          <span>{Math.max(1, Math.round(img.decodedBytes / 1024))} KB</span>
+                        </div>
+                        <button
+                          type="button"
+                          className="qa-shot-remove-btn"
+                          title="Remove screenshot"
+                          aria-label={`Remove ${img.fileName}`}
+                          onClick={() =>
+                            setAttachedImages((prev) => prev.filter((x) => x.id !== img.id))
+                          }
+                        >
+                          <X size={11} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {imageError && (
+                <div className="tester-alert error" role="alert" style={{ marginTop: 4 }}>
+                  <AlertCircle size={13} />
+                  <span>{imageError}</span>
+                </div>
+              )}
             </div>
+
+            {/* Log Attachment: Compact checkbox in Quick mode, full picker in Detailed mode */}
+            {isQuickMode ? (
+              <div className="qa-visibility-box">
+                <label className="qa-check-row">
+                  <input
+                    type="checkbox"
+                    checked={quickAttachLatestLog}
+                    onChange={(e) => setQuickAttachLatestLog(e.target.checked)}
+                  />
+                  <span>
+                    <strong>Attach latest run log</strong>
+                    <span className="qa-check-sub">
+                      Automatically attaches your sanitized latest session log &amp; GPU specs (paths,
+                      usernames, and keys are scrubbed).
+                    </span>
+                  </span>
+                </label>
+              </div>
+            ) : (
+              <div className="qa-attach-box">
+                <div className="qa-attach-head">
+                  <span className="qa-field-label" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                    <FileText size={13} />
+                    <span>Attached Run / Log</span>
+                  </span>
+                  <span className="qa-attach-hint">
+                    Attaches that run&apos;s metadata + sanitized log slice
+                  </span>
+                </div>
+                <div className="qa-attach-controls">
+                  <select
+                    aria-label="Attached run or log file"
+                    className="select qa-control mono"
+                    style={{ flex: 1, minWidth: 0 }}
+                    value={selectedLogOption}
+                    onChange={(e) => setSelectedLogOption(e.target.value)}
+                  >
+                    <option value="none">No log attached</option>
+                    <option value="latest">
+                      Latest run
+                      {lastPerfCandidate
+                        ? ` (${lastPerfCandidate.minivi_version} · ${lastPerfCandidate.res}${
+                            lastPerfCandidate.avg_fps != null
+                              ? ` · ${lastPerfCandidate.avg_fps.toFixed(1)} fps`
+                              : ""
+                          } · ${lastPerfCandidate.exit_status})`
+                        : hasRecentLog
+                        ? " (most recent session / saved log)"
+                        : " (no recent log yet)"}
+                    </option>
+                    {customLogPath && (
+                      <option value="custom">Custom file: {baseFileName(customLogPath)}</option>
+                    )}
+                    {logChoices.length > 0 && (
+                      <optgroup label="Saved Runs & Play Logs (last 15)">
+                        {logChoices.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.label}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                  </select>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={handleBrowseLogFile}
+                    title="Pick any .log or .txt file from disk"
+                  >
+                    <FolderOpen size={13} />
+                    <span>Browse .log file...</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    disabled={loadingLogChoices}
+                    onClick={refreshLogChoices}
+                    title="Refresh saved runs & logs list"
+                    aria-label="Refresh saved runs and logs"
+                  >
+                    <RefreshCw size={13} className={loadingLogChoices ? "spin" : undefined} />
+                  </button>
+                </div>
+                <div className="tester-privacy-note">
+                  <ShieldCheck size={12} />
+                  <span>
+                    Hardware ({hardware.gpu.name} {vramGb} GB) is attached automatically. Local Windows
+                    paths, usernames, hostnames, emails, and invite keys are always scrubbed.
+                  </span>
+                </div>
+              </div>
+            )}
 
             {/* Anonymous-by-default Name Visibility Controls */}
             <div className="qa-visibility-box">
@@ -1273,15 +1612,23 @@ export function TesterFeedbackView({
 
             <div className="tester-form-actions">
               <span className="tester-validation-hint">
-                {titleTrimmed.length > 0 && titleTrimmed.length < 3
+                {!isQuickMode && titleTrimmed.length > 0 && titleTrimmed.length < 3
                   ? "Title needs at least 3 characters."
-                  : detailsTrimmed.length > 0 && detailsTrimmed.length < 10
+                  : isQuickMode && detailsTrimmed.length > 0 && detailsTrimmed.length < 4
+                  ? "Message needs at least 4 characters."
+                  : !isQuickMode && detailsTrimmed.length > 0 && detailsTrimmed.length < 10
                   ? "Details need at least 10 characters."
                   : `Public author: ${showName ? testerName : "Verified Tester (anonymous)"}`}
               </span>
               <button type="submit" className="btn btn-primary" disabled={!canSubmit}>
                 <Send size={13} />
-                <span>{submitting ? "Submitting..." : "Submit Report"}</span>
+                <span>
+                  {submitting
+                    ? "Submitting..."
+                    : isQuickMode
+                    ? "Send Quick Report"
+                    : "Submit Report"}
+                </span>
               </button>
             </div>
           </form>
@@ -1336,6 +1683,9 @@ export function TesterFeedbackView({
             className="btn"
             disabled={loadingFeed}
             onClick={() => {
+              if (!testerName && onCheckTesterClaim) {
+                void onCheckTesterClaim();
+              }
               if (filter === "mine") loadMyReports();
               else loadPublicFeed();
             }}
@@ -1401,9 +1751,41 @@ export function TesterFeedbackView({
                       {resRt && <span>· {resRt}</span>}
                       {card.avg_fps != null && <span>· {card.avg_fps.toFixed(1)} fps</span>}
                       {card.report_log_id != null && <span>· log #{card.report_log_id}</span>}
+                      {card.images.length > 0 && (
+                        <span>
+                          · {card.images.length} image{card.images.length === 1 ? "" : "s"}
+                        </span>
+                      )}
                       <span className="qa-card-time">{formatRelativeTime(card.received_at)}</span>
                     </div>
                   </button>
+
+                  {card.images.length > 0 && (
+                    <div className="qa-card-thumbs" aria-label="Attached screenshots">
+                      {card.images.map((img, idx) => (
+                        <button
+                          key={img.id ?? idx}
+                          type="button"
+                          className="qa-card-thumb-btn"
+                          title={`View screenshot (${img.width}×${img.height})`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setLightbox({
+                              images: card.images,
+                              index: idx,
+                              title: `#${card.id} — ${card.title}`,
+                            });
+                          }}
+                        >
+                          <img
+                            src={img.url}
+                            alt={`Report #${card.id} screenshot ${idx + 1}`}
+                            loading="lazy"
+                          />
+                        </button>
+                      ))}
+                    </div>
+                  )}
 
                   {card.admin_note && card.admin_note.trim() !== "" && (
                     <div className="qa-dev-note">
@@ -1436,6 +1818,81 @@ export function TesterFeedbackView({
           </div>
         )}
       </section>
+
+      {/* Full-size Screenshot Lightbox Modal */}
+      {lightbox && lightbox.images[lightbox.index] && (
+        <div
+          className="qa-lightbox-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={lightbox.title}
+          onClick={() => setLightbox(null)}
+        >
+          <div className="qa-lightbox-dialog" onClick={(e) => e.stopPropagation()}>
+            <div className="qa-lightbox-head">
+              <div className="qa-lightbox-title">
+                <strong>{lightbox.title}</strong>
+                <span className="mono" style={{ color: "var(--text-muted)", fontSize: 11.5 }}>
+                  {lightbox.index + 1}/{lightbox.images.length} ·{" "}
+                  {lightbox.images[lightbox.index].width}×{lightbox.images[lightbox.index].height}
+                  {lightbox.images[lightbox.index].bytes > 0
+                    ? ` · ${Math.max(1, Math.round(lightbox.images[lightbox.index].bytes / 1024))} KB`
+                    : ""}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="icon-btn"
+                title="Close (Esc)"
+                aria-label="Close screenshot preview"
+                onClick={() => setLightbox(null)}
+              >
+                <X size={15} />
+              </button>
+            </div>
+            <div className="qa-lightbox-stage">
+              {lightbox.images.length > 1 && (
+                <button
+                  type="button"
+                  className="qa-lightbox-nav prev"
+                  aria-label="Previous screenshot"
+                  onClick={() =>
+                    setLightbox((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            index: (prev.index - 1 + prev.images.length) % prev.images.length,
+                          }
+                        : prev
+                    )
+                  }
+                >
+                  <ChevronLeft size={18} />
+                </button>
+              )}
+              <img
+                src={lightbox.images[lightbox.index].url}
+                alt={lightbox.title}
+                className="qa-lightbox-img"
+              />
+              {lightbox.images.length > 1 && (
+                <button
+                  type="button"
+                  className="qa-lightbox-nav next"
+                  aria-label="Next screenshot"
+                  onClick={() =>
+                    setLightbox((prev) =>
+                      prev ? { ...prev, index: (prev.index + 1) % prev.images.length } : prev
+                    )
+                  }
+                >
+                  <ChevronRight size={18} />
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -25,6 +25,8 @@ interface SettingsViewProps {
   defaultDataDir: string;
   autoUpdateLauncher: boolean;
   onToggleAutoUpdateLauncher: (enabled: boolean) => void;
+  hidePrereleaseWarning: boolean;
+  onToggleHidePrereleaseWarning: (hide: boolean) => void;
   autoSendReports: boolean;
   reportEndpointUrl: string | null;
   onUpdateReportPreferences: (autoSend: boolean, endpointUrl: string | null) => void;
@@ -152,6 +154,8 @@ export function SettingsView({
   defaultDataDir,
   autoUpdateLauncher,
   onToggleAutoUpdateLauncher,
+  hidePrereleaseWarning,
+  onToggleHidePrereleaseWarning,
   autoSendReports,
   reportEndpointUrl,
   onUpdateReportPreferences,
@@ -1134,6 +1138,25 @@ export function SettingsView({
                 </button>
               ))}
             </div>
+          </div>
+
+          <div className="flat-row">
+            <div className="flat-row-main">
+              <span className="flat-row-title">Hide prerelease warning banner for test builds</span>
+              <span className="flat-row-sub">
+                Replaces the prerelease caution/recall banner on <span className="mono">-test.N</span>{" "}
+                builds with a subtle <span className="mono">Tester Preview Build</span> pill (always
+                enabled automatically for verified testers; recalled stable builds still warn).
+              </span>
+            </div>
+            <label className="switch">
+              <input
+                type="checkbox"
+                checked={hidePrereleaseWarning}
+                onChange={(e) => onToggleHidePrereleaseWarning(e.target.checked)}
+              />
+              <span className="switch-track"><span className="switch-thumb" /></span>
+            </label>
           </div>
 
           <div className="flat-row">

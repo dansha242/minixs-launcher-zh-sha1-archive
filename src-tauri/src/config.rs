@@ -192,6 +192,10 @@ pub struct LauncherConfig {
     /// clean confirmation state and prevent accidental double-submission across restarts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tester_application_id: Option<u64>,
+    /// User opt-in preference to hide the prerelease recall/caution banner on `-test.N` builds
+    /// and show a subtle info pill instead.
+    #[serde(default)]
+    pub hide_prerelease_warning: bool,
 }
 
 /// Records a Play launch on `minivi_version` and automatically marks `last_warmed_minivi_version`
@@ -260,6 +264,7 @@ impl Default for LauncherConfig {
             tester_name: None,
             tester_show_name_default: false,
             tester_application_id: None,
+            hide_prerelease_warning: false,
         }
     }
 }

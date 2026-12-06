@@ -3,6 +3,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use base64::Engine as _;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -1785,8 +1786,31 @@ pub const VALID_TESTER_REPROS: &[&str] = &["always", "sometimes", "once"];
 pub const TESTER_TITLE_MIN_CHARS: usize = 3;
 pub const TESTER_TITLE_MAX_CHARS: usize = 140;
 pub const TESTER_DETAILS_MIN_CHARS: usize = 10;
+pub const TESTER_QUICK_DETAILS_MIN_CHARS: usize = 4;
 pub const TESTER_DETAILS_MAX_CHARS: usize = 4000;
 pub const TESTER_LOCATION_MAX_CHARS: usize = 140;
+pub const TESTER_MAX_IMAGES: usize = 3;
+pub const TESTER_MAX_IMAGE_DECODED_BYTES: usize = 250 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TesterFeedbackImageInput {
+    pub data_base64: String,
+    pub content_type: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TesterFeedbackImageRef {
+    pub id: u64,
+    pub url: String,
+    #[serde(default)]
+    pub width: u32,
+    #[serde(default)]
+    pub height: u32,
+    #[serde(default)]
+    pub bytes: u64,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TesterVerifyResult {
@@ -1798,13 +1822,18 @@ pub struct TesterVerifyResult {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TesterFeedbackInput {
     pub category: String,
+    #[serde(default)]
     pub severity: String,
+    #[serde(default)]
     pub repro: String,
+    #[serde(default)]
     pub title: String,
     pub details: String,
+    #[serde(default)]
+    pub report_mode: Option<String>,
     #[serde(default)]
     pub location: Option<String>,
     #[serde(default)]
@@ -1825,6 +1854,9 @@ pub struct TesterFeedbackInput {
     /// Selected `.log` file path when `log_source_mode == "log_file"`.
     #[serde(default)]
     pub selected_log_path: Option<String>,
+    /// Optional compressed screenshot attachments (up to 3, each <= 250 KB decoded).
+    #[serde(default)]
+    pub images: Vec<TesterFeedbackImageInput>,
 }
 
 /// Metadata parsed from a specifically selected saved Lab Run or `.log` file so reporting an
@@ -1867,7 +1899,10 @@ pub struct TesterFeedbackPayload {
     pub category: String,
     pub severity: String,
     pub repro: String,
-    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub report_mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     pub details: String,
     pub show_name: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1914,6 +1949,8 @@ pub struct TesterFeedbackPayload {
     pub switches: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub log_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<TesterFeedbackImageInput>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1976,6 +2013,8 @@ pub struct TesterReportSummary {
     pub rt_mode: Option<String>,
     #[serde(default)]
     pub report_log_id: Option<u64>,
+    #[serde(default)]
+    pub images: Vec<TesterFeedbackImageRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2027,6 +2066,8 @@ pub struct PublicQaReportItem {
     pub fg_mode: Option<String>,
     #[serde(default)]
     pub avg_fps: Option<f64>,
+    #[serde(default)]
+    pub images: Vec<TesterFeedbackImageRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2788,6 +2829,82 @@ pub fn format_tester_switches_summary(
 /// When `selected_meta` is provided (from a chosen saved Lab Run or custom `.log` file), its
 /// metadata overrides current settings/latest-run defaults so earlier runs are reported accurately.
 /// Returns `(payload, log_attached, log_trimmed)`.
+/// Resolves a relative image path such as `/tester/feedback/image/12` against the active
+/// telemetry base URL (e.g. `https://api.minixs.dev`), leaving already-absolute `https://` URLs
+/// untouched.
+pub fn resolve_feedback_image_url(base_url: Option<&str>, raw_url: &str) -> String {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with("https://")
+        || trimmed.starts_with("http://")
+    {
+        return trimmed.to_owned();
+    }
+    if let Some(base) = base_url.map(|b| b.trim().trim_end_matches('/')).filter(|b| !b.is_empty()) {
+        if trimmed.starts_with('/') {
+            format!("{base}{trimmed}")
+        } else {
+            format!("{base}/{trimmed}")
+        }
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn validate_feedback_images(
+    raw_images: &[TesterFeedbackImageInput],
+) -> Result<Vec<TesterFeedbackImageInput>, String> {
+    if raw_images.len() > TESTER_MAX_IMAGES {
+        return Err(format!(
+            "At most {TESTER_MAX_IMAGES} screenshots can be attached per report."
+        ));
+    }
+    let mut out = Vec::with_capacity(raw_images.len());
+    for (idx, img) in raw_images.iter().enumerate() {
+        let num = idx + 1;
+        let ct = img.content_type.trim().to_ascii_lowercase();
+        if !matches!(ct.as_str(), "image/webp" | "image/jpeg" | "image/png") {
+            return Err(format!(
+                "Screenshot #{num} has unsupported format '{ct}' (expected WebP, JPEG, or PNG)."
+            ));
+        }
+        if img.width == 0 || img.height == 0 || img.width > 4096 || img.height > 4096 {
+            return Err(format!(
+                "Screenshot #{num} has invalid dimensions ({}x{}).",
+                img.width, img.height
+            ));
+        }
+        let b64 = img
+            .data_base64
+            .trim()
+            .split_once("base64,")
+            .map(|(_, rest)| rest.trim())
+            .unwrap_or_else(|| img.data_base64.trim());
+        if b64.is_empty() {
+            return Err(format!("Screenshot #{num} is empty."));
+        }
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .map_err(|_| format!("Screenshot #{num} contains invalid base64 image data."))?;
+        if decoded.is_empty() {
+            return Err(format!("Screenshot #{num} is empty."));
+        }
+        if decoded.len() > TESTER_MAX_IMAGE_DECODED_BYTES {
+            let kb = (decoded.len() + 1023) / 1024;
+            return Err(format!(
+                "Screenshot #{num} is too large ({kb} KB; maximum is 250 KB)."
+            ));
+        }
+        out.push(TesterFeedbackImageInput {
+            data_base64: b64.to_owned(),
+            content_type: ct,
+            width: img.width,
+            height: img.height,
+        });
+    }
+    Ok(out)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn build_tester_feedback_payload_with_selected(
     cfg: &LauncherConfig,
@@ -2799,41 +2916,75 @@ pub fn build_tester_feedback_payload_with_selected(
     raw_log: Option<&str>,
     sanitize_ctx: &SanitizeContext,
 ) -> Result<(TesterFeedbackPayload, bool, bool), String> {
+    let report_mode = match input
+        .report_mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("quick") => Some("quick".to_owned()),
+        Some("detailed") => Some("detailed".to_owned()),
+        _ => None,
+    };
+    let is_quick = report_mode.as_deref() == Some("quick");
+
     let category = input.category.trim().to_ascii_lowercase();
     if !VALID_TESTER_CATEGORIES.contains(&category.as_str()) {
         return Err(format!("Invalid feedback category '{category}'."));
     }
-    let severity = input.severity.trim().to_ascii_lowercase();
+    let raw_severity = input.severity.trim().to_ascii_lowercase();
+    let severity = if raw_severity.is_empty() && is_quick {
+        "medium".to_owned()
+    } else {
+        raw_severity
+    };
     if !VALID_TESTER_SEVERITIES.contains(&severity.as_str()) {
         return Err(format!("Invalid feedback severity '{severity}'."));
     }
-    let repro = input.repro.trim().to_ascii_lowercase();
+    let raw_repro = input.repro.trim().to_ascii_lowercase();
+    let repro = if raw_repro.is_empty() && is_quick {
+        "sometimes".to_owned()
+    } else {
+        raw_repro
+    };
     if !VALID_TESTER_REPROS.contains(&repro.as_str()) {
         return Err(format!("Invalid repro frequency '{repro}'."));
     }
 
-    let title_clean = sanitize_text(input.title.trim(), sanitize_ctx)
+    let title_clean_raw = sanitize_text(input.title.trim(), sanitize_ctx)
         .trim()
         .to_owned();
-    let title_len = title_clean.chars().count();
-    if title_len < TESTER_TITLE_MIN_CHARS {
-        return Err(format!(
-            "Title must be at least {TESTER_TITLE_MIN_CHARS} characters."
-        ));
-    }
-    if title_len > TESTER_TITLE_MAX_CHARS {
-        return Err(format!(
-            "Title must be {TESTER_TITLE_MAX_CHARS} characters or fewer."
-        ));
-    }
+    let title_len = title_clean_raw.chars().count();
+    let title = if is_quick && title_clean_raw.is_empty() {
+        None
+    } else {
+        if !is_quick && title_len < TESTER_TITLE_MIN_CHARS {
+            return Err(format!(
+                "Title must be at least {TESTER_TITLE_MIN_CHARS} characters."
+            ));
+        }
+        if title_len > TESTER_TITLE_MAX_CHARS {
+            return Err(format!(
+                "Title must be {TESTER_TITLE_MAX_CHARS} characters or fewer."
+            ));
+        }
+        Some(title_clean_raw)
+    };
 
     let details_clean = sanitize_text(input.details.trim(), sanitize_ctx)
         .trim()
         .to_owned();
     let details_len = details_clean.chars().count();
-    if details_len < TESTER_DETAILS_MIN_CHARS {
+    let min_details = if is_quick {
+        TESTER_QUICK_DETAILS_MIN_CHARS
+    } else {
+        TESTER_DETAILS_MIN_CHARS
+    };
+    if details_len < min_details {
         return Err(format!(
-            "Details must be at least {TESTER_DETAILS_MIN_CHARS} characters."
+            "Details must be at least {min_details} characters."
         ));
     }
     if details_len > TESTER_DETAILS_MAX_CHARS {
@@ -2841,6 +2992,8 @@ pub fn build_tester_feedback_payload_with_selected(
             "Details must be {TESTER_DETAILS_MAX_CHARS} characters or fewer."
         ));
     }
+
+    let images = validate_feedback_images(&input.images)?;
 
     let location_clean = input
         .location
@@ -2979,7 +3132,8 @@ pub fn build_tester_feedback_payload_with_selected(
         category,
         severity,
         repro,
-        title: title_clean,
+        report_mode,
+        title,
         details: details_clean,
         show_name: input.show_name,
         location: location_clean,
@@ -3012,6 +3166,7 @@ pub fn build_tester_feedback_payload_with_selected(
         crash_sig,
         switches,
         log_text,
+        images,
     };
 
     Ok((payload, log_attached, log_trimmed))
@@ -3108,10 +3263,18 @@ pub async fn fetch_public_qa_feed_remote(
         .map_err(|e| anyhow::anyhow!("Could not reach QA public feed server: {e}"))?;
     let status_code = resp.status().as_u16();
     let body = resp.text().await.unwrap_or_default();
-    Ok(parse_public_qa_feed_response(status_code, &body))
+    let base_url = resolve_telemetry_base_url(cfg);
+    let mut parsed = parse_public_qa_feed_response(status_code, &body);
+    for r in &mut parsed.reports {
+        for img in &mut r.images {
+            img.url = resolve_feedback_image_url(base_url.as_deref(), &img.url);
+        }
+    }
+    Ok(parsed)
 }
 
-/// Calls `POST {base}/tester/feedback` with header `X-Tester-Key` (10s timeout, strictly on-demand).
+/// Calls `POST {base}/tester/feedback` with header `X-Tester-Key` (10s timeout, or 25s when
+/// uploading compressed screenshot attachments; strictly on-demand).
 pub async fn submit_tester_feedback_remote(
     cfg: &LauncherConfig,
     app_version: &str,
@@ -3127,8 +3290,13 @@ pub async fn submit_tester_feedback_remote(
     let url = resolve_tester_endpoint_url(cfg, "tester/feedback").ok_or_else(|| {
         anyhow::anyhow!("Telemetry endpoint URL is not configured (must start with https://).")
     })?;
+    let timeout_secs = if payload.images.is_empty() {
+        TESTER_API_TIMEOUT_SECS
+    } else {
+        25
+    };
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(TESTER_API_TIMEOUT_SECS))
+        .timeout(Duration::from_secs(timeout_secs))
         .user_agent(format!("MiniVI-Launcher/{app_version}"))
         .build()?;
 
@@ -3272,7 +3440,14 @@ pub async fn fetch_my_tester_reports_remote(
         .map_err(|e| anyhow::anyhow!("Could not reach tester reports server: {e}"))?;
     let status_code = resp.status().as_u16();
     let body = resp.text().await.unwrap_or_default();
-    Ok(parse_tester_my_reports_response(status_code, &body))
+    let base_url = resolve_telemetry_base_url(cfg);
+    let mut parsed = parse_tester_my_reports_response(status_code, &body);
+    for r in &mut parsed.reports {
+        for img in &mut r.images {
+            img.url = resolve_feedback_image_url(base_url.as_deref(), &img.url);
+        }
+    }
+    Ok(parsed)
 }
 
 #[cfg(test)]
@@ -4178,6 +4353,7 @@ mod tests {
             log_source_mode: None,
             selected_lab_run_id: None,
             selected_log_path: None,
+            ..Default::default()
         };
         let candidate = PerfLogPromptCandidate {
             duration_secs: 420,
@@ -4626,5 +4802,89 @@ mod tests {
         );
         assert!(!unapproved.claimed);
         assert!(unapproved.key.is_none());
+    }
+
+    #[test]
+    fn quick_report_mode_image_attachments_and_feed_image_url_resolution() {
+        let mut cfg = LauncherConfig::default();
+        ensure_telemetry_install_id(&mut cfg);
+        let hw = sample_hw();
+        let sanitize_ctx = SanitizeContext::default();
+
+        // 1. Quick Report omits title, accepts 4-char details, defaults severity/repro, and validates images
+        let tiny_png_b64 = base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\nfakepng");
+        let quick_input = TesterFeedbackInput {
+            category: "visual".to_owned(),
+            details: "Flicker!".to_owned(),
+            report_mode: Some("quick".to_owned()),
+            attach_log: false,
+            images: vec![TesterFeedbackImageInput {
+                data_base64: format!("data:image/webp;base64,{tiny_png_b64}"),
+                content_type: "image/webp".to_owned(),
+                width: 1280,
+                height: 720,
+            }],
+            ..Default::default()
+        };
+        let (payload, _, _) = build_tester_feedback_payload(
+            &cfg,
+            &hw,
+            "0.1.54",
+            &quick_input,
+            None,
+            None,
+            &sanitize_ctx,
+        )
+        .expect("quick report with valid image should succeed");
+        assert_eq!(payload.report_mode.as_deref(), Some("quick"));
+        assert!(payload.title.is_none(), "quick report omits title so backend auto-derives it");
+        assert_eq!(payload.severity, "medium");
+        assert_eq!(payload.repro, "sometimes");
+        assert_eq!(payload.images.len(), 1);
+        assert_eq!(payload.images[0].data_base64, tiny_png_b64);
+
+        let serialized = serde_json::to_value(&payload).unwrap();
+        assert!(serialized.get("title").is_none());
+        assert_eq!(serialized.get("report_mode").and_then(|v| v.as_str()), Some("quick"));
+        assert_eq!(serialized.get("images").and_then(|v| v.as_array()).map(|a| a.len()), Some(1));
+
+        // 2. Quick report rejects < 4 char details
+        let mut too_short = quick_input.clone();
+        too_short.details = "hey".to_owned();
+        assert!(build_tester_feedback_payload(&cfg, &hw, "0.1.54", &too_short, None, None, &sanitize_ctx).is_err());
+
+        // 3. Rejects > 3 images and > 250 KB decoded images
+        let mut too_many = quick_input.clone();
+        too_many.images = vec![quick_input.images[0].clone(); 4];
+        assert!(build_tester_feedback_payload(&cfg, &hw, "0.1.54", &too_many, None, None, &sanitize_ctx).is_err());
+
+        let mut too_big = quick_input.clone();
+        too_big.images = vec![TesterFeedbackImageInput {
+            data_base64: base64::engine::general_purpose::STANDARD.encode(vec![0xABu8; 251 * 1024]),
+            content_type: "image/jpeg".to_owned(),
+            width: 1280,
+            height: 720,
+        }];
+        assert!(build_tester_feedback_payload(&cfg, &hw, "0.1.54", &too_big, None, None, &sanitize_ctx).is_err());
+
+        // 4. Relative image URL resolution against https://api.minixs.dev
+        assert_eq!(
+            resolve_feedback_image_url(Some("https://api.minixs.dev"), "/tester/feedback/image/12"),
+            "https://api.minixs.dev/tester/feedback/image/12"
+        );
+        assert_eq!(
+            resolve_feedback_image_url(Some("https://api.minixs.dev/"), "https://cdn.example.com/a.webp"),
+            "https://cdn.example.com/a.webp"
+        );
+
+        // 5. Public feed and My Reports parse images[] cleanly
+        let pub_feed = parse_public_qa_feed_response(
+            200,
+            r#"{"ok":true,"reports":[{"id":9,"received_at":"2026-12-06T05:00:00Z","author":"Verified Tester","is_anonymous":true,"category":"visual","severity":"medium","repro":"sometimes","title":"Flicker","details":"Flicker!","status":"open","images":[{"id":12,"url":"/tester/feedback/image/12","width":1280,"height":720,"bytes":98123}]}]}"#,
+        );
+        assert!(pub_feed.ok);
+        assert_eq!(pub_feed.reports[0].images.len(), 1);
+        assert_eq!(pub_feed.reports[0].images[0].id, 12);
+        assert_eq!(pub_feed.reports[0].images[0].url, "/tester/feedback/image/12");
     }
 }

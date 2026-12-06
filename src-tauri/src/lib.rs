@@ -1903,6 +1903,17 @@ async fn set_tester_show_name_default(
 }
 
 #[tauri::command]
+async fn set_hide_prerelease_warning(
+    hide: bool,
+    state: State<'_, AppState>,
+) -> Result<LauncherConfig, String> {
+    let mut cfg = state.config.lock().await;
+    cfg.hide_prerelease_warning = hide;
+    save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+    Ok(cfg.clone())
+}
+
+#[tauri::command]
 async fn update_tester_name(
     name: String,
     state: State<'_, AppState>,
@@ -2868,6 +2879,7 @@ pub fn run() {
             verify_tester_key,
             clear_tester_key,
             set_tester_show_name_default,
+            set_hide_prerelease_warning,
             update_tester_name,
             submit_tester_application,
             claim_tester_key,

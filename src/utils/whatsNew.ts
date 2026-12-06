@@ -187,7 +187,8 @@ export function parseWhatsNewBullets(
 }
 
 export const FALLBACK_LAUNCHER_HIGHLIGHTS: string[] = [
-  "Zero-DM tester auto-claim: approved tester applications now automatically claim and activate their invite key on launcher startup or when opening QA & Feedback, unlocking MiniVI v2.0 pre-releases with a clean approval banner and 1-click Copy !verify Command / Copy Key buttons.",
-  "Softened prerelease notices for verified testers: -test.N pre-release builds now show a subtle blue Pre-release test build pill instead of the red recall / hold-off warning box (which remains reserved for actual recalled stable builds).",
-  "Includes all v0.1.52 improvements: China-accessible https://api.minixs.dev endpoint, MiniVI v2.0 settings/CLI compatibility, smarter modern 8 GB GPU recommendations, and the 1-click NVIDIA Shader Heap (2048 MB) preflight helper.",
+  "Quick Report / Detailed Report composer + Screenshot attachments in QA & Feedback: drop, pick, or Ctrl+V paste up to 3 screenshots (auto-compressed to <= 1280px WebP/JPEG <= 250 KB) with clickable thumbnails and full-size lightbox viewer on report cards.",
+  "Zero-DM tester auto-claim: approved tester applications automatically claim and activate their invite key on startup, when opening QA & Feedback, or when clicking Refresh, showing a clean approval banner with 1-click Copy !verify Command and Copy Key buttons.",
+  "Tester-friendly prerelease pill: verified testers (or anyone enabling Hide prerelease warning banner for test builds) see a subtle, dismissible Tester Preview Build pill on -test.N builds instead of the red recall alert.",
+  "Added '+ Download another build...' to the Play bar active-build dropdown so jumping to Releases is always one click away, plus a clearer tooltip while the game is running.",
 ];
