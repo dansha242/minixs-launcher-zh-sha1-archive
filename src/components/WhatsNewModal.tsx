@@ -51,7 +51,7 @@ export function WhatsNewModal({
 
   const launcherParsed = parseWhatsNewBullets(latestLauncherRelease?.notes, 6);
   const launcherBullets =
-    launcherParsed.usedCuratedSection && launcherParsed.bullets.length > 0
+    launcherParsed.bullets.length > 0
       ? launcherParsed.bullets
       : FALLBACK_LAUNCHER_HIGHLIGHTS;
 

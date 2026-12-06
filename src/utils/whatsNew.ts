@@ -187,8 +187,8 @@ export function parseWhatsNewBullets(
 }
 
 export const FALLBACK_LAUNCHER_HIGHLIGHTS: string[] = [
-  "Faster automatic shader warmup on new MiniVI updates (around 4 minutes instead of 1–2 hours), so models, terrain, and cutscenes load cleanly.",
-  "Lab Runs now match the PortWatch Lab report form 1:1, with one-click copy buttons, GB memory values, 4K screenshot checks, and quick access to your PresentMon CSV file.",
-  "Added an optional one-click prompt after 5+ minute runs or crashes to share an anonymized performance log (with no usernames or file paths).",
-  "Automatic PresentMon capture (including 1% Low FPS) for PortWatch Lab tests and a cleaner startup updater window.",
+  "Added the MiniVI v2.0 development status banner, Official Fluxer Community links, and an Apply to Become a Tester form inside QA & Feedback.",
+  "Updated the DirectX 12 Agility SDK 1.620+ preflight check to automatically cover MiniVI v2.0 CalVer builds (v2026.12.06+) on both Windows 10 and Windows 11.",
+  "Verified testers can now rename their display name inline in QA & Feedback and opt into pre-release test builds while keeping general users on stable releases.",
+  "Deleting a downloaded MiniVI build now removes its files from disk, and the launcher automatically syncs the builds folder on startup and cleans stale update folders.",
 ];
