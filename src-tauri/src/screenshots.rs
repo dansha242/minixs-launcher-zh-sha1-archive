@@ -471,9 +471,103 @@ fn find_target_game_hwnd(target_pid: Option<u32>) -> Option<windows::Win32::Foun
         .map(|(_, hwnd)| hwnd)
 }
 
-/// Captures the exact DPI-aware physical-pixel client area of the running `MiniVI.exe` window
-/// (full 3840x2160 in 4K / 2560x1440 in 1440p — no titlebar, no taskbar, never DPI-scaled)
-/// and saves it as a lossless PNG in `out_dir`.
+/// Checks whether a captured 32-bit BGRA bitmap contains at least one non-black pixel.
+#[allow(dead_code)]
+fn bgra_has_nonzero_pixel(bgra: &[u8], width: u32, height: u32) -> bool {
+    let step = ((width as usize) * (height as usize) / 512).max(1);
+    bgra.chunks_exact(4)
+        .step_by(step)
+        .any(|p| p[0] != 0 || p[1] != 0 || p[2] != 0)
+}
+
+/// Detects the classic Windows DPI-scaling black L-border produced by `PrintWindow` when the
+/// target window is DPI-unaware (e.g. 96 DPI) on a scaled monitor (e.g. 125% / 150% DPI):
+/// the game fills the top-left `(content_w x content_h)` (such as `2048x1152` inside `2560x1440`,
+/// exact `1 / 1.25` ratio) while the right and bottom margins remain solid `#000000`.
+///
+/// Returns `Some((content_w, content_h))` only when BOTH right and bottom margins are pure black
+/// (`>= 16px`) and their horizontal/vertical scale ratios match within `2.5%`.
+pub fn detect_dpi_black_border_content_size(
+    bgra: &[u8],
+    width: u32,
+    height: u32,
+) -> Option<(u32, u32)> {
+    let w = width as usize;
+    let h = height as usize;
+    if w < 64 || h < 64 || bgra.len() < w * h * 4 {
+        return None;
+    }
+
+    // Scan from the right edge inward; exits immediately on column `w - 1` for full-frame images.
+    let mut max_x: Option<usize> = None;
+    'outer_x: for x in (0..w).rev() {
+        for y in 0..h {
+            let idx = (y * w + x) * 4;
+            if bgra[idx] != 0 || bgra[idx + 1] != 0 || bgra[idx + 2] != 0 {
+                max_x = Some(x);
+                break 'outer_x;
+            }
+        }
+    }
+    let content_w = max_x? + 1;
+    if w.saturating_sub(content_w) < 16 || content_w < w / 3 {
+        return None;
+    }
+
+    // Scan from the bottom edge upward.
+    let mut max_y: Option<usize> = None;
+    'outer_y: for y in (0..h).rev() {
+        let row_start = y * w * 4;
+        for x in 0..content_w {
+            let idx = row_start + x * 4;
+            if bgra[idx] != 0 || bgra[idx + 1] != 0 || bgra[idx + 2] != 0 {
+                max_y = Some(y);
+                break 'outer_y;
+            }
+        }
+    }
+    let content_h = max_y? + 1;
+    if h.saturating_sub(content_h) < 16 || content_h < h / 3 {
+        return None;
+    }
+
+    let scale_x = content_w as f64 / w as f64;
+    let scale_y = content_h as f64 / h as f64;
+    if (scale_x - scale_y).abs() <= 0.025 {
+        Some((content_w as u32, content_h as u32))
+    } else {
+        None
+    }
+}
+
+/// Converts the top-left `out_width x out_height` sub-rectangle of a 32-bit BGRA bitmap
+/// (with source row stride `src_width * 4`) into tightly packed 24-bit RGB bytes.
+pub fn bgra_to_rgb_cropped(
+    bgra: &[u8],
+    src_width: u32,
+    out_width: u32,
+    out_height: u32,
+) -> Vec<u8> {
+    let sw = src_width as usize;
+    let ow = out_width as usize;
+    let oh = out_height as usize;
+    let mut rgb = vec![0u8; ow * oh * 3];
+    for y in 0..oh {
+        let src_row = &bgra[y * sw * 4..y * sw * 4 + ow * 4];
+        let dst_row = &mut rgb[y * ow * 3..(y + 1) * ow * 3];
+        for (dst, src) in dst_row.chunks_exact_mut(3).zip(src_row.chunks_exact(4)) {
+            dst[0] = src[2]; // R
+            dst[1] = src[1]; // G
+            dst[2] = src[0]; // B
+        }
+    }
+    rgb
+}
+
+/// Captures the exact Per-Monitor-V2 DPI-aware physical-pixel client area of the running
+/// `MiniVI.exe` window (full 3840x2160 in 4K / 2560x1440 in 1440p — no titlebar, no taskbar,
+/// and zero DPI-scaling black L-border at 125%/150%/etc. Windows scaling) and saves it as a
+/// lossless PNG in `out_dir`.
 #[cfg(windows)]
 pub fn capture_runtime_window_png(
     target_pid: Option<u32>,
@@ -482,19 +576,21 @@ pub fn capture_runtime_window_png(
     use windows::Win32::Foundation::{POINT, RECT};
     use windows::Win32::Graphics::Gdi::{
         BitBlt, ClientToScreen, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject,
-        GetDC, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
-        SRCCOPY,
+        GetDC, GetMonitorInfoW, MonitorFromWindow, ReleaseDC, SelectObject, BITMAPINFO,
+        BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, MONITORINFO, MONITOR_DEFAULTTONEAREST, SRCCOPY,
     };
     use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
     use windows::Win32::UI::HiDpi::{
-        SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        GetDpiForMonitor, GetDpiForWindow, SetThreadDpiAwarenessContext,
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, MDT_EFFECTIVE_DPI,
     };
-    use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+    use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetForegroundWindow};
 
     // PW_CLIENTONLY (0x1) | PW_RENDERFULLCONTENT (0x2)
     const PW_CLIENT_FULL: u32 = 0x0000_0003;
 
-    let prev_dpi = unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let prev_dpi =
+        unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let capture_res = (|| -> Result<ScreenshotInfo> {
         let hwnd = find_target_game_hwnd(target_pid).ok_or_else(|| {
             anyhow::anyhow!(
@@ -504,21 +600,74 @@ pub fn capture_runtime_window_png(
 
         let mut rect = RECT::default();
         unsafe { GetClientRect(hwnd, &mut rect) }.context("reading game client rect")?;
-        let width = (rect.right - rect.left).max(0) as u32;
-        let height = (rect.bottom - rect.top).max(0) as u32;
+        let raw_w = (rect.right - rect.left).max(0);
+        let raw_h = (rect.bottom - rect.top).max(0);
+
+        // Resolve exact physical client origin & size under PER_MONITOR_AWARE_V2.
+        let mut origin = POINT { x: 0, y: 0 };
+        let mut bottom_right = POINT {
+            x: rect.right,
+            y: rect.bottom,
+        };
+        let (mut width, mut height, is_foreground, same_monitor_as_fg) = unsafe {
+            let _ = ClientToScreen(hwnd, &mut origin);
+            let _ = ClientToScreen(hwnd, &mut bottom_right);
+            let mut w = (bottom_right.x - origin.x).max(raw_w).max(0) as u32;
+            let mut h = (bottom_right.y - origin.y).max(raw_h).max(0) as u32;
+
+            let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            let mut mon_dpi_x = 0u32;
+            let mut mon_dpi_y = 0u32;
+            let _ = GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut mon_dpi_x, &mut mon_dpi_y);
+            let win_dpi = GetDpiForWindow(hwnd);
+
+            // If a DPI-unaware borderless fullscreen window reports logical monitor dimensions
+            // (e.g. 2048x1152 on a 2560x1440 125% monitor), snap to the monitor's physical rect.
+            if GetMonitorInfoW(hmon, &mut mi).as_bool() && win_dpi > 0 && mon_dpi_x > win_dpi {
+                let mon_w = (mi.rcMonitor.right - mi.rcMonitor.left).max(0) as u32;
+                let mon_h = (mi.rcMonitor.bottom - mi.rcMonitor.top).max(0) as u32;
+                let expected_logical_w = (mon_w as f64 * win_dpi as f64 / mon_dpi_x as f64).round() as u32;
+                let expected_logical_h = (mon_h as f64 * win_dpi as f64 / mon_dpi_x as f64).round() as u32;
+                let at_mon_origin = (origin.x - mi.rcMonitor.left).abs() <= 4
+                    && (origin.y - mi.rcMonitor.top).abs() <= 4;
+                if at_mon_origin
+                    && w.abs_diff(expected_logical_w) <= 4
+                    && h.abs_diff(expected_logical_h) <= 4
+                    && mon_w >= 64
+                    && mon_h >= 64
+                {
+                    origin.x = mi.rcMonitor.left;
+                    origin.y = mi.rcMonitor.top;
+                    w = mon_w;
+                    h = mon_h;
+                }
+            }
+
+            let fg = GetForegroundWindow();
+            let is_fg = fg == hwnd;
+            let fg_same_mon = !fg.0.is_null()
+                && MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) == hmon;
+            (w, h, is_fg, fg_same_mon)
+        };
+
         anyhow::ensure!(
             width >= 64 && height >= 64,
             "Game window client area is too small to capture ({width}x{height})."
         );
 
-        let mut rgb = vec![0u8; (width as usize) * (height as usize) * 3];
-
-        unsafe {
+        let rgb = unsafe {
             let screen_dc = GetDC(windows::Win32::Foundation::HWND(std::ptr::null_mut()));
             anyhow::ensure!(!screen_dc.is_invalid(), "GetDC(NULL) failed");
             let mem_dc = CreateCompatibleDC(screen_dc);
             if mem_dc.is_invalid() {
-                ReleaseDC(windows::Win32::Foundation::HWND(std::ptr::null_mut()), screen_dc);
+                ReleaseDC(
+                    windows::Win32::Foundation::HWND(std::ptr::null_mut()),
+                    screen_dc,
+                );
                 anyhow::bail!("CreateCompatibleDC failed");
             }
 
@@ -547,23 +696,10 @@ pub fn capture_runtime_window_png(
             .context("CreateDIBSection failed")?;
 
             let old_obj = SelectObject(mem_dc, hbitmap);
-
-            // Try PrintWindow(PW_CLIENTONLY | PW_RENDERFULLCONTENT) first (captures occluded windows cleanly).
-            let pw_ok = PrintWindow(hwnd, mem_dc, PRINT_WINDOW_FLAGS(PW_CLIENT_FULL)).as_bool();
             let pixel_len = (width as usize) * (height as usize) * 4;
-            let bgra = std::slice::from_raw_parts(bits_ptr as *const u8, pixel_len);
-            let has_nonzero_pixel = pw_ok
-                && bgra
-                    .chunks_exact(4)
-                    .step_by(((width as usize) * (height as usize) / 512).max(1))
-                    .any(|p| p[0] != 0 || p[1] != 0 || p[2] != 0);
 
-            if !has_nonzero_pixel {
-                // Fallback for DXGI flip-model / borderless fullscreen swapchains: capture exact
-                // physical client rect directly from the DWM desktop DC.
-                let mut origin = POINT { x: 0, y: 0 };
-                let _ = ClientToScreen(hwnd, &mut origin);
-                let _ = BitBlt(
+            let do_bitblt = || -> bool {
+                BitBlt(
                     mem_dc,
                     0,
                     0,
@@ -573,21 +709,63 @@ pub fn capture_runtime_window_png(
                     origin.x,
                     origin.y,
                     SRCCOPY,
-                );
+                )
+                .is_ok()
+            };
+
+            let do_print_window = || -> bool {
+                std::ptr::write_bytes(bits_ptr as *mut u8, 0, pixel_len);
+                PrintWindow(hwnd, mem_dc, PRINT_WINDOW_FLAGS(PW_CLIENT_FULL)).as_bool()
+            };
+
+            // When the game is foreground (F12 in-game) or unoccluded on its own monitor,
+            // capture physical DWM desktop pixels via BitBlt FIRST. This eliminates the
+            // PrintWindow DPI-unaware black L-border at 125%/150% scaling and captures DXGI
+            // flip-model / borderless fullscreen swapchains at full physical resolution.
+            let mut used_print_window = false;
+            if is_foreground || !same_monitor_as_fg {
+                let blt_ok = do_bitblt();
+                let bgra = std::slice::from_raw_parts(bits_ptr as *const u8, pixel_len);
+                if !blt_ok || !bgra_has_nonzero_pixel(bgra, width, height) {
+                    used_print_window = do_print_window();
+                }
+            } else {
+                // Occluded on the same monitor (e.g. "Capture Now" clicked in Launcher):
+                // try PrintWindow first so we don't capture the Launcher on top of the game.
+                let pw_ok = do_print_window();
+                let bgra = std::slice::from_raw_parts(bits_ptr as *const u8, pixel_len);
+                if pw_ok && bgra_has_nonzero_pixel(bgra, width, height) {
+                    used_print_window = true;
+                } else {
+                    let _ = do_bitblt();
+                }
             }
 
             let bgra_final = std::slice::from_raw_parts(bits_ptr as *const u8, pixel_len);
-            for (dst, src) in rgb.chunks_exact_mut(3).zip(bgra_final.chunks_exact(4)) {
-                dst[0] = src[2]; // R
-                dst[1] = src[1]; // G
-                dst[2] = src[0]; // B
+            let src_width = width;
+            // Safety net for occluded PrintWindow captures on DPI-scaled monitors: if PrintWindow
+            // drew into a DPI-divided top-left subrect (e.g. 2048x1152 inside 2560x1440 at 125%
+            // scaling), crop tightly to the rendered content so no black L-border is ever saved.
+            if used_print_window {
+                if let Some((cw, ch)) =
+                    detect_dpi_black_border_content_size(bgra_final, width, height)
+                {
+                    width = cw;
+                    height = ch;
+                }
             }
+
+            let out_rgb = bgra_to_rgb_cropped(bgra_final, src_width, width, height);
 
             SelectObject(mem_dc, old_obj);
             let _ = DeleteObject(hbitmap);
             let _ = DeleteDC(mem_dc);
-            ReleaseDC(windows::Win32::Foundation::HWND(std::ptr::null_mut()), screen_dc);
-        }
+            ReleaseDC(
+                windows::Win32::Foundation::HWND(std::ptr::null_mut()),
+                screen_dc,
+            );
+            out_rgb
+        };
 
         let out_path = next_screenshot_path(out_dir);
         write_rgb_png(&out_path, width, height, &rgb)?;
@@ -958,5 +1136,44 @@ mod tests {
         )
         .await;
         assert!(found.is_none());
+    }
+
+    #[test]
+    fn detects_and_crops_125_percent_dpi_black_l_border_without_affecting_full_frames() {
+        // Simulates a 125% DPI PrintWindow bug scaled down 10x: 256x144 canvas where only top-left
+        // 205x115 (~1/1.25 = 0.80) contains rendered pixels and right/bottom margins are #000000.
+        let w = 256u32;
+        let h = 144u32;
+        let cw = 205u32;
+        let ch = 115u32;
+        let mut bgra = vec![0u8; (w * h * 4) as usize];
+        for y in 0..ch {
+            for x in 0..cw {
+                let idx = ((y * w + x) * 4) as usize;
+                bgra[idx] = 40; // B
+                bgra[idx + 1] = 120; // G
+                bgra[idx + 2] = 200; // R
+                bgra[idx + 3] = 255;
+            }
+        }
+        assert_eq!(detect_dpi_black_border_content_size(&bgra, w, h), Some((cw, ch)));
+
+        let cropped = bgra_to_rgb_cropped(&bgra, w, cw, ch);
+        assert_eq!(cropped.len(), (cw * ch * 3) as usize);
+        assert_eq!(&cropped[0..3], &[200, 120, 40]); // BGR -> RGB
+
+        // A full-frame screenshot (pixels reaching the edges) must NOT be cropped.
+        let full_bgra = vec![90u8; (w * h * 4) as usize];
+        assert_eq!(detect_dpi_black_border_content_size(&full_bgra, w, h), None);
+
+        // Ultrawide letterbox (only bottom black bar, no matching right black bar) must NOT be cropped.
+        let mut letterbox = vec![0u8; (w * h * 4) as usize];
+        for y in 0..100 {
+            for x in 0..w {
+                let idx = ((y * w + x) * 4) as usize;
+                letterbox[idx] = 80;
+            }
+        }
+        assert_eq!(detect_dpi_black_border_content_size(&letterbox, w, h), None);
     }
 }

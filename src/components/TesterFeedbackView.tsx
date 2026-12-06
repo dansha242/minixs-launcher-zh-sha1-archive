@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Copy,
   FileText,
   FolderOpen,
   Image as ImageIcon,
@@ -66,6 +67,8 @@ interface TesterFeedbackViewProps {
   onVerifyTesterKey: (key: string) => Promise<TesterVerifyCommandResult>;
   onClearTesterKey: () => Promise<void>;
   onUpdateTesterName: (name: string) => Promise<void>;
+  onCopyVerifyCommand?: () => Promise<boolean>;
+  onCopyTesterToken?: () => Promise<boolean>;
   onSubmitTesterApplication: (input: TesterApplicationInput) => Promise<TesterApplicationResult>;
   onCheckTesterClaim?: () => Promise<void>;
   onSaveShowNameDefault: (showName: boolean) => Promise<void>;
@@ -274,6 +277,8 @@ export function TesterFeedbackView({
   onVerifyTesterKey,
   onClearTesterKey,
   onUpdateTesterName,
+  onCopyVerifyCommand,
+  onCopyTesterToken,
   onSubmitTesterApplication,
   onCheckTesterClaim,
   onSaveShowNameDefault,
@@ -308,6 +313,31 @@ export function TesterFeedbackView({
   const [nameDraft, setNameDraft] = useState("");
   const [savingName, setSavingName] = useState(false);
   const [nameError, setNameError] = useState<string | null>(null);
+  const [copiedTokenKind, setCopiedTokenKind] = useState<"verify" | "token" | null>(null);
+  const copiedTokenTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTokenTimerRef.current != null) {
+        window.clearTimeout(copiedTokenTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopyTokenAction = async (kind: "verify" | "token") => {
+    const fn = kind === "verify" ? onCopyVerifyCommand : onCopyTesterToken;
+    if (!fn) return;
+    const ok = await fn();
+    if (!ok) return;
+    setCopiedTokenKind(kind);
+    if (copiedTokenTimerRef.current != null) {
+      window.clearTimeout(copiedTokenTimerRef.current);
+    }
+    copiedTokenTimerRef.current = window.setTimeout(() => {
+      setCopiedTokenKind(null);
+      copiedTokenTimerRef.current = null;
+    }, 2500);
+  };
 
   // Composer state (collapsible; shown when verified tester clicks "+ New Report")
   const [composerOpen, setComposerOpen] = useState(false);
@@ -859,6 +889,41 @@ export function TesterFeedbackView({
                 <span className="qa-gpu-pill mono">
                   {hardware.gpu.name} · {vramGb} GB
                 </span>
+                {(onCopyVerifyCommand || onCopyTesterToken) && (
+                  <div className="qa-token-actions">
+                    <span
+                      className="qa-token-mask mono"
+                      title="Your tester token stays hidden on screen so screenshots never leak it"
+                    >
+                      <KeyRound size={11} />
+                      <span>mvi_t_••••••</span>
+                    </span>
+                    {onCopyVerifyCommand && (
+                      <button
+                        type="button"
+                        className="qa-token-btn"
+                        title="Copy !verify command to DM MiniVI_Bot on Fluxer and unlock #testers"
+                        onClick={() => void handleCopyTokenAction("verify")}
+                      >
+                        {copiedTokenKind === "verify" ? <Check size={11} /> : <Copy size={11} />}
+                        <span>
+                          {copiedTokenKind === "verify" ? "Copied !verify" : "Copy !verify Command"}
+                        </span>
+                      </button>
+                    )}
+                    {onCopyTesterToken && (
+                      <button
+                        type="button"
+                        className="qa-token-btn"
+                        title="Copy your saved tester invite token to clipboard"
+                        onClick={() => void handleCopyTokenAction("token")}
+                      >
+                        {copiedTokenKind === "token" ? <Check size={11} /> : <Copy size={11} />}
+                        <span>{copiedTokenKind === "token" ? "Copied Token" : "Copy Token"}</span>
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
             <div className="qa-access-actions">

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   AlertTriangle,
+  BarChart3,
   Check,
   ChevronDown,
   ChevronRight,
@@ -30,6 +31,7 @@ interface LabRunsViewProps {
   uploadedLogKeys: Set<string>;
   sharingPerfLog: boolean;
   onSharePerfLog: (run: LabRunRecord) => void;
+  onViewRunCharts?: (logPath: string) => void;
   onDeleteRun: (runId: string) => void;
 }
 
@@ -165,6 +167,7 @@ export function LabRunsView({
   uploadedLogKeys,
   sharingPerfLog,
   onSharePerfLog,
+  onViewRunCharts,
   onDeleteRun,
 }: LabRunsViewProps) {
   const [selectedId, setSelectedId] = useState<string>(() => runs[0]?.id ?? "");
@@ -288,11 +291,18 @@ export function LabRunsView({
                 run.stability.device_removed_count +
                 run.stability.fatal_error_count;
               return (
-                <button
+                <div
                   key={run.id}
-                  type="button"
+                  role="button"
+                  tabIndex={0}
                   className={`lab-run-item ${isSelected ? "active" : ""}`}
                   onClick={() => setSelectedId(run.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      setSelectedId(run.id);
+                    }
+                  }}
                 >
                   <div className="lab-run-top">
                     <span className="mono lab-run-ver">{run.settings_summary.minivi_version}</span>
@@ -336,8 +346,22 @@ export function LabRunsView({
                         <span>3840x2160 OK</span>
                       </span>
                     )}
+                    {onViewRunCharts && run.log_path && (
+                      <button
+                        type="button"
+                        className="lab-view-charts-pill"
+                        title="Open interactive FPS, VRAM, RAM, and timing charts for this run"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onViewRunCharts(run.log_path!);
+                        }}
+                      >
+                        <BarChart3 size={11} strokeWidth={1.75} />
+                        <span>View Charts</span>
+                      </button>
+                    )}
                   </div>
-                </button>
+                </div>
               );
             })
           )}
@@ -419,6 +443,17 @@ export function LabRunsView({
                   <ExternalLink size={14} strokeWidth={1.75} />
                   <span>Open PortWatch Lab</span>
                 </button>
+                {onViewRunCharts && selected.log_path && (
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => onViewRunCharts(selected.log_path!)}
+                    title="Open interactive Run Analytics & Time-Series Charts in the Logs tab"
+                  >
+                    <BarChart3 size={14} strokeWidth={1.75} />
+                    <span>View Charts</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn"

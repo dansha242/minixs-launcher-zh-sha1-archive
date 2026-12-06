@@ -22,23 +22,23 @@ use tokio::sync::Mutex;
 use crate::config::{
     apply_launch_settings_to_config, build_play_args_for_build, build_play_env,
     config_file_path, default_cache_dir, default_data_dir, discover_save_folders,
-    effective_env_prefix, ensure_builtin_profiles, is_builtin_profile_id,
+    effective_env_prefix, ensure_builtin_profiles, is_builtin_profile_id, is_minivi_v2_version,
     is_shader_cache_cold_for_build, load_config_from, migrate_config_rt_modes,
     normalize_perf_log_share_mode, record_minivi_version_launch, sanitize_extra_vars,
     save_config_to, sync_victory_menu_file, update_custom_profile_in_config,
     validate_game_dir_path, validate_game_exe_path, version_supports_hw_rt, victory_home_dir,
-    LaunchProfile, LaunchSettings, LauncherConfig, SaveFolderInfo,
+    InstalledBuild, LaunchProfile, LaunchSettings, LauncherConfig, SaveFolderInfo,
 };
 use crate::hardware::{
-    classify_preset_slug, classify_rt_mode, detect_hardware, is_portwatch_lab_profile,
-    portwatch_lab_profile, portwatch_lab_rt_profile, portwatch_lab_rt_settings_for_version,
-    portwatch_lab_settings, recommend_settings, HardwareInfo, HardwareRecommendation,
-    PORTWATCH_LAB_PROFILE_ID, PORTWATCH_LAB_RT_PROFILE_ID,
+    apply_v2_default_rt_on_build_switch, classify_preset_slug, classify_rt_mode, detect_hardware,
+    is_portwatch_lab_profile, portwatch_lab_profile, portwatch_lab_rt_profile,
+    portwatch_lab_rt_settings_for_version, portwatch_lab_settings, recommend_settings_for_version,
+    HardwareInfo, HardwareRecommendation, PORTWATCH_LAB_PROFILE_ID, PORTWATCH_LAB_RT_PROFILE_ID,
 };
 use crate::lab_runs::{
     attach_presentmon_to_run, build_objective_report_markdown, lab_runs_file_path,
-    load_lab_runs_from, parse_run_log, refresh_lab_run_metrics, save_lab_runs_to, start_lab_run,
-    LabRunRecord,
+    load_lab_runs_from, parse_play_log_timeseries, parse_run_log, refresh_lab_run_metrics,
+    save_lab_runs_to, start_lab_run, LabRunRecord, PlayLogTimeSeries,
 };
 use crate::logs::{
     analyze_log, filter_crashes_log_since, find_latest_crashes_log, list_victory_logs,
@@ -171,6 +171,15 @@ fn build_sanitize_context(cfg: &LauncherConfig) -> SanitizeContext {
     }
 }
 
+fn installed_build_is_v2(build: &InstalledBuild) -> bool {
+    is_minivi_v2_version(Some(&build.version))
+        || build_requires_agility_sdk_620(Some(&build.version), Some(Path::new(&build.exe_path)))
+}
+
+fn active_build_is_v2(cfg: &LauncherConfig) -> bool {
+    cfg.active_build().is_some_and(installed_build_is_v2)
+}
+
 fn preflight_for_cfg(cfg: &LauncherConfig, hw: &HardwareInfo) -> PreflightReport {
     let active = cfg.active_build();
     if let Some(build) = active {
@@ -246,9 +255,10 @@ async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapStat
     let save_folders =
         discover_save_folders(&runtime_home, cfg_out.launch_settings.data_dir.as_deref());
     let relaunched_after_update = std::env::args().any(|a| a == "--updated");
+    let recommendation = recommend_settings_for_version(&state.hardware, preflight.is_v2_build);
     Ok(BootstrapState {
         hardware: state.hardware.clone(),
-        recommendation: state.recommendation.clone(),
+        recommendation,
         config: cfg_out,
         preflight,
         toolchain,
@@ -472,13 +482,14 @@ async fn reset_to_recommended(state: State<'_, AppState>) -> Result<LauncherConf
     let prev_data = cfg.launch_settings.data_dir.clone();
 
     let active_ver = cfg.active_build().map(|b| b.version.clone());
+    let is_v2 = active_build_is_v2(&cfg);
     let is_lab = is_portwatch_lab_profile(&cfg.active_profile_id);
     let mut rec = if cfg.active_profile_id == PORTWATCH_LAB_RT_PROFILE_ID {
         portwatch_lab_rt_settings_for_version(&state.hardware, active_ver.as_deref())
     } else if cfg.active_profile_id == PORTWATCH_LAB_PROFILE_ID {
         portwatch_lab_settings(&state.hardware)
     } else {
-        state.recommendation.settings.clone()
+        recommend_settings_for_version(&state.hardware, is_v2).settings
     };
     rec.mouse_keyboard = prev_mnk;
     if is_lab {
@@ -634,9 +645,12 @@ async fn install_release(
     .await;
 
     let mut cfg = state.config.lock().await;
+    let prev_was_v2 = active_build_is_v2(&cfg);
+    let next_is_v2 = installed_build_is_v2(&installed);
     cfg.builds.retain(|b| b.id != installed.id);
     cfg.active_build_id = Some(installed.id.clone());
     cfg.builds.insert(0, installed);
+    apply_v2_default_rt_on_build_switch(&mut cfg, &state.hardware, prev_was_v2, next_is_v2);
     save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
 
     let preflight = preflight_for_cfg(&cfg, &state.hardware);
@@ -664,9 +678,12 @@ async fn build_from_source(
         .map_err(|e| format!("{e:#}"))?;
 
     let mut cfg = state.config.lock().await;
+    let prev_was_v2 = active_build_is_v2(&cfg);
+    let next_is_v2 = installed_build_is_v2(&installed);
     cfg.builds.retain(|b| b.id != installed.id);
     cfg.active_build_id = Some(installed.id.clone());
     cfg.builds.insert(0, installed);
+    apply_v2_default_rt_on_build_switch(&mut cfg, &state.hardware, prev_was_v2, next_is_v2);
     save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
 
     let preflight = preflight_for_cfg(&cfg, &state.hardware);
@@ -691,10 +708,13 @@ async fn add_local_build(
     .map_err(|e| format!("{e:#}"))?;
 
     let mut cfg = state.config.lock().await;
+    let prev_was_v2 = active_build_is_v2(&cfg);
+    let next_is_v2 = installed_build_is_v2(&installed);
     cfg.builds
         .retain(|b| b.id != installed.id && b.exe_path != installed.exe_path);
     cfg.active_build_id = Some(installed.id.clone());
     cfg.builds.insert(0, installed);
+    apply_v2_default_rt_on_build_switch(&mut cfg, &state.hardware, prev_was_v2, next_is_v2);
     save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
 
     let preflight = preflight_for_cfg(&cfg, &state.hardware);
@@ -712,10 +732,13 @@ async fn select_active_build(
 ) -> Result<ConfigAndPreflight, String> {
     let selected = {
         let mut cfg = state.config.lock().await;
+        let prev_was_v2 = active_build_is_v2(&cfg);
         let Some(found) = cfg.builds.iter().find(|b| b.id == build_id).cloned() else {
             return Err("Selected build was not found in launcher registry.".to_owned());
         };
+        let next_is_v2 = installed_build_is_v2(&found);
         cfg.active_build_id = Some(build_id);
+        apply_v2_default_rt_on_build_switch(&mut cfg, &state.hardware, prev_was_v2, next_is_v2);
         save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
         found
     };
@@ -1161,6 +1184,26 @@ async fn read_victory_log(path: String) -> Result<LogReadResult, String> {
 #[tauri::command]
 async fn analyze_current_logs(log_text: String) -> Result<LogAnalysis, String> {
     Ok(analyze_log(&log_text))
+}
+
+#[tauri::command]
+async fn analyze_play_log_timeseries(path: String) -> Result<PlayLogTimeSeries, String> {
+    let pb = PathBuf::from(path);
+    tokio::task::spawn_blocking(move || {
+        if !pb.is_file() {
+            anyhow::bail!("Log file not found: {}", pb.display());
+        }
+        let file_name = pb
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("minivi-play.log")
+            .to_owned();
+        let full = read_log_for_analysis(&pb)?;
+        Ok(parse_play_log_timeseries(&file_name, &full))
+    })
+    .await
+    .map_err(|e| format!("Log analytics task error: {e}"))?
+    .map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
@@ -2617,13 +2660,13 @@ async fn dismiss_startup_updater(app: AppHandle) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let hardware = detect_hardware();
-    let recommendation = recommend_settings(&hardware);
     let mut cfg = load_config_from(&config_file_path());
     let mut dirty = false;
     cleanup_stale_update_dirs(&crate::config::launcher_data_dir().join("updates"));
     if reconcile_installed_builds(&mut cfg, &managed_builds_dir()) {
         dirty = true;
     }
+    let recommendation = recommend_settings_for_version(&hardware, active_build_is_v2(&cfg));
     if !cfg.auto_settings_applied {
         cfg.launch_settings = recommendation.settings.clone();
         cfg.auto_settings_applied = true;
@@ -2860,6 +2903,7 @@ pub fn run() {
             list_logs,
             read_victory_log,
             analyze_current_logs,
+            analyze_play_log_timeseries,
             get_report_preview,
             send_report,
             export_report_bundle,

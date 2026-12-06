@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 
-use crate::config::{effective_ray_tracing_mode, version_supports_hw_rt, LaunchProfile, LaunchSettings};
+use crate::config::{
+    effective_ray_tracing_mode, version_supports_hw_rt, LaunchProfile, LaunchSettings,
+    LauncherConfig,
+};
 
 /// Reserved profile ID for the built-in PortWatch Lab benchmark & evidence report preset (Normal / RT Off).
 pub const PORTWATCH_LAB_PROFILE_ID: &str = "portwatch-lab";
@@ -401,15 +404,71 @@ pub fn gpu_is_modern_8gb_class(gpu: &GpuAdapterInfo) -> bool {
     }
 }
 
-/// Computes smart, safe default settings tailored to the detected GPU vendor and VRAM tier.
-/// Guarantees one general build: never forces 8 GB compromises onto 10-12 GB or 16 GB+ cards,
-/// and never lumps modern 8 GB GPUs (RTX 3060 Ti / 3070 / 4060 / 4060 Ti / 5060 / RX 7600+)
-/// into the same conservative 720p/Balanced bucket as 6 GB or older/entry 8 GB cards.
+/// Returns `true` when the GPU has >= 8 GB VRAM (`> 6656 MiB`, catching 7949+ MiB 8 GB cards)
+/// and supports DXR 1.1 Hardware Ray Tracing (NVIDIA RTX, AMD RDNA 2+, Intel Arc).
+/// MiniVI v2.0 (`larp`) relies on mandatory RTGI for indirect lighting (~270 MB VRAM, 30+ fps on
+/// 8 GB RTX GPUs), so v2.0 defaults to Hardware RT ON (`LARP_HW_RT=1`) on these GPUs.
+pub fn gpu_supports_v2_hw_rt_default(gpu: &GpuAdapterInfo) -> bool {
+    gpu.supports_dxr11 && gpu.vram_mb > 6656
+}
+
+/// Automatically enables Hardware RT (`LARP_HW_RT=1`) when switching from a non-v2 build (or no
+/// build) onto a MiniVI v2.0 build on an 8 GB+ DXR 1.1 GPU, unless the user is on the locked
+/// PortWatch Lab Normal (RT Off) benchmark preset.
+/// Does NOT override a user's explicit RT Off choice when staying within v2.0 builds.
+pub fn apply_v2_default_rt_on_build_switch(
+    cfg: &mut LauncherConfig,
+    hw: &HardwareInfo,
+    prev_was_v2: bool,
+    next_is_v2: bool,
+) -> bool {
+    if prev_was_v2
+        || !next_is_v2
+        || cfg.active_profile_id == PORTWATCH_LAB_PROFILE_ID
+        || !gpu_supports_v2_hw_rt_default(&hw.gpu)
+    {
+        return false;
+    }
+    if effective_ray_tracing_mode(&cfg.launch_settings) == "hw" {
+        return false;
+    }
+    cfg.launch_settings.ray_tracing = true;
+    cfg.launch_settings.ray_tracing_mode = "hw".to_owned();
+    if let Some(p) = cfg
+        .profiles
+        .iter_mut()
+        .find(|p| p.id == cfg.active_profile_id)
+    {
+        p.settings.ray_tracing = true;
+        p.settings.ray_tracing_mode = "hw".to_owned();
+    }
+    true
+}
+
+/// Computes smart, safe default settings tailored to the detected GPU vendor and VRAM tier
+/// (for MiniVI v1 builds; see `recommend_settings_for_version` for v2.0 builds where Hardware RTGI
+/// is enabled by default on 8 GB+ DXR 1.1 GPUs).
 pub fn recommend_settings(hw: &HardwareInfo) -> HardwareRecommendation {
+    recommend_settings_for_version(hw, false)
+}
+
+/// Computes smart, safe default settings tailored to the detected GPU vendor, VRAM tier, and
+/// whether a MiniVI v2.0 (`larp`) build is active.
+/// - On MiniVI v2.0 builds with an 8 GB+ DXR 1.1 GPU: defaults to **Hardware RT ON** (`LARP_HW_RT=1`)
+///   because v2.0 relies on lightweight RTGI (~270 MB VRAM, 30+ fps on 8 GB RTX) for indirect
+///   lighting (disabling RT makes night and interiors pitch black).
+/// - Guarantees one general build: never forces 8 GB compromises onto 10-12 GB or 16 GB+ cards,
+///   and never lumps modern 8 GB GPUs (RTX 3060 Ti / 3070 / 4060 / 4060 Ti / 5060 / RX 7600+)
+///   into the same conservative 720p/Balanced bucket as 6 GB or older/entry 8 GB cards.
+pub fn recommend_settings_for_version(
+    hw: &HardwareInfo,
+    is_v2_build: bool,
+) -> HardwareRecommendation {
     let gpu = &hw.gpu;
     let mut settings = LaunchSettings::default();
     let mut notes = Vec::new();
     let modern_8gb = gpu.vram_tier == VramTier::Low8Gb && gpu_is_modern_8gb_class(gpu);
+    let default_v2_hw_rt = is_v2_build && gpu_supports_v2_hw_rt_default(gpu);
 
     // Upscaler selection by vendor/generation
     if gpu.supports_dlss {
@@ -431,12 +490,19 @@ pub fn recommend_settings(hw: &HardwareInfo) -> HardwareRecommendation {
             settings.resolution = "1080to1440".to_owned();
             settings.series_s_res = "1080".to_owned();
             settings.frame_gen = "off".to_owned();
-            settings.ray_tracing = false;
-            settings.ray_tracing_mode = "off".to_owned();
-            notes.push(
-                "Modern 8 GB GPU detected: Series S at 1080p with Quality upscaling and RT Off (MiniVI v2.0 automatically applies a 2500 MB stream budget to keep VRAM around ~5.6-5.9 GB)."
-                    .to_owned(),
-            );
+            settings.ray_tracing = default_v2_hw_rt;
+            settings.ray_tracing_mode = if default_v2_hw_rt { "hw" } else { "off" }.to_owned();
+            if default_v2_hw_rt {
+                notes.push(
+                    "Modern 8 GB RT GPU on MiniVI v2.0: Series S at 1080p with Quality upscaling and Hardware RT On (RTGI indirect lighting uses ~270 MB VRAM and runs 30+ fps on 8 GB RTX cards; v2.0 also applies a 2500 MB stream budget)."
+                        .to_owned(),
+                );
+            } else {
+                notes.push(
+                    "Modern 8 GB GPU detected: Series S at 1080p with Quality upscaling and RT Off (MiniVI v2.0 automatically applies a 2500 MB stream budget to keep VRAM around ~5.6-5.9 GB)."
+                        .to_owned(),
+                );
+            }
             notes.push(
                 "You can switch to Series X (1080p -> 1440p) anytime; MiniVI v2.0 automatically keeps 8 GB VRAM headroom safe."
                     .to_owned(),
@@ -448,11 +514,16 @@ pub fn recommend_settings(hw: &HardwareInfo) -> HardwareRecommendation {
             settings.resolution = "1080to1440".to_owned();
             settings.series_s_res = if is_6gb_or_less { "720" } else { "900" }.to_owned();
             settings.frame_gen = "off".to_owned();
-            settings.ray_tracing = false;
-            settings.ray_tracing_mode = "off".to_owned();
+            settings.ray_tracing = default_v2_hw_rt;
+            settings.ray_tracing_mode = if default_v2_hw_rt { "hw" } else { "off" }.to_owned();
             if is_6gb_or_less {
                 notes.push(
                     "6 GB or lower VRAM detected: Series S at 720p with Balanced upscaling and RT Off recommended for safe VRAM headroom."
+                        .to_owned(),
+                );
+            } else if default_v2_hw_rt {
+                notes.push(
+                    "8 GB RT GPU on MiniVI v2.0: Series S at 900p with Balanced upscaling and Hardware RT On recommended (RTGI indirect lighting uses ~270 MB VRAM and avoids pitch-black interiors/nights)."
                         .to_owned(),
                 );
             } else {
@@ -470,23 +541,37 @@ pub fn recommend_settings(hw: &HardwareInfo) -> HardwareRecommendation {
             settings.console_profile = "series-x".to_owned();
             settings.resolution = "1440".to_owned();
             settings.frame_gen = "off".to_owned();
-            settings.ray_tracing = false;
-            settings.ray_tracing_mode = "off".to_owned();
-            notes.push(
-                "10-12 GB VRAM tier detected: Series X at native 1440p recommended. MiniVI v2.0 automatically manages 10-12 GB VRAM headroom (safe 3500 MB DXGI stream budget + texture aliasing)."
-                    .to_owned(),
-            );
+            settings.ray_tracing = default_v2_hw_rt;
+            settings.ray_tracing_mode = if default_v2_hw_rt { "hw" } else { "off" }.to_owned();
+            if default_v2_hw_rt {
+                notes.push(
+                    "10-12 GB RT GPU on MiniVI v2.0: Series X at native 1440p with Hardware RT On recommended (RTGI indirect lighting + automatic 3500 MB DXGI stream budget & texture aliasing)."
+                        .to_owned(),
+                );
+            } else {
+                notes.push(
+                    "10-12 GB VRAM tier detected: Series X at native 1440p recommended. MiniVI v2.0 automatically manages 10-12 GB VRAM headroom (safe 3500 MB DXGI stream budget + texture aliasing)."
+                        .to_owned(),
+                );
+            }
         }
         VramTier::High16GbPlus => {
             settings.console_profile = "series-x".to_owned();
             settings.resolution = "1440".to_owned();
             settings.frame_gen = "off".to_owned();
-            settings.ray_tracing = false;
-            settings.ray_tracing_mode = "off".to_owned();
-            notes.push(
-                "16 GB+ VRAM tier detected: Series X at native 1440p with unrestricted texture pools (no 8 GB compromises)."
-                    .to_owned(),
-            );
+            settings.ray_tracing = default_v2_hw_rt;
+            settings.ray_tracing_mode = if default_v2_hw_rt { "hw" } else { "off" }.to_owned();
+            if default_v2_hw_rt {
+                notes.push(
+                    "16 GB+ RT GPU on MiniVI v2.0: Series X at native 1440p with Hardware RT On and unrestricted texture pools (RTGI indirect lighting enabled by default)."
+                        .to_owned(),
+                );
+            } else {
+                notes.push(
+                    "16 GB+ VRAM tier detected: Series X at native 1440p with unrestricted texture pools (no 8 GB compromises)."
+                        .to_owned(),
+                );
+            }
             notes.push(
                 "Plenty of VRAM headroom available if you want to try 4K output, Frame Generation, or Ray Tracing."
                     .to_owned(),
@@ -1288,5 +1373,53 @@ mod tests {
         assert!(!gtx1080.gpu.supports_mesh_shaders);
         let rec = recommend_settings(&gtx1080);
         assert!(rec.notes.iter().any(|n| n.contains("Feature Level 12_2")));
+    }
+
+    #[test]
+    fn v2_recommendations_and_build_switch_default_to_hardware_rt_on_8gb_plus_rt_gpus() {
+        // 1. Modern 8 GB RTX (RTX 4060 Ti 8 GB) on v2.0 -> Hardware RT ON
+        let rtx4060ti = fake_hw("NVIDIA GeForce RTX 4060 Ti", 0x10DE, 8188, 26100);
+        let rec_v2 = recommend_settings_for_version(&rtx4060ti, true);
+        assert!(rec_v2.settings.ray_tracing);
+        assert_eq!(rec_v2.settings.ray_tracing_mode, "hw");
+        assert_eq!(rec_v2.settings.console_profile, "series-s");
+        assert_eq!(rec_v2.settings.series_s_res, "1080");
+
+        // Same GPU on v1 still defaults to RT Off
+        let rec_v1 = recommend_settings_for_version(&rtx4060ti, false);
+        assert!(!rec_v1.settings.ray_tracing);
+        assert_eq!(rec_v1.settings.ray_tracing_mode, "off");
+
+        // 2. 6 GB RTX 2060 and non-DXR GTX 1660 stay RT Off even on v2.0
+        let rtx2060_6gb = fake_hw("NVIDIA GeForce RTX 2060", 0x10DE, 6144, 26100);
+        let rec_6gb = recommend_settings_for_version(&rtx2060_6gb, true);
+        assert!(!rec_6gb.settings.ray_tracing);
+        assert_eq!(rec_6gb.settings.ray_tracing_mode, "off");
+
+        let gtx1660 = fake_hw("NVIDIA GeForce GTX 1660 SUPER", 0x10DE, 8192, 26100);
+        let rec_gtx = recommend_settings_for_version(&gtx1660, true);
+        assert!(!rec_gtx.settings.ray_tracing);
+        assert_eq!(rec_gtx.settings.ray_tracing_mode, "off");
+
+        // 3. Switching from v1 -> v2.0 auto-enables HW RT on default profile,
+        //    but respects manual RT Off when switching between v2.0 builds or on PortWatch Normal
+        let mut cfg = LauncherConfig::default();
+        cfg.active_profile_id = "default".to_owned();
+        cfg.launch_settings.ray_tracing = false;
+        cfg.launch_settings.ray_tracing_mode = "off".to_owned();
+        assert!(apply_v2_default_rt_on_build_switch(&mut cfg, &rtx4060ti, false, true));
+        assert!(cfg.launch_settings.ray_tracing);
+        assert_eq!(cfg.launch_settings.ray_tracing_mode, "hw");
+
+        // Manual RT Off while staying on v2.0 is NOT overridden
+        cfg.launch_settings.ray_tracing = false;
+        cfg.launch_settings.ray_tracing_mode = "off".to_owned();
+        assert!(!apply_v2_default_rt_on_build_switch(&mut cfg, &rtx4060ti, true, true));
+        assert_eq!(cfg.launch_settings.ray_tracing_mode, "off");
+
+        // PortWatch Lab Normal (RT Off) is NOT overridden even on v1 -> v2 switch
+        cfg.active_profile_id = PORTWATCH_LAB_PROFILE_ID.to_owned();
+        assert!(!apply_v2_default_rt_on_build_switch(&mut cfg, &rtx4060ti, false, true));
+        assert_eq!(cfg.launch_settings.ray_tracing_mode, "off");
     }
 }

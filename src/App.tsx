@@ -41,6 +41,7 @@ import type {
   MiniViReleaseInfo,
   NavTab,
   PerfLogPromptCandidate,
+  PlayLogTimeSeries,
   PresentMonRecordingState,
   PresentMonStatus,
   ReportPreview,
@@ -94,6 +95,13 @@ export default function App() {
   const [selectedLogPath, setSelectedLogPath] = useState<string>("");
   const [selectedLogContent, setSelectedLogContent] = useState<string>("");
   const [logAnalysis, setLogAnalysis] = useState<LogAnalysis | null>(null);
+  const [logViewMode, setLogViewMode] = useState<"analytics" | "raw">("raw");
+  const [playLogTimeseries, setPlayLogTimeseries] = useState<PlayLogTimeSeries | null>(null);
+  const [loadingTimeseries, setLoadingTimeseries] = useState(false);
+  const [timeseriesError, setTimeseriesError] = useState<string | null>(null);
+  const [compareLogPath, setCompareLogPath] = useState<string>("");
+  const [compareSeries, setCompareSeries] = useState<PlayLogTimeSeries | null>(null);
+  const [loadingCompare, setLoadingCompare] = useState(false);
   const [reportPreview, setReportPreview] = useState<ReportPreview | null>(null);
   const [screenshots, setScreenshots] = useState<ScreenshotInfo[]>([]);
   const [capturingScreenshot, setCapturingScreenshot] = useState(false);
@@ -1011,19 +1019,69 @@ export default function App() {
     }
   };
 
-  const handleSelectLogSource = async (path: string) => {
+  const handleSelectLogSource = async (path: string, openCharts = true) => {
     setSelectedLogPath(path);
     if (path === "") {
       setSelectedLogContent("");
+      setPlayLogTimeseries(null);
+      setTimeseriesError(null);
+      setCompareLogPath("");
+      setCompareSeries(null);
+      setLogViewMode("raw");
       return;
     }
-    try {
-      const res = await api.readVictoryLog(path);
-      setSelectedLogContent(res.content);
-      setLogAnalysis(res.analysis);
-    } catch (e) {
-      showToast(`Could not read log file: ${e}`);
+    if (openCharts) {
+      setLogViewMode("analytics");
     }
+    if (compareLogPath === path) {
+      setCompareLogPath("");
+      setCompareSeries(null);
+    }
+    setLoadingTimeseries(true);
+    setTimeseriesError(null);
+    try {
+      const [readRes, tsRes] = await Promise.allSettled([
+        api.readVictoryLog(path),
+        api.analyzePlayLogTimeseries(path),
+      ]);
+      if (readRes.status === "fulfilled") {
+        setSelectedLogContent(readRes.value.content);
+        setLogAnalysis(readRes.value.analysis);
+      } else {
+        showToast(`Could not read log file: ${readRes.reason}`);
+      }
+      if (tsRes.status === "fulfilled") {
+        setPlayLogTimeseries(tsRes.value);
+      } else {
+        setPlayLogTimeseries(null);
+        setTimeseriesError(String(tsRes.reason));
+      }
+    } finally {
+      setLoadingTimeseries(false);
+    }
+  };
+
+  const handleSelectCompareLog = async (path: string) => {
+    setCompareLogPath(path);
+    if (!path) {
+      setCompareSeries(null);
+      return;
+    }
+    setLoadingCompare(true);
+    try {
+      const ts = await api.analyzePlayLogTimeseries(path);
+      setCompareSeries(ts);
+    } catch (e) {
+      setCompareSeries(null);
+      showToast(`Could not parse comparison log: ${e}`);
+    } finally {
+      setLoadingCompare(false);
+    }
+  };
+
+  const handleOpenRunCharts = (logPath: string) => {
+    setActiveTab("logs");
+    void handleSelectLogSource(logPath, true);
   };
 
   const handleRefreshLogs = async () => {
@@ -1031,9 +1089,13 @@ export default function App() {
       const victory_logs = await api.listLogs();
       setState((prev) => (prev ? { ...prev, victory_logs } : prev));
       if (selectedLogPath) {
-        const res = await api.readVictoryLog(selectedLogPath);
+        const [res, ts] = await Promise.all([
+          api.readVictoryLog(selectedLogPath),
+          api.analyzePlayLogTimeseries(selectedLogPath).catch(() => null),
+        ]);
         setSelectedLogContent(res.content);
         setLogAnalysis(res.analysis);
+        if (ts) setPlayLogTimeseries(ts);
       }
       await refreshReportPreview();
     } catch (e) {
@@ -1756,6 +1818,7 @@ export default function App() {
                   } Lab run`,
                 });
               }}
+              onViewRunCharts={handleOpenRunCharts}
               onDeleteRun={async (runId) => {
                 try {
                   const next = await api.deleteLabRun(runId);
@@ -1775,6 +1838,13 @@ export default function App() {
               selectedLogPath={selectedLogPath}
               selectedLogContent={selectedLogContent}
               analysis={logAnalysis}
+              timeseries={playLogTimeseries}
+              loadingTimeseries={loadingTimeseries}
+              timeseriesError={timeseriesError}
+              compareLogPath={compareLogPath}
+              compareSeries={compareSeries}
+              loadingCompare={loadingCompare}
+              viewMode={logViewMode}
               reportPreview={reportPreview}
               screenshots={screenshots}
               isGameRunning={state.process_status.phase === "running"}
@@ -1800,6 +1870,8 @@ export default function App() {
                 return Boolean(newest) && uploadedLogKeys.has(newest);
               })()}
               onSelectLogSource={handleSelectLogSource}
+              onSelectCompareLog={handleSelectCompareLog}
+              onChangeViewMode={setLogViewMode}
               onRefreshLogs={async () => {
                 await handleRefreshLogs();
                 const list = await api.listSessionScreenshots().catch(() => null);
@@ -1873,6 +1945,36 @@ export default function App() {
                 const config = await api.updateTesterName(name);
                 setState((prev) => (prev ? { ...prev, config } : prev));
                 showToast("Display name updated.");
+              }}
+              onCopyVerifyCommand={async () => {
+                const savedKey = state.config.tester_key?.trim();
+                if (!savedKey) {
+                  showToast("No saved tester token found.", "error");
+                  return false;
+                }
+                try {
+                  await navigator.clipboard.writeText(`!verify ${savedKey}`);
+                  showToast("Copied !verify command — DM MiniVI_Bot on Fluxer to unlock #testers.");
+                  return true;
+                } catch {
+                  showToast("Could not copy !verify command to clipboard.", "error");
+                  return false;
+                }
+              }}
+              onCopyTesterToken={async () => {
+                const savedKey = state.config.tester_key?.trim();
+                if (!savedKey) {
+                  showToast("No saved tester token found.", "error");
+                  return false;
+                }
+                try {
+                  await navigator.clipboard.writeText(savedKey);
+                  showToast("Tester token copied to clipboard.");
+                  return true;
+                } catch {
+                  showToast("Could not copy tester token to clipboard.", "error");
+                  return false;
+                }
               }}
               onSubmitTesterApplication={async (input) => {
                 const res = await api.submitTesterApplication(input);

@@ -709,6 +709,9 @@ pub async fn start_presentmon_for_run(
     {
         crate::presentmon::PresentMonStartOutcome::Started(sess) => {
             let started_at_unix = sess.started_at_unix;
+            let watch_pid = sess.pid;
+            let watch_csv = sess.csv_path.clone();
+            let watch_run_id = sess.run_id.clone();
             let note = format!(
                 "Recording PresentMon in-world ({trigger_label}) — press F9 or close the game to finish."
             );
@@ -732,6 +735,119 @@ pub async fn start_presentmon_for_run(
                     "note": note,
                 }),
             );
+
+            // Background watchdog: if PresentMon exits early with a non-zero exit code or without
+            // writing CSV rows while the game is still running, cleanly reset the UI "Recording"
+            // indicator instead of leaving it stuck active.
+            if let Some(pid) = watch_pid {
+                let watch_app = app.clone();
+                let watch_runner = runner.clone();
+                let watch_home = victory_home.to_path_buf();
+                tokio::spawn(async move {
+                    loop {
+                        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                        let still_active = {
+                            let guard = watch_runner.lock().await;
+                            guard.active_presentmon_session.as_ref().is_some_and(|s| {
+                                s.run_id == watch_run_id && s.started_at_unix == started_at_unix
+                            })
+                        };
+                        if !still_active {
+                            break;
+                        }
+                        let Some(exit_code) =
+                            crate::presentmon::check_presentmon_process_exited(pid)
+                        else {
+                            continue;
+                        };
+
+                        // Re-verify ownership under lock before clearing so we never race with
+                        // stop_manual_presentmon_capture or game exit finalization.
+                        let taken = {
+                            let mut guard = watch_runner.lock().await;
+                            let matches =
+                                guard.active_presentmon_session.as_ref().is_some_and(|s| {
+                                    s.run_id == watch_run_id
+                                        && s.started_at_unix == started_at_unix
+                                });
+                            if matches {
+                                guard.active_presentmon_session.take()
+                            } else {
+                                None
+                            }
+                        };
+                        if taken.is_none() {
+                            break;
+                        }
+
+                        let has_rows = std::fs::metadata(&watch_csv)
+                            .map(|m| m.len() > 64)
+                            .unwrap_or(false);
+                        let lab_runs_path = crate::lab_runs::lab_runs_file_path();
+
+                        if exit_code == 0 && has_rows {
+                            if let Ok(updated) = crate::lab_runs::attach_presentmon_to_run(
+                                &lab_runs_path,
+                                &watch_home,
+                                &watch_run_id,
+                                &watch_csv,
+                            ) {
+                                let frames = updated
+                                    .attachments
+                                    .presentmon_valid_frames
+                                    .unwrap_or(updated.performance.sample_count);
+                                let msg = format!(
+                                    "PresentMon capture finished ({frames} frames saved)."
+                                );
+                                let _ = watch_app.emit("lab-runs-updated", ());
+                                let _ = watch_app.emit(
+                                    "presentmon-status",
+                                    serde_json::json!({
+                                        "state": "attached",
+                                        "run_id": watch_run_id,
+                                        "note": msg,
+                                    }),
+                                );
+                                break;
+                            }
+                        }
+
+                        let err_note = if exit_code != 0 {
+                            format!(
+                                "PresentMon exited unexpectedly (code {exit_code}) without recording frames. Install the standalone MIT PresentMon console binary in Settings."
+                            )
+                        } else {
+                            "PresentMon stopped without writing frame rows (check ETW permissions or restart capture with F9).".to_owned()
+                        };
+                        let _ = crate::lab_runs::set_lab_run_presentmon_note(
+                            &lab_runs_path,
+                            &watch_run_id,
+                            Some(err_note.clone()),
+                        );
+                        let err_line = ProcessLogLine {
+                            timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
+                            stream: "launcher".to_owned(),
+                            text: format!("[launcher] {err_note}"),
+                        };
+                        {
+                            let mut guard = watch_runner.lock().await;
+                            guard.session_logs.push(err_line.clone());
+                        }
+                        let _ = watch_app.emit("process-log", &err_line);
+                        let _ = watch_app.emit("lab-runs-updated", ());
+                        let _ = watch_app.emit(
+                            "presentmon-status",
+                            serde_json::json!({
+                                "state": "skipped",
+                                "run_id": watch_run_id,
+                                "note": err_note,
+                            }),
+                        );
+                        break;
+                    }
+                });
+            }
+
             Ok(PresentMonRecordingState {
                 active: true,
                 run_id: Some(capture.run_id.clone()),

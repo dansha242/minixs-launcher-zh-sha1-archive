@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-use crate::config::{launcher_data_dir, LaunchSettings};
+use crate::config::{is_minivi_v2_version, launcher_data_dir, LaunchSettings};
 use crate::hardware::{classify_preset_slug, classify_rt_mode, HardwareInfo};
 use crate::logs::{extract_vram_pair, MIN_IN_WORLD_DRAWS};
 use crate::screenshots::{read_png_dimensions, screenshots_dir};
@@ -762,6 +762,864 @@ pub fn parse_run_log(log_text: &str) -> ParsedRunLog {
 
 fn round2(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
+}
+
+const MAX_TIMESERIES_POINTS: usize = 150;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PlayLogMetadata {
+    pub file_name: String,
+    pub minivi_version: Option<String>,
+    pub console: Option<String>,
+    pub build_kind: Option<String>,
+    pub resolution: Option<String>,
+    pub upscaler: Option<String>,
+    pub rt_mode: Option<String>,
+    pub fg_mode: Option<String>,
+    pub stream_budget_mb: Option<u64>,
+    pub exit_status: String, // "clean" | "crash" | "killed" | "unknown"
+    pub duration_secs: Option<f64>,
+    pub in_world_duration_secs: Option<f64>,
+    pub shader_compile_secs: Option<f64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PlayLogKpis {
+    pub in_world_windows: usize,
+    pub total_windows: usize,
+    pub avg_fps: Option<f64>,
+    pub median_fps: Option<f64>,
+    pub p1_low_fps: Option<f64>,
+    pub p5_low_fps: Option<f64>,
+    pub min_fps: Option<f64>,
+    pub max_fps: Option<f64>,
+    pub median_prep_ms: Option<f64>,
+    pub median_gpu_ms: Option<f64>,
+    pub median_copyback_ms: Option<f64>,
+    pub avg_copies_mb_per_frame: Option<f64>,
+    pub peak_dedicated_vram_mb: Option<u64>,
+    pub min_dxgi_budget_mb: Option<u64>,
+    pub peak_shared_vram_mb: Option<u64>,
+    pub peak_ram_mb: Option<u64>,
+    pub peak_commit_mb: Option<u64>,
+    pub error_count: usize,
+    pub warning_count: usize,
+    pub dropped_draws_total: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FpsTimePoint {
+    pub t_secs: f64,
+    pub fps: f64,
+    pub frametime_ms: f64,
+    pub prep_ms: Option<f64>,
+    pub gpu_ms: Option<f64>,
+    pub copyback_ms: Option<f64>,
+    pub draws: u64,
+    pub in_world: bool,
+    pub compiling: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MemTimePoint {
+    pub t_secs: f64,
+    pub vram_used_mb: Option<u64>,
+    pub vram_budget_mb: Option<u64>,
+    pub shared_vram_mb: Option<u64>,
+    pub ram_mb: Option<u64>,
+    pub commit_mb: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PlayLogTimeSeries {
+    pub metadata: PlayLogMetadata,
+    pub kpis: PlayLogKpis,
+    pub fps_points: Vec<FpsTimePoint>,
+    pub mem_points: Vec<MemTimePoint>,
+}
+
+fn median_f64_opt(vals: &mut [f64]) -> Option<f64> {
+    if vals.is_empty() {
+        return None;
+    }
+    vals.sort_by(|a, b| a.total_cmp(b));
+    let mid = vals.len() / 2;
+    let raw = if vals.len() % 2 == 1 {
+        vals[mid]
+    } else {
+        (vals[mid - 1] + vals[mid]) / 2.0
+    };
+    Some(round2(raw))
+}
+
+fn percentile_sorted_asc(sorted: &[f64], p: f64) -> Option<f64> {
+    if sorted.is_empty() {
+        return None;
+    }
+    let idx = (((sorted.len() - 1) as f64) * p.clamp(0.0, 1.0)).floor() as usize;
+    sorted.get(idx).copied().map(round2)
+}
+
+fn format_dlss_mode_label(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "dlaa" => "DLSS DLAA".to_owned(),
+        "quality" => "DLSS Quality".to_owned(),
+        "balanced" => "DLSS Balanced".to_owned(),
+        "performance" | "perf" => "DLSS Performance".to_owned(),
+        "ultra" | "ultra_performance" | "ultraperformance" => "DLSS Ultra Perf".to_owned(),
+        "off" | "0" | "none" | "false" => "Off".to_owned(),
+        other => format!("DLSS {}", other),
+    }
+}
+
+fn format_resolution_label(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "4k" | "2160" | "2160p" => "4K".to_owned(),
+        "1440" | "1440p" => "1440p".to_owned(),
+        "1080to1440" => "1080p->1440p".to_owned(),
+        "1080" | "1080p" => "1080p".to_owned(),
+        "900" | "900p" => "900p".to_owned(),
+        "720" | "720p" => "720p".to_owned(),
+        "626" | "626p" => "626p".to_owned(),
+        "540" | "540p" => "540p".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+fn parse_metadata_from_header(file_name: &str, header: &ParsedLogHeader) -> PlayLogMetadata {
+    let mut meta = PlayLogMetadata {
+        file_name: file_name.to_owned(),
+        minivi_version: header.version.clone(),
+        console: header.console.clone(),
+        build_kind: header.build_kind.clone(),
+        exit_status: "unknown".to_owned(),
+        ..Default::default()
+    };
+
+    let tokens: Vec<&str> = header.switches.split_whitespace().collect();
+    let mut hw_rt: Option<bool> = None;
+    let mut sw_rt = false;
+    let mut dlss_val: Option<String> = None;
+    let mut upscaler_code: Option<String> = None;
+    let mut fg_mult: Option<String> = None;
+    let mut fg_type: Option<String> = None;
+
+    let mut i = 0;
+    while i < tokens.len() {
+        let tok = tokens[i];
+        if tok == "--series-s" {
+            meta.console = Some("series-s".to_owned());
+            i += 1;
+            continue;
+        }
+        if let Some(next) = tokens.get(i + 1) {
+            match tok {
+                "--res" => {
+                    meta.resolution = Some(format_resolution_label(next));
+                    i += 2;
+                    continue;
+                }
+                "--dlss" => {
+                    dlss_val = Some((*next).to_owned());
+                    i += 2;
+                    continue;
+                }
+                "--framegen" => {
+                    fg_mult = Some((*next).to_owned());
+                    i += 2;
+                    continue;
+                }
+                "--fg-type" => {
+                    fg_type = Some((*next).to_owned());
+                    i += 2;
+                    continue;
+                }
+                "--stream-budget" => {
+                    if let Ok(mb) = next.parse::<u64>() {
+                        if (256..=65_536).contains(&mb) {
+                            meta.stream_budget_mb = Some(mb);
+                        }
+                    }
+                    i += 2;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+
+        if let Some((raw_k, raw_v)) = tok.split_once('=') {
+            let key_upper = raw_k.trim().to_ascii_uppercase();
+            let val = raw_v.trim();
+            let suffix = key_upper
+                .strip_prefix("VICTORY_")
+                .or_else(|| key_upper.strip_prefix("LARP_"))
+                .or_else(|| key_upper.strip_prefix("MINIVI_"))
+                .unwrap_or(key_upper.as_str());
+
+            match suffix {
+                "SERIES_S" => {
+                    if val == "1" || val.eq_ignore_ascii_case("true") {
+                        meta.console = Some("series-s".to_owned());
+                    }
+                }
+                "RES" | "RESOLUTION" | "MENU_S_RES" => {
+                    if !val.is_empty() && meta.resolution.is_none() {
+                        meta.resolution = Some(format_resolution_label(val));
+                    }
+                }
+                "DLSS" => {
+                    if !val.is_empty() {
+                        dlss_val = Some(val.to_owned());
+                    }
+                }
+                "UPSCALER" => {
+                    if !val.is_empty() {
+                        upscaler_code = Some(val.to_owned());
+                    }
+                }
+                "HW_RT" => {
+                    if val == "1" || val.eq_ignore_ascii_case("true") {
+                        hw_rt = Some(true);
+                    } else if val == "0" || val.eq_ignore_ascii_case("false") {
+                        hw_rt = Some(false);
+                    }
+                }
+                "RT_MODE" => match val.to_ascii_lowercase().as_str() {
+                    "hw" => hw_rt = Some(true),
+                    "sw" => sw_rt = true,
+                    "off" => hw_rt = Some(false),
+                    _ => {}
+                },
+                "BVH_BUILDER" | "SW_RT" | "RAYS" => {
+                    if val == "1" || val.eq_ignore_ascii_case("true") {
+                        sw_rt = true;
+                    }
+                }
+                "FRAMEGEN" | "FRAME_GEN" => {
+                    if !val.is_empty() {
+                        fg_mult = Some(val.to_owned());
+                    }
+                }
+                "FG_TYPE" | "FRAMEGEN_TYPE" => {
+                    if !val.is_empty() {
+                        fg_type = Some(val.to_owned());
+                    }
+                }
+                "STREAM_BUDGET" => {
+                    if let Ok(mb) = val.parse::<u64>() {
+                        if (256..=65_536).contains(&mb) {
+                            meta.stream_budget_mb = Some(mb);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+
+    // Resolve upscaler label
+    if let Some(ref d) = dlss_val {
+        let lower = d.to_ascii_lowercase();
+        if lower != "off" && lower != "0" && lower != "none" {
+            meta.upscaler = Some(format_dlss_mode_label(d));
+        } else if upscaler_code.as_deref() == Some("6")
+            || upscaler_code
+                .as_deref()
+                .is_some_and(|u| u.eq_ignore_ascii_case("fsr"))
+        {
+            meta.upscaler = Some("FSR".to_owned());
+        } else {
+            meta.upscaler = Some("Off".to_owned());
+        }
+    } else if let Some(ref u) = upscaler_code {
+        if u == "6" || u.eq_ignore_ascii_case("fsr") {
+            meta.upscaler = Some("FSR".to_owned());
+        } else {
+            meta.upscaler = Some(u.clone());
+        }
+    }
+
+    // Resolve RT mode (remember: MiniVI v2.0 enables HW-RT by default unless HW_RT=0 is set)
+    let is_v2 = is_minivi_v2_version(meta.minivi_version.as_deref());
+    meta.rt_mode = match hw_rt {
+        Some(true) => Some("HW-RT".to_owned()),
+        Some(false) => Some("Off".to_owned()),
+        None if sw_rt => Some("SW-RT".to_owned()),
+        None if is_v2 => Some("HW-RT".to_owned()),
+        None => Some("Off".to_owned()),
+    };
+
+    // Resolve Frame Generation label
+    if let Some(ref mult_raw) = fg_mult {
+        let clean = mult_raw.trim().trim_end_matches('x').trim_end_matches('X');
+        if let Ok(n) = clean.parse::<u32>() {
+            if n >= 2 {
+                let backend = match fg_type.as_deref().map(str::to_ascii_lowercase).as_deref() {
+                    Some("dlss") => " (DLSS)",
+                    Some("fsr") => " (FSR)",
+                    _ => "",
+                };
+                meta.fg_mode = Some(format!("{n}x{backend}"));
+            } else {
+                meta.fg_mode = Some("Off".to_owned());
+            }
+        } else if mult_raw.eq_ignore_ascii_case("off") || mult_raw == "0" {
+            meta.fg_mode = Some("Off".to_owned());
+        } else {
+            meta.fg_mode = Some(mult_raw.clone());
+        }
+    } else {
+        meta.fg_mode = Some("Off".to_owned());
+    }
+
+    meta
+}
+
+fn downsample_fps_points(raw: Vec<FpsTimePoint>, max_points: usize) -> Vec<FpsTimePoint> {
+    let n = raw.len();
+    if n <= max_points || max_points < 2 {
+        return raw;
+    }
+    let mut out = Vec::with_capacity(max_points);
+    for b in 0..max_points {
+        let start = b * n / max_points;
+        let end = ((b + 1) * n / max_points).max(start + 1).min(n);
+        let slice = &raw[start..end];
+        let len = slice.len() as f64;
+        let t_secs = round2(slice.iter().map(|p| p.t_secs).sum::<f64>() / len);
+        let fps = round2(slice.iter().map(|p| p.fps).sum::<f64>() / len);
+        let frametime_ms = round2(slice.iter().map(|p| p.frametime_ms).sum::<f64>() / len);
+        let avg_opt = |iter: Vec<f64>| -> Option<f64> {
+            if iter.is_empty() {
+                None
+            } else {
+                Some(round2(iter.iter().sum::<f64>() / iter.len() as f64))
+            }
+        };
+        let prep_ms = avg_opt(slice.iter().filter_map(|p| p.prep_ms).collect());
+        let gpu_ms = avg_opt(slice.iter().filter_map(|p| p.gpu_ms).collect());
+        let copyback_ms = avg_opt(slice.iter().filter_map(|p| p.copyback_ms).collect());
+        let draws = (slice.iter().map(|p| p.draws as f64).sum::<f64>() / len).round() as u64;
+        let in_world_count = slice.iter().filter(|p| p.in_world).count();
+        let in_world = in_world_count * 2 >= slice.len();
+        let compiling = slice.iter().any(|p| p.compiling);
+        out.push(FpsTimePoint {
+            t_secs,
+            fps,
+            frametime_ms,
+            prep_ms,
+            gpu_ms,
+            copyback_ms,
+            draws,
+            in_world,
+            compiling,
+        });
+    }
+    out
+}
+
+fn downsample_mem_points(raw: Vec<MemTimePoint>, max_points: usize) -> Vec<MemTimePoint> {
+    let n = raw.len();
+    if n <= max_points || max_points < 2 {
+        return raw;
+    }
+    let mut out = Vec::with_capacity(max_points);
+    for b in 0..max_points {
+        let start = b * n / max_points;
+        let end = ((b + 1) * n / max_points).max(start + 1).min(n);
+        let slice = &raw[start..end];
+        let t_secs = round2(
+            slice.iter().map(|p| p.t_secs).sum::<f64>() / slice.len() as f64,
+        );
+        // Preserve peak usage (max) and tightest DXGI budget (min) inside each bucket so
+        // VRAM spikes and budget drops are never smoothed away.
+        let vram_used_mb = slice.iter().filter_map(|p| p.vram_used_mb).max();
+        let vram_budget_mb = slice.iter().filter_map(|p| p.vram_budget_mb).min();
+        let shared_vram_mb = slice.iter().filter_map(|p| p.shared_vram_mb).max();
+        let ram_mb = slice.iter().filter_map(|p| p.ram_mb).max();
+        let commit_mb = slice.iter().filter_map(|p| p.commit_mb).max();
+        out.push(MemTimePoint {
+            t_secs,
+            vram_used_mb,
+            vram_budget_mb,
+            shared_vram_mb,
+            ram_mb,
+            commit_mb,
+        });
+    }
+    out
+}
+
+/// Parses a `minivi-play-*.log` (both MiniVI v1 `victory` and MiniVI v2.0 `larp` formats)
+/// into structured header metadata, in-world summary KPIs, and downsampled time-series arrays
+/// for interactive per-run analytics charts and side-by-side run comparisons.
+pub fn parse_play_log_timeseries(file_name: &str, log_text: &str) -> PlayLogTimeSeries {
+    static FPS_RE: OnceLock<Regex> = OnceLock::new();
+    static FT_RE: OnceLock<Regex> = OnceLock::new();
+    static PREP_RE: OnceLock<Regex> = OnceLock::new();
+    static GPU_RE: OnceLock<Regex> = OnceLock::new();
+    static COPY_RE: OnceLock<Regex> = OnceLock::new();
+    static COPIES_MB_RE: OnceLock<Regex> = OnceLock::new();
+    static DRAWS_RE: OnceLock<Regex> = OnceLock::new();
+    static BEING_MADE_RE: OnceLock<Regex> = OnceLock::new();
+    static DROPPED_PIPE_RE: OnceLock<Regex> = OnceLock::new();
+    static DROPPED_INDIRECT_RE: OnceLock<Regex> = OnceLock::new();
+    static STREAM_BUDGET_RE: OnceLock<Regex> = OnceLock::new();
+    static NONZERO_EXIT_RE: OnceLock<Regex> = OnceLock::new();
+    static DEDICATED_RE: OnceLock<Regex> = OnceLock::new();
+    static BUDGET_RE: OnceLock<Regex> = OnceLock::new();
+    static SHARED_RE: OnceLock<Regex> = OnceLock::new();
+    static SHARED_PROSE_OWN_RE: OnceLock<Regex> = OnceLock::new();
+    static SHARED_PROSE_USED_RE: OnceLock<Regex> = OnceLock::new();
+    static PRIVATE_COMMIT_RE: OnceLock<Regex> = OnceLock::new();
+    static WORKING_SET_RE: OnceLock<Regex> = OnceLock::new();
+    static LARP_RAM_RE: OnceLock<Regex> = OnceLock::new();
+    static LARP_COMMIT_RE: OnceLock<Regex> = OnceLock::new();
+
+    let fps_re = FPS_RE.get_or_init(|| {
+        Regex::new(r"(?i)\b(\d{1,4}(?:\.\d{1,2})?)\s*fps,").expect("valid fps regex")
+    });
+    let ft_re = FT_RE.get_or_init(|| {
+        Regex::new(r"(?i)\b(\d+(?:\.\d+)?)\s*ms/frame\b").expect("valid frametime regex")
+    });
+    let prep_re = PREP_RE.get_or_init(|| {
+        Regex::new(r"(?i)(?:\bpreparing\s*[:=]?\s*(\d+(?:\.\d+)?)\s*ms\b|\b(\d+(?:\.\d+)?)\s*(?:ms\s+)?preparing\b)")
+            .expect("valid preparing regex")
+    });
+    let gpu_re = GPU_RE.get_or_init(|| {
+        Regex::new(r"(?i)(?:\bgpu\s*[:=]?\s*(\d+(?:\.\d+)?)\s*ms\b|\b(\d+(?:\.\d+)?)\s*(?:ms\s+)?on\s+the\s+gpu\b)")
+            .expect("valid gpu ms regex")
+    });
+    let copy_re = COPY_RE.get_or_init(|| {
+        Regex::new(r"(?i)(?:\bcopy(?:ing)?[\-_ ]?back\s*[:=]?\s*(\d+(?:\.\d+)?)\s*ms\b|\b(\d+(?:\.\d+)?)\s*(?:ms\s+)?copy(?:ing)?[\-_ ]?back\b)")
+            .expect("valid copyback regex")
+    });
+    let copies_mb_re = COPIES_MB_RE.get_or_init(|| {
+        Regex::new(r"(?i)\bcopies\s+\d+(?:\.\d+)?\s*ms\s+(\d+(?:\.\d+)?)\s*m(?:i)?b\b")
+            .expect("valid copies mb regex")
+    });
+    let draws_re = DRAWS_RE.get_or_init(|| {
+        Regex::new(r"(?i)(?:\b(\d+)\s+draws(?:/frame)?\b|\bdraws\s*[:=]\s*(\d+)\b)")
+            .expect("valid draws regex")
+    });
+    let being_made_re = BEING_MADE_RE.get_or_init(|| {
+        Regex::new(r"(?i)\b(\d+)\s+being\s+made\b").expect("valid being made regex")
+    });
+    let dropped_pipe_re = DROPPED_PIPE_RE.get_or_init(|| {
+        Regex::new(r"(?i)\b(\d+)\s+without\s+a\s+host\s+pipeline\b")
+            .expect("valid dropped pipeline regex")
+    });
+    let dropped_indirect_re = DROPPED_INDIRECT_RE.get_or_init(|| {
+        Regex::new(r"(?i)\b(\d+)\s+indirect\s+executions?\b")
+            .expect("valid dropped indirect regex")
+    });
+    let stream_budget_re = STREAM_BUDGET_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)(?:\b(?:LARP_|VICTORY_|MINIVI_)?STREAM_BUDGET\s*=\s*(\d+)\b|--stream-budget\s+(\d+)\b|\bstream\s+budget(?:\s+of|\s*[:=])?\s*(\d+)\s*m(?:i)?b\b)",
+        )
+        .expect("valid stream budget regex")
+    });
+    let nonzero_exit_re = NONZERO_EXIT_RE.get_or_init(|| {
+        Regex::new(r"(?i)\bexited\s+with\s+code\s+(-?[1-9]\d*)\b")
+            .expect("valid nonzero exit regex")
+    });
+    let dedicated_re = DEDICATED_RE.get_or_init(|| {
+        Regex::new(r"(?i)\bdedicated_mb\s*=\s*(\d+)\b").expect("valid dedicated_mb regex")
+    });
+    let budget_re = BUDGET_RE
+        .get_or_init(|| Regex::new(r"(?i)\bbudget_mb\s*=\s*(\d+)\b").expect("valid budget_mb regex"));
+    let shared_re = SHARED_RE
+        .get_or_init(|| Regex::new(r"(?i)\bshared_mb\s*=\s*(\d+)\b").expect("valid shared_mb regex"));
+    let shared_prose_own_re = SHARED_PROSE_OWN_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\bthe PC's shared with the card:\s*budget\s+\d+\s*m(?:i)?b,\s*in\s+use\s+(\d+)\s*m(?:i)?b\b",
+        )
+        .expect("valid shared prose own regex")
+    });
+    let shared_prose_used_re = SHARED_PROSE_USED_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\b(\d+)\s*m(?:i)?b\s+of\s+the\s+PC's\s+(?:memory\s+shared\s+with\s+it|shared\s+memory)\b",
+        )
+        .expect("valid shared prose used regex")
+    });
+    let private_commit_re = PRIVATE_COMMIT_RE.get_or_init(|| {
+        Regex::new(r"(?i)\bprivate_commit_mb\s*=\s*(\d+)\b").expect("valid private_commit_mb regex")
+    });
+    let working_set_re = WORKING_SET_RE.get_or_init(|| {
+        Regex::new(r"(?i)\bworking_set_mb\s*=\s*(\d+)\b").expect("valid working_set_mb regex")
+    });
+    let larp_ram_re = LARP_RAM_RE.get_or_init(|| {
+        Regex::new(r"(?i)\bRAM\s+(\d+)\s*M(?:i)?B\b").expect("valid larp RAM regex")
+    });
+    let larp_commit_re = LARP_COMMIT_RE.get_or_init(|| {
+        Regex::new(r"(?i)\bcommit\s+(\d+)\s*M(?:i)?B\b").expect("valid larp commit regex")
+    });
+
+    let header = log_text
+        .lines()
+        .next()
+        .map(parse_run_log_header)
+        .unwrap_or_default();
+    let mut metadata = parse_metadata_from_header(file_name, &header);
+
+    let mut raw_fps: Vec<FpsTimePoint> = Vec::new();
+    let mut raw_mem: Vec<MemTimePoint> = Vec::new();
+    let mut in_world_copies_mb: Vec<f64> = Vec::new();
+
+    let mut first_log_ts: Option<f64> = None;
+    let mut last_log_ts: Option<f64> = None;
+    let mut synthetic_t: f64 = 0.0;
+    let mut saw_any_fps = false;
+
+    let mut kpis = PlayLogKpis::default();
+    let mut saw_crash = false;
+    let mut saw_killed = false;
+    let mut saw_clean_exit = false;
+
+    for raw_line in log_text.lines() {
+        let cleaned_owned;
+        let line: &str = if raw_line.contains('\x1b') {
+            cleaned_owned = crate::sanitizer::strip_ansi_codes(raw_line);
+            &cleaned_owned
+        } else {
+            raw_line
+        };
+
+        let parsed_ts = extract_line_timestamp_secs(line).map(|mut t| {
+            if let Some(first) = first_log_ts {
+                if t < first && first < 86_400.0 && t < 86_400.0 {
+                    t += 86_400.0;
+                }
+            } else {
+                first_log_ts = Some(t);
+            }
+            last_log_ts = Some(last_log_ts.map_or(t, |prev| prev.max(t)));
+            t
+        });
+
+        let has_fps_window = fps_re.is_match(line);
+        let cur_t: f64 = if let (Some(base), Some(ts)) = (first_log_ts, parsed_ts) {
+            let rel = (ts - base).max(0.0);
+            synthetic_t = synthetic_t.max(rel);
+            rel
+        } else {
+            if has_fps_window {
+                if saw_any_fps {
+                    synthetic_t += 5.0;
+                }
+                saw_any_fps = true;
+            }
+            synthetic_t
+        };
+
+        if metadata.stream_budget_mb.is_none() {
+            if let Some(cap) = stream_budget_re.captures(line) {
+                if let Some(mb) = cap
+                    .get(1)
+                    .or_else(|| cap.get(2))
+                    .or_else(|| cap.get(3))
+                    .and_then(|m| m.as_str().parse::<u64>().ok())
+                {
+                    if (256..=65_536).contains(&mb) {
+                        metadata.stream_budget_mb = Some(mb);
+                    }
+                }
+            }
+        }
+
+        // 1. Frame-stats time point (`fps, ... draws/frame`)
+        if let Some(fps_cap) = fps_re.captures(line) {
+            if let Ok(fps) = fps_cap[1].parse::<f64>() {
+                if fps > 0.0 && fps <= 2000.0 {
+                    let draws = draws_re.captures(line).and_then(|c| {
+                        c.get(1)
+                            .or_else(|| c.get(2))
+                            .and_then(|m| m.as_str().parse::<u64>().ok())
+                    });
+                    if let Some(d) = draws {
+                        let in_world = d >= MIN_IN_WORLD_DRAWS;
+                        let ft = ft_re
+                            .captures(line)
+                            .and_then(|c| c[1].parse::<f64>().ok())
+                            .filter(|v| *v > 0.0)
+                            .unwrap_or_else(|| 1000.0 / fps);
+                        let prep = prep_re.captures(line).and_then(|c| {
+                            c.get(1)
+                                .or_else(|| c.get(2))
+                                .and_then(|m| m.as_str().parse::<f64>().ok())
+                        });
+                        let gpu = gpu_re.captures(line).and_then(|c| {
+                            c.get(1)
+                                .or_else(|| c.get(2))
+                                .and_then(|m| m.as_str().parse::<f64>().ok())
+                        });
+                        let copy = copy_re.captures(line).and_then(|c| {
+                            c.get(1)
+                                .or_else(|| c.get(2))
+                                .and_then(|m| m.as_str().parse::<f64>().ok())
+                        });
+                        let being_made = extract_u64_kv(line, being_made_re).unwrap_or(0);
+                        let dropped_pipe = extract_u64_kv(line, dropped_pipe_re).unwrap_or(0);
+                        let dropped_indirect =
+                            extract_u64_kv(line, dropped_indirect_re).unwrap_or(0);
+                        let compiling = being_made > 0
+                            || (being_made_re.find(line).is_none() && dropped_pipe > 0);
+
+                        kpis.dropped_draws_total = kpis
+                            .dropped_draws_total
+                            .saturating_add(dropped_pipe)
+                            .saturating_add(dropped_indirect);
+
+                        if in_world {
+                            if let Some(cm) = copies_mb_re
+                                .captures(line)
+                                .and_then(|c| c[1].parse::<f64>().ok())
+                                .filter(|v| v.is_finite() && *v >= 0.0 && *v <= 100_000.0)
+                            {
+                                in_world_copies_mb.push(cm);
+                            }
+                        }
+
+                        raw_fps.push(FpsTimePoint {
+                            t_secs: round2(cur_t),
+                            fps: round2(fps),
+                            frametime_ms: round2(ft),
+                            prep_ms: prep.map(round2),
+                            gpu_ms: gpu.map(round2),
+                            copyback_ms: copy.map(round2),
+                            draws: d,
+                            in_world,
+                            compiling,
+                        });
+                    }
+                }
+            }
+        }
+
+        // 2. Memory time point (VRAM used/budget, shared VRAM, RAM/working set, commit)
+        let mut vram_used: Option<u64> = extract_u64_kv(line, dedicated_re)
+            .filter(|v| (16..=262_144).contains(v));
+        let mut vram_budget: Option<u64> = extract_u64_kv(line, budget_re)
+            .filter(|v| (512..=262_144).contains(v));
+        if let Some((u, b)) = extract_vram_pair(line) {
+            vram_used = Some(vram_used.map_or(u, |cur| cur.max(u)));
+            vram_budget = Some(vram_budget.map_or(b, |cur| cur.min(b)));
+        }
+        let shared_vram: Option<u64> = extract_u64_kv(line, shared_re)
+            .or_else(|| extract_u64_kv(line, shared_prose_own_re))
+            .or_else(|| extract_u64_kv(line, shared_prose_used_re))
+            .filter(|v| *v <= 524_288);
+        let ram_mb: Option<u64> = extract_u64_kv(line, working_set_re)
+            .or_else(|| extract_u64_kv(line, larp_ram_re))
+            .filter(|v| (1..=1_048_576).contains(v));
+        let commit_mb: Option<u64> = extract_u64_kv(line, private_commit_re)
+            .or_else(|| extract_u64_kv(line, larp_commit_re))
+            .filter(|v| (1..=1_048_576).contains(v));
+
+        if let Some(u) = vram_used {
+            kpis.peak_dedicated_vram_mb =
+                Some(kpis.peak_dedicated_vram_mb.map_or(u, |cur| cur.max(u)));
+        }
+        if let Some(b) = vram_budget {
+            kpis.min_dxgi_budget_mb = Some(kpis.min_dxgi_budget_mb.map_or(b, |cur| cur.min(b)));
+        }
+        if let Some(s) = shared_vram {
+            kpis.peak_shared_vram_mb = Some(kpis.peak_shared_vram_mb.map_or(s, |cur| cur.max(s)));
+        }
+        if let Some(r) = ram_mb {
+            kpis.peak_ram_mb = Some(kpis.peak_ram_mb.map_or(r, |cur| cur.max(r)));
+        }
+        if let Some(c) = commit_mb {
+            kpis.peak_commit_mb = Some(kpis.peak_commit_mb.map_or(c, |cur| cur.max(c)));
+        }
+
+        if vram_used.is_some()
+            || vram_budget.is_some()
+            || shared_vram.is_some()
+            || ram_mb.is_some()
+            || commit_mb.is_some()
+        {
+            let t_rounded = round2(cur_t);
+            let merged = if let Some(last) = raw_mem.last_mut() {
+                if (last.t_secs - t_rounded).abs() < 0.5 {
+                    if let Some(u) = vram_used {
+                        last.vram_used_mb = Some(last.vram_used_mb.map_or(u, |cur| cur.max(u)));
+                    }
+                    if let Some(b) = vram_budget {
+                        last.vram_budget_mb =
+                            Some(last.vram_budget_mb.map_or(b, |cur| cur.min(b)));
+                    }
+                    if let Some(s) = shared_vram {
+                        last.shared_vram_mb =
+                            Some(last.shared_vram_mb.map_or(s, |cur| cur.max(s)));
+                    }
+                    if let Some(r) = ram_mb {
+                        last.ram_mb = Some(last.ram_mb.map_or(r, |cur| cur.max(r)));
+                    }
+                    if let Some(c) = commit_mb {
+                        last.commit_mb = Some(last.commit_mb.map_or(c, |cur| cur.max(c)));
+                    }
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+
+            if !merged {
+                raw_mem.push(MemTimePoint {
+                    t_secs: t_rounded,
+                    vram_used_mb: vram_used,
+                    vram_budget_mb: vram_budget,
+                    shared_vram_mb: shared_vram,
+                    ram_mb,
+                    commit_mb,
+                });
+            }
+        }
+
+        // 3. Error / warning / exit classification
+        let lower = line.to_ascii_lowercase();
+        let is_dred = lower.contains("dred")
+            && (lower.contains("breadcrumb")
+                || lower.contains("page fault")
+                || lower.contains("error")
+                || lower.contains("auto-breadcrumb"));
+        let is_dev_rem = lower.contains("dxgi_error_device_removed")
+            || lower.contains("dxgi_error_device_hung")
+            || lower.contains("device_removed")
+            || lower.contains("device_hung")
+            || lower.contains("0x887a0005")
+            || lower.contains("0x887a0006")
+            || lower.contains("0x887a0007");
+        let has_real_fatal = lower.contains("fatal")
+            && !lower.contains("non-fatal")
+            && !lower.contains("nonfatal")
+            && !lower.contains("fatal=0")
+            && !lower.contains("fatal: 0")
+            && !lower.contains("0 fatal");
+        let is_fatal = has_real_fatal
+            || lower.contains("panicked at")
+            || lower.contains("exception_access_violation")
+            || lower.contains("0xc0000005")
+            || lower.contains("e_outofmemory")
+            || lower.contains("out of video memory");
+
+        if is_dred || is_dev_rem || is_fatal || nonzero_exit_re.is_match(line) {
+            saw_crash = true;
+        }
+        if lower.contains("stopped by user")
+            || lower.contains("terminated by user")
+            || lower.contains("killed by user")
+        {
+            saw_killed = true;
+        }
+        if lower.contains("exited with code 0")
+            || lower.contains("exit code 0")
+            || lower.contains("clean exit")
+        {
+            saw_clean_exit = true;
+        }
+
+        if lower.contains(" error ")
+            || lower.starts_with("error")
+            || lower.contains("[error]")
+            || is_fatal
+            || is_dev_rem
+        {
+            kpis.error_count += 1;
+        } else if lower.contains(" warn ")
+            || lower.starts_with("warn")
+            || lower.contains("[warn]")
+        {
+            kpis.warning_count += 1;
+        }
+    }
+
+    // Compute exact durations (total, in-world, shader-compile) from un-downsampled points
+    let duration_secs = match (first_log_ts, last_log_ts) {
+        (Some(base), Some(last)) if last >= base => Some(round2(last - base)),
+        _ if !raw_fps.is_empty() => {
+            let max_t = raw_fps
+                .last()
+                .map(|p| p.t_secs)
+                .unwrap_or(0.0)
+                .max(raw_mem.last().map(|p| p.t_secs).unwrap_or(0.0));
+            Some(round2(max_t + 5.0))
+        }
+        _ => None,
+    };
+
+    let mut in_world_secs = 0.0_f64;
+    let mut compile_secs = 0.0_f64;
+    for (idx, pt) in raw_fps.iter().enumerate() {
+        let dt = if idx > 0 {
+            let gap = (pt.t_secs - raw_fps[idx - 1].t_secs).max(0.0);
+            if gap > 0.0 && gap <= 60.0 {
+                gap
+            } else {
+                5.0
+            }
+        } else {
+            5.0
+        };
+        if pt.in_world {
+            in_world_secs += dt;
+        }
+        if pt.compiling {
+            compile_secs += dt;
+        }
+    }
+    metadata.duration_secs = duration_secs;
+    metadata.in_world_duration_secs = (in_world_secs > 0.0).then_some(round2(in_world_secs));
+    metadata.shader_compile_secs = (compile_secs > 0.0).then_some(round2(compile_secs));
+
+    metadata.exit_status = if saw_crash {
+        "crash".to_owned()
+    } else if saw_killed {
+        "killed".to_owned()
+    } else if saw_clean_exit || !raw_fps.is_empty() {
+        "clean".to_owned()
+    } else {
+        "unknown".to_owned()
+    };
+
+    // Compute in-world KPIs from full un-downsampled samples
+    kpis.total_windows = raw_fps.len();
+    let iw: Vec<&FpsTimePoint> = raw_fps.iter().filter(|p| p.in_world).collect();
+    kpis.in_world_windows = iw.len();
+    if !iw.is_empty() {
+        let mut fps_vals: Vec<f64> = iw.iter().map(|p| p.fps).collect();
+        let sum: f64 = fps_vals.iter().sum();
+        kpis.avg_fps = Some(round2(sum / fps_vals.len() as f64));
+        fps_vals.sort_by(|a, b| a.total_cmp(b));
+        kpis.min_fps = fps_vals.first().copied().map(round2);
+        kpis.max_fps = fps_vals.last().copied().map(round2);
+        kpis.median_fps = median_f64_opt(&mut fps_vals);
+        kpis.p1_low_fps = percentile_sorted_asc(&fps_vals, 0.01);
+        kpis.p5_low_fps = percentile_sorted_asc(&fps_vals, 0.05);
+
+        let mut preps: Vec<f64> = iw.iter().filter_map(|p| p.prep_ms).collect();
+        let mut gpus: Vec<f64> = iw.iter().filter_map(|p| p.gpu_ms).collect();
+        let mut copies: Vec<f64> = iw.iter().filter_map(|p| p.copyback_ms).collect();
+        kpis.median_prep_ms = median_f64_opt(&mut preps);
+        kpis.median_gpu_ms = median_f64_opt(&mut gpus);
+        kpis.median_copyback_ms = median_f64_opt(&mut copies);
+        if !in_world_copies_mb.is_empty() {
+            kpis.avg_copies_mb_per_frame = Some(round2(
+                in_world_copies_mb.iter().sum::<f64>() / in_world_copies_mb.len() as f64,
+            ));
+        }
+    }
+
+    PlayLogTimeSeries {
+        metadata,
+        kpis,
+        fps_points: downsample_fps_points(raw_fps, MAX_TIMESERIES_POINTS),
+        mem_points: downsample_mem_points(raw_mem, MAX_TIMESERIES_POINTS),
+    }
 }
 
 /// Formats a duration in seconds as `Xm Ys` (or `Ys` when under 60s), e.g., `4m 12s`.
@@ -2858,5 +3716,118 @@ INFO larp_gpu::host: 19.2 fps, 52.1 ms/frame (9.8 ms preparing: copies 0.0 ms 0.
         );
         assert_eq!(budget_change_only.memory.peak_dedicated_vram_mb, Some(6120));
         assert_eq!(budget_change_only.memory.min_dxgi_budget_mb, Some(6950));
+    }
+
+    #[test]
+    fn parses_play_log_timeseries_for_v1_and_v2_larp_plus_downsampling() {
+        // 1. MiniVI v1 (`victory`) log with structured telemetry + crash exit
+        let v1_log = "\
+# version=v2026.12.04.10 console=series-x build=release switches: VICTORY_RES=4k VICTORY_DLSS=quality VICTORY_HW_RT=1
+2026-12-06T08:00:00.000Z INFO victory_gpu::host: 140.0 fps, 7.1 ms/frame (1.0 preparing: copies 0.1 ms 1.0 MB; 2.5 on the GPU; 0.1 copying back 0.0 MB), 45 draws/frame, dropped 0 without a host pipeline
+2026-12-06T08:00:10.000Z INFO victory_gpu::host: 24.0 fps, 41.7 ms/frame (14.0 preparing: copies 3.0 ms 32.0 MB; 22.0 on the GPU; 2.0 copying back 8.0 MB), 2200 draws/frame, dropped 2 without a host pipeline
+2026-12-06T08:00:10.100Z INFO victory_gpu::host::telemetry: dedicated_mb=6120 budget_mb=7420 shared_mb=310 working_set_mb=8200 private_commit_mb=10400
+2026-12-06T08:00:20.000Z INFO victory_gpu::host: 28.0 fps, 35.7 ms/frame (12.0 preparing: copies 2.5 ms 28.0 MB; 18.0 on the GPU; 1.6 copying back 6.0 MB), 2400 draws/frame, dropped 0 without a host pipeline
+2026-12-06T08:00:20.100Z INFO victory_gpu::host::telemetry: dedicated_mb=6540 budget_mb=7180 shared_mb=490 working_set_mb=8650 private_commit_mb=10920
+2026-12-06T08:00:25.000Z ERROR victory_gpu::host::dred: DRED auto-breadcrumb report captured after DXGI_ERROR_DEVICE_REMOVED
+";
+        let ts_v1 = parse_play_log_timeseries("minivi-play-v1.log", v1_log);
+        assert_eq!(ts_v1.metadata.minivi_version.as_deref(), Some("v2026.12.04.10"));
+        assert_eq!(ts_v1.metadata.console.as_deref(), Some("series-x"));
+        assert_eq!(ts_v1.metadata.resolution.as_deref(), Some("4K"));
+        assert_eq!(ts_v1.metadata.upscaler.as_deref(), Some("DLSS Quality"));
+        assert_eq!(ts_v1.metadata.rt_mode.as_deref(), Some("HW-RT"));
+        assert_eq!(ts_v1.metadata.fg_mode.as_deref(), Some("Off"));
+        assert_eq!(ts_v1.metadata.exit_status, "crash");
+        assert_eq!(ts_v1.metadata.duration_secs, Some(25.0));
+
+        assert_eq!(ts_v1.kpis.total_windows, 3);
+        assert_eq!(ts_v1.kpis.in_world_windows, 2);
+        assert_eq!(ts_v1.kpis.avg_fps, Some(26.0));
+        assert_eq!(ts_v1.kpis.median_fps, Some(26.0));
+        assert_eq!(ts_v1.kpis.min_fps, Some(24.0));
+        assert_eq!(ts_v1.kpis.max_fps, Some(28.0));
+        assert_eq!(ts_v1.kpis.median_prep_ms, Some(13.0));
+        assert_eq!(ts_v1.kpis.median_gpu_ms, Some(20.0));
+        assert_eq!(ts_v1.kpis.median_copyback_ms, Some(1.8));
+        assert_eq!(ts_v1.kpis.avg_copies_mb_per_frame, Some(30.0));
+        assert_eq!(ts_v1.kpis.peak_dedicated_vram_mb, Some(6540));
+        assert_eq!(ts_v1.kpis.min_dxgi_budget_mb, Some(7180));
+        assert_eq!(ts_v1.kpis.peak_shared_vram_mb, Some(490));
+        assert_eq!(ts_v1.kpis.peak_ram_mb, Some(8650));
+        assert_eq!(ts_v1.kpis.peak_commit_mb, Some(10920));
+        assert_eq!(ts_v1.kpis.dropped_draws_total, 2);
+        assert!(ts_v1.kpis.error_count >= 1);
+        assert_eq!(ts_v1.fps_points.len(), 3);
+        assert!(!ts_v1.fps_points[0].in_world);
+        assert!(ts_v1.fps_points[1].in_world);
+        assert!(ts_v1.fps_points[1].compiling); // v1 dropped_pipe=2 with no being_made clause
+        assert_eq!(ts_v1.mem_points.len(), 2);
+
+        // 2. Real MiniVI v2.0 (`larp`) multi-window log (menu/compile warmup + in-world gameplay + prose VRAM + RAM/commit)
+        let v2_log = "\
+# version=v2026.12.06.04-test.4 console=series-s build=release switches: --res 1080p --dlss quality --stream-budget 2500 LARP_HW_RT=0 --framegen 2 --fg-type dlss
+INFO larp_gpu::host: video memory as the system counts it, at start: the card's own: budget 7400 MB, in use 1420 MB, 3700 MB could still be reserved, 0 MB reserved; the PC's shared with the card: budget 16384 MB, in use 120 MB
+INFO larp_gpu::host: 195.0 fps, 5.1 ms/frame (0.8 ms preparing: copies 0.0 ms 0.1 MB; 1.9 ms on the GPU; 0.0 ms copying back 0.0 MB), 48 draws/frame; dropped per frame: 0 without a host pipeline (0 being made), 0 indirect executions; RAM 4200 MB (4.10 GiB), commit 8100 MB (7.91 GiB)
+INFO larp_gpu::host: 14.0 fps, 71.4 ms/frame (15.2 ms preparing: copies 0.1 ms 0.6 MB; 9.4 ms on the GPU; 0.2 ms copying back 0.0 MB), 6100 draws/frame; dropped per frame: 3 without a host pipeline (6 being made), 1 indirect executions; RAM 9800 MB (9.57 GiB), commit 22400 MB (21.88 GiB)
+INFO larp_gpu::host: the texture queue's room: 5315 MB in use - 120 MB free (90.0 % of a budget of 7400 MB): ok
+INFO larp_gpu::host: 31.0 fps, 32.3 ms/frame (7.0 ms preparing: copies 0.0 ms 0.4 MB; 5.1 ms on the GPU; 0.0 ms copying back 0.0 MB), 7500 draws/frame; dropped per frame: 0 without a host pipeline (0 being made), 0 indirect executions; RAM 11200 MB (10.94 GiB), commit 25100 MB (24.51 GiB)
+INFO larp_gpu::host: 33.0 fps, 30.3 ms/frame (6.6 ms preparing: copies 0.0 ms 0.2 MB; 4.9 ms on the GPU; 0.0 ms copying back 0.0 MB), 7620 draws/frame; dropped per frame: 0 without a host pipeline (0 being made), 0 indirect executions; RAM 11903 MB (11.62 GiB), commit 26064 MB (25.45 GiB)
+INFO larp_gpu::host: the system changed the budget of the card's memory from 7400 MB to 7120 MB (frame 420); at the last look 5840 MB of the card's and 240 MB of the PC's shared memory were in use
+WARN larp_gpu::residency: mild pressure observed
+";
+        let ts_v2 = parse_play_log_timeseries("minivi-play-v2.log", v2_log);
+        assert_eq!(ts_v2.metadata.minivi_version.as_deref(), Some("v2026.12.06.04-test.4"));
+        assert_eq!(ts_v2.metadata.console.as_deref(), Some("series-s"));
+        assert_eq!(ts_v2.metadata.resolution.as_deref(), Some("1080p"));
+        assert_eq!(ts_v2.metadata.upscaler.as_deref(), Some("DLSS Quality"));
+        assert_eq!(ts_v2.metadata.rt_mode.as_deref(), Some("Off"));
+        assert_eq!(ts_v2.metadata.fg_mode.as_deref(), Some("2x (DLSS)"));
+        assert_eq!(ts_v2.metadata.stream_budget_mb, Some(2500));
+        assert_eq!(ts_v2.metadata.exit_status, "clean");
+        assert_eq!(ts_v2.metadata.shader_compile_secs, Some(5.0));
+
+        assert_eq!(ts_v2.kpis.total_windows, 4);
+        assert_eq!(ts_v2.kpis.in_world_windows, 3);
+        assert_eq!(ts_v2.kpis.avg_fps, Some(26.0));
+        assert_eq!(ts_v2.kpis.median_fps, Some(31.0));
+        assert_eq!(ts_v2.kpis.min_fps, Some(14.0));
+        assert_eq!(ts_v2.kpis.max_fps, Some(33.0));
+        assert_eq!(ts_v2.kpis.median_prep_ms, Some(7.0));
+        assert_eq!(ts_v2.kpis.median_gpu_ms, Some(5.1));
+        assert_eq!(ts_v2.kpis.avg_copies_mb_per_frame, Some(0.4));
+        assert_eq!(ts_v2.kpis.peak_dedicated_vram_mb, Some(5840));
+        assert_eq!(ts_v2.kpis.min_dxgi_budget_mb, Some(7120));
+        assert_eq!(ts_v2.kpis.peak_shared_vram_mb, Some(240));
+        assert_eq!(ts_v2.kpis.peak_ram_mb, Some(11903));
+        assert_eq!(ts_v2.kpis.peak_commit_mb, Some(26064));
+        assert_eq!(ts_v2.kpis.dropped_draws_total, 4); // 3 without pipeline + 1 indirect
+        assert_eq!(ts_v2.kpis.warning_count, 1);
+        assert_eq!(ts_v2.kpis.error_count, 0);
+        assert!(!ts_v2.fps_points[0].in_world);
+        assert!(!ts_v2.fps_points[0].compiling);
+        assert!(ts_v2.fps_points[1].in_world);
+        assert!(ts_v2.fps_points[1].compiling);
+        assert!(ts_v2.fps_points[2].in_world);
+        assert!(!ts_v2.fps_points[2].compiling);
+
+        // 3. Large log downsampling caps points at <= 150 while preserving exact KPIs & peak spikes
+        let mut huge = String::from("# version=v2026.12.06.04-test.4 console=series-x build=release switches: LARP_HW_RT=0\n");
+        for i in 0..320 {
+            let fps = if i == 160 { 45.0 } else { 30.0 };
+            let ram = if i == 200 { 14200 } else { 10000 };
+            huge.push_str(&format!(
+                "INFO larp_gpu::host: {fps:.1} fps, 33.3 ms/frame (7.0 ms preparing; 5.0 ms on the GPU; 0.0 ms copying back 0.0 MB), 7000 draws/frame; dropped per frame: 0 without a host pipeline (0 being made), 0 indirect executions; RAM {ram} MB, commit 24000 MB\n"
+            ));
+        }
+        let ts_huge = parse_play_log_timeseries("huge.log", &huge);
+        assert_eq!(ts_huge.kpis.in_world_windows, 320);
+        assert_eq!(ts_huge.kpis.max_fps, Some(45.0));
+        assert_eq!(ts_huge.kpis.peak_ram_mb, Some(14200));
+        assert!(ts_huge.fps_points.len() <= MAX_TIMESERIES_POINTS);
+        assert!(ts_huge.mem_points.len() <= MAX_TIMESERIES_POINTS);
+        assert!(
+            ts_huge.mem_points.iter().any(|p| p.ram_mb == Some(14200)),
+            "downsampling must preserve peak RAM spike inside its bucket"
+        );
     }
 }

@@ -187,7 +187,9 @@ export function parseWhatsNewBullets(
 }
 
 export const FALLBACK_LAUNCHER_HIGHLIGHTS: string[] = [
-  "Full MiniVI v2.0 memory & VRAM telemetry: accurately parses v2.0 RAM, private commit, and DXGI video memory lines so MiniVI Live and PortWatch Lab reports show real RAM/VRAM numbers instead of blanks.",
-  "Added 1-click '+ Direct mouse camera' preset chip in Advanced Environment Overrides when using a MiniVI v2.0 build so testers can enable direct mouse-look camera without typing overrides manually.",
-  "Updated the 10–12 GB GPU recommendation hint to reflect MiniVI v2.0's automatic 10–12 GB VRAM headroom management (3500 MB stream budget + texture aliasing).",
+  "Hardware RT ON by default for MiniVI v2.0 builds on 8 GB+ RT GPUs: v2.0 relies on lightweight RTGI (~270 MB VRAM, 30+ fps on 8 GB RTX) for indirect lighting so interiors and nights look right out of the box, with a clear warning if you turn RT Off.",
+  "Fixed 125% / 150% Windows DPI scaling black L-border on screenshots: F12 and Capture Now now capture full physical monitor pixels (e.g. full 2560x1440 at 125% DPI) with zero right/bottom black bars.",
+  "Fixed PresentMon Command Line Parse Error for users with Intel PresentMon 2.x Desktop installed: ignores the PresentMon GUI app, prefers the standalone console binary, and resets the Recording indicator cleanly if PresentMon exits early.",
+  "Per-Run Log Analytics & Interactive Time-Series Charts + Run Compare: click any saved play log in Logs & Report (or View Charts on any Lab Run) for FPS/Frame Time, VRAM vs DXGI Budget & RAM, and CPU Prep / GPU / Copyback charts with hover tooltips.",
+  "Masked token copy controls in QA & Feedback: verified testers can re-copy their !verify command or invite token anytime from the header without ever exposing the token on screen.",
 ];

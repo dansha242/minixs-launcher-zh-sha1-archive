@@ -19,6 +19,7 @@ import type {
   LogReadResult,
   MiniViReleaseInfo,
   PerfLogPromptCandidate,
+  PlayLogTimeSeries,
   PreflightReport,
   PreloadProgressPayload,
   PresentMonRecordingState,
@@ -111,6 +112,8 @@ export const api = {
   readVictoryLog: (path: string) => invoke<LogReadResult>("read_victory_log", { path }),
   analyzeCurrentLogs: (logText: string) =>
     invoke<LogAnalysis>("analyze_current_logs", { logText }),
+  analyzePlayLogTimeseries: (path: string) =>
+    invoke<PlayLogTimeSeries>("analyze_play_log_timeseries", { path }),
 
   getReportPreview: () => invoke<ReportPreview>("get_report_preview"),
   sendReport: (trigger?: string) =>

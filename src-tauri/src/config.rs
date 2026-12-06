@@ -1299,7 +1299,10 @@ pub fn build_play_args_for_build(
     match effective_ray_tracing_mode(settings) {
         "hw" => {
             push_set(&mut args, "HW_RT", "1");
-            if !is_v2_build {
+            if is_v2_build {
+                args.push("--set".to_owned());
+                args.push("LARP_HW_RT=1".to_owned());
+            } else {
                 push_set(&mut args, "RAYS", "1");
             }
         }
@@ -1930,6 +1933,7 @@ mod tests {
             true,
         );
         assert!(v2_hw.contains(&"VICTORY_HW_RT=1".to_owned()));
+        assert!(v2_hw.contains(&"LARP_HW_RT=1".to_owned()));
         assert!(!v2_hw.iter().any(|a| a.contains("VICTORY_RAYS")));
         assert!(!v2_hw.iter().any(|a| a.contains("LARP_HW_RT=0")));
 

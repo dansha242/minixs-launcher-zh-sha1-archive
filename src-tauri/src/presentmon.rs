@@ -8,10 +8,90 @@ use serde::{Deserialize, Serialize};
 pub const OFFICIAL_PRESENTMON_DOWNLOAD_URL: &str =
     "https://github.com/GameTechDev/PresentMon/releases/download/v2.6.0/PresentMon-2.6.0-x64.exe";
 
+const PRESENTMON_CONSOLE_BIN: &str = "PresentMonConsoleApplication.exe";
+
 const PRESENTMON_BIN_NAMES: &[&str] = &[
-    "PresentMonConsoleApplication.exe",
+    PRESENTMON_CONSOLE_BIN,
     "PresentMon.exe",
 ];
+
+/// Reads the Windows PE Optional Header `Subsystem` field (`2` = GUI, `3` = CUI/Console)
+/// from the first 4 KiB of an executable. Returns `None` if the file isn't a full PE image.
+pub fn read_pe_subsystem(path: &Path) -> Option<u16> {
+    use std::io::Read;
+
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut buf = [0u8; 4096];
+    let n = file.read(&mut buf).ok()?;
+    if n < 0x40 || &buf[0..2] != b"MZ" {
+        return None;
+    }
+    let pe_off = u32::from_le_bytes(buf[0x3C..0x40].try_into().ok()?) as usize;
+    if pe_off.checked_add(24 + 70)? > n {
+        return None;
+    }
+    if &buf[pe_off..pe_off + 4] != b"PE\0\0" {
+        return None;
+    }
+    let opt_off = pe_off + 24;
+    let magic = u16::from_le_bytes(buf[opt_off..opt_off + 2].try_into().ok()?);
+    if magic != 0x10B && magic != 0x20B {
+        return None;
+    }
+    // `Subsystem` is at offset 68 (0x44) inside both PE32 and PE32+ Optional Headers.
+    let sub_off = opt_off + 68;
+    Some(u16::from_le_bytes(buf[sub_off..sub_off + 2].try_into().ok()?))
+}
+
+/// Validates that `path` is a real PresentMon console CLI executable — NEVER the Intel
+/// PresentMon 2.x Desktop GUI app (`PresentMonApplication\PresentMon.exe`), which rejects
+/// console flags (`--no_console_stats`, `--stop_existing_session`, `--terminate_on_proc_exit`,
+/// `--terminate_existing`) with a Windows Command Line Parse Error MessageBox.
+pub fn is_valid_presentmon_console_binary(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+
+    if file_name == "presentmon.exe" {
+        if let Some(parent) = path.parent() {
+            let parent_name = parent
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            // Intel PresentMon 2.x GUI app lives at `...\PresentMonApplication\PresentMon.exe`.
+            if parent_name == "presentmonapplication" {
+                return false;
+            }
+            // Reject any `PresentMon.exe` sitting beside CEF/Electron/GUI runtime DLLs.
+            for gui_marker in [
+                "libcef.dll",
+                "chrome_elf.dll",
+                "PresentMonUI.dll",
+                "WebView2Loader.dll",
+                "CEF",
+            ] {
+                if parent.join(gui_marker).exists() {
+                    return false;
+                }
+            }
+        }
+    }
+
+    // Reject Windows GUI subsystem (`IMAGE_SUBSYSTEM_WINDOWS_GUI = 2`) binaries outright.
+    if let Some(subsystem) = read_pe_subsystem(path) {
+        if subsystem == 2 {
+            return false;
+        }
+    }
+
+    true
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PresentMonStatus {
@@ -96,40 +176,18 @@ pub fn quote_windows_arg(arg: &str) -> String {
     out
 }
 
-/// Locates `PresentMonConsoleApplication.exe` / `PresentMon.exe`, preferring:
-/// 1. Already-installed system Intel PresentMon
-/// 2. Bundled launcher resources directory / beside launcher executable
-/// 3. Cached official MIT PresentMon console binary (`%LOCALAPPDATA%\victory\tools\...`)
-/// 4. PresentMon on system `PATH`
+/// Locates a valid PresentMon **console** CLI binary, preferring:
+/// 1. Bundled launcher resources directory / beside launcher executable
+/// 2. Cached official MIT standalone console binary (`%LOCALAPPDATA%\victory\tools\PresentMonConsoleApplication.exe`)
+/// 3. System Intel PresentMon folders — matching **only** `PresentMonConsoleApplication.exe`
+///    (never `PresentMonApplication\PresentMon.exe`, which is the Intel PresentMon 2.x GUI app)
+/// 4. Validated console PresentMon binary on system `PATH` (preferring `PresentMonConsoleApplication.exe`
+///    and rejecting any GUI-subsystem `PresentMon.exe`)
 pub fn find_presentmon_exe(
     victory_home: &Path,
     resource_dir: Option<&Path>,
 ) -> Option<(PathBuf, &'static str)> {
-    // 1. Installed Intel PresentMon locations
-    let mut system_candidates: Vec<PathBuf> = Vec::new();
-    for env_key in ["ProgramFiles", "ProgramFiles(x86)"] {
-        if let Ok(pf) = std::env::var(env_key) {
-            let base = PathBuf::from(pf).join("Intel").join("PresentMon");
-            for bin in PRESENTMON_BIN_NAMES {
-                system_candidates.push(base.join(bin));
-                system_candidates.push(base.join("PresentMonApplication").join(bin));
-            }
-        }
-    }
-    if let Ok(local) = std::env::var("LOCALAPPDATA") {
-        let base = PathBuf::from(local).join("Programs").join("Intel").join("PresentMon");
-        for bin in PRESENTMON_BIN_NAMES {
-            system_candidates.push(base.join(bin));
-            system_candidates.push(base.join("PresentMonApplication").join(bin));
-        }
-    }
-    for cand in system_candidates {
-        if cand.is_file() {
-            return Some((cand, "system"));
-        }
-    }
-
-    // 2. Bundled resource directory or beside launcher executable
+    // 1. Bundled resource directory or beside launcher executable
     let mut bundled_dirs: Vec<PathBuf> = Vec::new();
     if let Some(res) = resource_dir {
         bundled_dirs.push(res.to_path_buf());
@@ -146,24 +204,47 @@ pub fn find_presentmon_exe(
     for dir in bundled_dirs {
         for bin in PRESENTMON_BIN_NAMES {
             let p = dir.join(bin);
-            if p.is_file() {
+            if is_valid_presentmon_console_binary(&p) {
                 return Some((p, "bundled"));
             }
         }
     }
 
-    // 3. Cached official MIT PresentMon console binary
+    // 2. Cached official MIT PresentMon standalone console binary (`PresentMon-2.6.0-x64.exe`)
     let cached = cached_presentmon_path(victory_home);
-    if cached.is_file() {
+    if is_valid_presentmon_console_binary(&cached) {
         return Some((cached, "cached"));
     }
 
-    // 4. PATH lookup
+    // 3. Installed system Intel PresentMon folders — ONLY `PresentMonConsoleApplication.exe`
+    // (never `PresentMonApplication\PresentMon.exe`, which is the 2.x GUI app).
+    let mut system_candidates: Vec<PathBuf> = Vec::new();
+    for env_key in ["ProgramFiles", "ProgramFiles(x86)"] {
+        if let Ok(pf) = std::env::var(env_key) {
+            let base = PathBuf::from(pf).join("Intel").join("PresentMon");
+            system_candidates.push(base.join(PRESENTMON_CONSOLE_BIN));
+            system_candidates.push(base.join("PresentMonApplication").join(PRESENTMON_CONSOLE_BIN));
+        }
+    }
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        let base = PathBuf::from(local).join("Programs").join("Intel").join("PresentMon");
+        system_candidates.push(base.join(PRESENTMON_CONSOLE_BIN));
+        system_candidates.push(base.join("PresentMonApplication").join(PRESENTMON_CONSOLE_BIN));
+    }
+    for cand in system_candidates {
+        if is_valid_presentmon_console_binary(&cand) {
+            return Some((cand, "system"));
+        }
+    }
+
+    // 4. PATH lookup — prefer `PresentMonConsoleApplication.exe` across all PATH dirs first,
+    // then accept a generic `PresentMon.exe` only if validated as a console CLI binary.
     if let Ok(path_var) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            for bin in PRESENTMON_BIN_NAMES {
+        let dirs: Vec<PathBuf> = std::env::split_paths(&path_var).collect();
+        for bin in PRESENTMON_BIN_NAMES {
+            for dir in &dirs {
                 let p = dir.join(bin);
-                if p.is_file() {
+                if is_valid_presentmon_console_binary(&p) {
                     return Some((p, "system"));
                 }
             }
@@ -615,14 +696,33 @@ pub async fn start_presentmon_capture(
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
         match cmd.spawn() {
-            Ok(child) => PresentMonStartOutcome::Started(ActivePresentMonSession {
-                run_id: run_id.to_owned(),
-                csv_path,
-                binary_path,
-                pid: Some(child.id()),
-                elevated_uac: false,
-                started_at_unix,
-            }),
+            Ok(mut child) => {
+                let pid = child.id();
+                // Verify PresentMon did not exit immediately (e.g. CLI parse error or ETW failure).
+                tokio::time::sleep(Duration::from_millis(350)).await;
+                if let Ok(Some(status)) = child.try_wait() {
+                    let has_rows = std::fs::metadata(&csv_path)
+                        .map(|m| m.len() > 64)
+                        .unwrap_or(false);
+                    if !status.success() || !has_rows {
+                        let code_str = status
+                            .code()
+                            .map(|c| format!("code {c}"))
+                            .unwrap_or_else(|| "unknown code".to_owned());
+                        return PresentMonStartOutcome::Skipped(format!(
+                            "PresentMon exited immediately ({code_str}) without recording frames. Install the standalone MIT PresentMon console binary in Settings."
+                        ));
+                    }
+                }
+                PresentMonStartOutcome::Started(ActivePresentMonSession {
+                    run_id: run_id.to_owned(),
+                    csv_path,
+                    binary_path,
+                    pid: Some(pid),
+                    elevated_uac: false,
+                    started_at_unix,
+                })
+            }
             Err(_) => PresentMonStartOutcome::Skipped(
                 "PresentMon skipped: failed to start background capture.".to_owned(),
             ),
@@ -636,14 +736,29 @@ pub async fn start_presentmon_capture(
                 .collect::<Vec<_>>()
                 .join(" ");
             match spawn_elevated_hidden(&binary_path, &joined) {
-                Ok(pid) => PresentMonStartOutcome::Started(ActivePresentMonSession {
-                    run_id: run_id.to_owned(),
-                    csv_path,
-                    binary_path,
-                    pid,
-                    elevated_uac: true,
-                    started_at_unix,
-                }),
+                Ok(pid) => {
+                    if let Some(p) = pid {
+                        tokio::time::sleep(Duration::from_millis(450)).await;
+                        if let Some(exit_code) = check_presentmon_process_exited(p) {
+                            let has_rows = std::fs::metadata(&csv_path)
+                                .map(|m| m.len() > 64)
+                                .unwrap_or(false);
+                            if exit_code != 0 || !has_rows {
+                                return PresentMonStartOutcome::Skipped(format!(
+                                    "PresentMon exited immediately (code {exit_code}) without recording frames."
+                                ));
+                            }
+                        }
+                    }
+                    PresentMonStartOutcome::Started(ActivePresentMonSession {
+                        run_id: run_id.to_owned(),
+                        csv_path,
+                        binary_path,
+                        pid,
+                        elevated_uac: true,
+                        started_at_unix,
+                    })
+                }
                 Err(e) => {
                     let msg = e.to_string();
                     if msg.contains("UAC") {
@@ -668,8 +783,11 @@ pub async fn start_presentmon_capture(
     }
 }
 
+/// Checks whether a spawned PresentMon PID has exited.
+/// Returns `None` while the process is still running (or running elevated with `ERROR_ACCESS_DENIED`),
+/// and `Some(exit_code)` once the process has terminated.
 #[cfg(windows)]
-fn is_process_running(pid: u32) -> bool {
+pub fn check_presentmon_process_exited(pid: u32) -> Option<u32> {
     use std::ffi::c_void;
 
     const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
@@ -688,13 +806,30 @@ fn is_process_running(pid: u32) -> bool {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if h.is_null() {
             // If access is denied, the PID is still alive in an elevated security context.
-            return GetLastError() == ERROR_ACCESS_DENIED;
+            if GetLastError() == ERROR_ACCESS_DENIED {
+                return None;
+            }
+            return Some(1);
         }
         let mut exit_code: u32 = 0;
         let ok = GetExitCodeProcess(h, &mut exit_code);
         CloseHandle(h);
-        ok != 0 && exit_code == STILL_ACTIVE
+        if ok != 0 && exit_code == STILL_ACTIVE {
+            None
+        } else {
+            Some(exit_code)
+        }
     }
+}
+
+#[cfg(not(windows))]
+pub fn check_presentmon_process_exited(_pid: u32) -> Option<u32> {
+    Some(0)
+}
+
+#[cfg(windows)]
+fn is_process_running(pid: u32) -> bool {
+    check_presentmon_process_exited(pid).is_none()
 }
 
 #[cfg(not(windows))]
@@ -879,5 +1014,64 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    fn write_minimal_pe_with_subsystem(path: &Path, subsystem: u16) {
+        let mut pe = vec![0u8; 512];
+        pe[0..2].copy_from_slice(b"MZ");
+        let pe_off: u32 = 0x80;
+        pe[0x3C..0x40].copy_from_slice(&pe_off.to_le_bytes());
+        let off = pe_off as usize;
+        pe[off..off + 4].copy_from_slice(b"PE\0\0");
+        let opt = off + 24;
+        // PE32+ Optional Header magic 0x20B
+        pe[opt..opt + 2].copy_from_slice(&0x020Bu16.to_le_bytes());
+        // Subsystem field at Optional Header + 68 (0x44)
+        pe[opt + 68..opt + 70].copy_from_slice(&subsystem.to_le_bytes());
+        std::fs::write(path, &pe).unwrap();
+    }
+
+    #[test]
+    fn rejects_intel_presentmon_gui_app_and_gui_subsystem_binaries() {
+        let tmp = tempfile::tempdir().unwrap();
+
+        // 1. PresentMonApplication\PresentMon.exe (Intel PresentMon 2.x GUI app) must ALWAYS be rejected
+        let gui_dir = tmp.path().join("Intel").join("PresentMon").join("PresentMonApplication");
+        std::fs::create_dir_all(&gui_dir).unwrap();
+        let gui_exe = gui_dir.join("PresentMon.exe");
+        write_minimal_pe_with_subsystem(&gui_exe, 3); // even if subsystem weren't 2, path rejects it
+        assert!(
+            !is_valid_presentmon_console_binary(&gui_exe),
+            "PresentMonApplication\\PresentMon.exe must never be matched as console CLI"
+        );
+
+        // 2. PresentMonConsoleApplication.exe in the same folder with CUI subsystem (3) IS valid
+        let console_in_gui_dir = gui_dir.join("PresentMonConsoleApplication.exe");
+        write_minimal_pe_with_subsystem(&console_in_gui_dir, 3);
+        assert_eq!(read_pe_subsystem(&console_in_gui_dir), Some(3));
+        assert!(is_valid_presentmon_console_binary(&console_in_gui_dir));
+
+        // 3. Any generic PresentMon.exe compiled with Windows GUI subsystem (2) is rejected
+        let generic_dir = tmp.path().join("custom");
+        std::fs::create_dir_all(&generic_dir).unwrap();
+        let gui_sub_exe = generic_dir.join("PresentMon.exe");
+        write_minimal_pe_with_subsystem(&gui_sub_exe, 2);
+        assert_eq!(read_pe_subsystem(&gui_sub_exe), Some(2));
+        assert!(!is_valid_presentmon_console_binary(&gui_sub_exe));
+
+        // 4. Generic PresentMon.exe sitting next to CEF/GUI DLLs is rejected even if CUI
+        let cef_dir = tmp.path().join("cef_app");
+        std::fs::create_dir_all(&cef_dir).unwrap();
+        std::fs::write(cef_dir.join("libcef.dll"), b"cef").unwrap();
+        let cef_exe = cef_dir.join("PresentMon.exe");
+        write_minimal_pe_with_subsystem(&cef_exe, 3);
+        assert!(!is_valid_presentmon_console_binary(&cef_exe));
+
+        // 5. Standalone PresentMon.exe with CUI subsystem (3) and no GUI markers IS accepted
+        let cli_dir = tmp.path().join("standalone_cli");
+        std::fs::create_dir_all(&cli_dir).unwrap();
+        let cli_exe = cli_dir.join("PresentMon.exe");
+        write_minimal_pe_with_subsystem(&cli_exe, 3);
+        assert!(is_valid_presentmon_console_binary(&cli_exe));
     }
 }

@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Camera, Check, Copy, FolderOpen, Send } from "lucide-react";
+import { BarChart3, Camera, Check, Copy, FileText, FolderOpen, Send } from "lucide-react";
 
+import { RunAnalyticsPanel } from "./RunAnalyticsPanel";
 import type {
   LogAnalysis,
   LogFileSummary,
+  PlayLogTimeSeries,
   ProcessLogLine,
   ReportPreview,
   ScreenshotInfo,
@@ -15,6 +17,13 @@ interface LogsReportViewProps {
   selectedLogPath: string;
   selectedLogContent: string;
   analysis: LogAnalysis | null;
+  timeseries: PlayLogTimeSeries | null;
+  loadingTimeseries: boolean;
+  timeseriesError: string | null;
+  compareLogPath: string;
+  compareSeries: PlayLogTimeSeries | null;
+  loadingCompare: boolean;
+  viewMode: "analytics" | "raw";
   reportPreview: ReportPreview | null;
   screenshots: ScreenshotInfo[];
   isGameRunning: boolean;
@@ -24,7 +33,9 @@ interface LogsReportViewProps {
   sendingReport: boolean;
   perfLogSent: boolean;
   sharingPerfLog: boolean;
-  onSelectLogSource: (path: string) => void;
+  onSelectLogSource: (path: string, openCharts?: boolean) => void;
+  onSelectCompareLog: (path: string) => void;
+  onChangeViewMode: (mode: "analytics" | "raw") => void;
   onRefreshLogs: () => void;
   onClearSessionLogs: () => void;
   onCaptureScreenshot: () => void;
@@ -48,6 +59,13 @@ export function LogsReportView({
   selectedLogPath,
   selectedLogContent,
   analysis,
+  timeseries,
+  loadingTimeseries,
+  timeseriesError,
+  compareLogPath,
+  compareSeries,
+  loadingCompare,
+  viewMode,
   reportPreview,
   screenshots,
   isGameRunning,
@@ -58,6 +76,8 @@ export function LogsReportView({
   perfLogSent,
   sharingPerfLog,
   onSelectLogSource,
+  onSelectCompareLog,
+  onChangeViewMode,
   onRefreshLogs,
   onClearSessionLogs,
   onCaptureScreenshot,
@@ -178,7 +198,7 @@ export function LogsReportView({
             className="select mono"
             style={{ maxWidth: 270 }}
             value={selectedLogPath}
-            onChange={(e) => onSelectLogSource(e.target.value)}
+            onChange={(e) => onSelectLogSource(e.target.value, true)}
           >
             <option value="">Live Session ({sessionLogs.length} lines)</option>
             {victoryLogs.map((f) => (
@@ -188,63 +208,96 @@ export function LogsReportView({
             ))}
           </select>
 
-          <div className="seg">
-            {(
-              [
-                ["all", "All"],
-                ["errors", "Errors"],
-                ["warnings", "Warn"],
-                ["perf", "FPS"],
-              ] as [LogFilterKind, string][]
-            ).map(([id, label]) => (
+          {selectedLogPath !== "" && (
+            <div className="seg" role="tablist" aria-label="Log inspection mode">
               <button
-                key={id}
                 type="button"
-                className={filterKind === id ? "active" : ""}
-                onClick={() => setFilterKind(id)}
+                role="tab"
+                aria-selected={viewMode === "analytics"}
+                className={viewMode === "analytics" ? "active" : ""}
+                onClick={() => onChangeViewMode("analytics")}
               >
-                {label}
+                <BarChart3 size={12} style={{ marginRight: 4, verticalAlign: -2 }} />
+                Analytics &amp; Charts
               </button>
-            ))}
-          </div>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewMode === "raw"}
+                className={viewMode === "raw" ? "active" : ""}
+                onClick={() => onChangeViewMode("raw")}
+              >
+                <FileText size={12} style={{ marginRight: 4, verticalAlign: -2 }} />
+                Raw Log
+              </button>
+            </div>
+          )}
 
-          <input
-            type="text"
-            className="input"
-            style={{ width: 175 }}
-            placeholder="Filter text..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
+          {(selectedLogPath === "" || viewMode === "raw") && (
+            <>
+              <div className="seg">
+                {(
+                  [
+                    ["all", "All"],
+                    ["errors", "Errors"],
+                    ["warnings", "Warn"],
+                    ["perf", "FPS"],
+                  ] as [LogFilterKind, string][]
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    className={filterKind === id ? "active" : ""}
+                    onClick={() => setFilterKind(id)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              <input
+                type="text"
+                className="input"
+                style={{ width: 175 }}
+                placeholder="Filter text..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </>
+          )}
         </div>
 
         <div className="logs-toolbar-group">
-          <label
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 5,
-              fontSize: 12,
-              color: "var(--text-secondary)",
-              cursor: "pointer",
-            }}
-          >
-            <input
-              type="checkbox"
-              checked={autoScroll}
-              onChange={(e) => setAutoScroll(e.target.checked)}
-            />
-            <span>Follow</span>
-          </label>
-          <button
-            type="button"
-            className="btn"
-            disabled={displayLines.length === 0}
-            onClick={handleCopyVisibleLog}
-            title="Copy the visible lines from the current log view"
-          >
-            {copiedLog ? "Copied Log" : "Copy Log"}
-          </button>
+          {(selectedLogPath === "" || viewMode === "raw") && (
+            <>
+              <label
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 5,
+                  fontSize: 12,
+                  color: "var(--text-secondary)",
+                  cursor: "pointer",
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={autoScroll}
+                  onChange={(e) => setAutoScroll(e.target.checked)}
+                />
+                <span>Follow</span>
+              </label>
+              <button
+                type="button"
+                className="btn"
+                disabled={displayLines.length === 0}
+                onClick={handleCopyVisibleLog}
+                title="Copy the visible lines from the current log view"
+              >
+                {copiedLog ? "Copied Log" : "Copy Log"}
+              </button>
+            </>
+          )}
           <button type="button" className="btn" onClick={onRefreshLogs}>
             Refresh
           </button>
@@ -258,6 +311,102 @@ export function LogsReportView({
           </button>
         </div>
       </div>
+
+      {/* Quick Clickable Recent Play Logs Strip */}
+      {victoryLogs.length > 0 && (
+        <div className="logs-recent-strip">
+          <span className="logs-recent-label">Recent Runs:</span>
+          <button
+            type="button"
+            className={`logs-recent-chip ${selectedLogPath === "" ? "active" : ""}`}
+            onClick={() => onSelectLogSource("", false)}
+          >
+            <span>Live Session</span>
+          </button>
+          {victoryLogs.slice(0, 6).map((f) => {
+            const isActive = selectedLogPath === f.path;
+            const shortName = f.name
+              .replace(/^minivi-play-/i, "")
+              .replace(/^victory-play-/i, "")
+              .replace(/\.log$/i, "");
+            return (
+              <button
+                key={f.path}
+                type="button"
+                className={`logs-recent-chip mono ${isActive ? "active" : ""}`}
+                title={`View Run Analytics & Charts for ${f.name}`}
+                onClick={() => onSelectLogSource(f.path, true)}
+              >
+                <BarChart3 size={11} />
+                <span>{shortName}</span>
+                <span className="logs-recent-kb">{Math.max(1, Math.round(f.size_bytes / 1024))}K</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Main Content Area: Either Run Analytics & Charts OR Inline Diagnostics + Screenshots + Raw Console */}
+      {selectedLogPath !== "" && viewMode === "analytics" ? (
+        <>
+          {previewMode !== "none" && reportPreview && (
+            <div
+              className="console-canvas"
+              style={{
+                flex: "0 0 205px",
+                borderBottom: "1px solid var(--border)",
+                color: "#cbd5e1",
+              }}
+            >
+              <div
+                className="mono"
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  gap: 12,
+                  fontSize: 11,
+                  color: "#94a3b8",
+                  paddingBottom: 6,
+                  marginBottom: 6,
+                  borderBottom: "1px solid rgba(148,163,184,0.18)",
+                }}
+              >
+                <span>
+                  {previewMode === "json"
+                    ? `Sanitized JSON Payload (${Math.max(
+                        1,
+                        Math.round(reportPreview.sanitized_json_preview.length / 1024)
+                      )} KiB, log tail capped at 200 KiB)`
+                    : "Sanitized Markdown Summary"}
+                </span>
+                <span>
+                  Endpoint:{" "}
+                  {reportPreview.report_endpoint ?? "Custom webhook not set (optional in Settings)"}
+                </span>
+              </div>
+              <pre style={{ margin: 0, whiteSpace: "pre-wrap", fontFamily: "inherit" }}>
+                {previewMode === "json"
+                  ? reportPreview.sanitized_json_preview
+                  : reportPreview.markdown_summary}
+              </pre>
+            </div>
+          )}
+          <RunAnalyticsPanel
+            selectedLogPath={selectedLogPath}
+            victoryLogs={victoryLogs}
+            timeseries={timeseries}
+            loading={loadingTimeseries}
+            error={timeseriesError}
+            analysis={analysis}
+            compareLogPath={compareLogPath}
+            compareSeries={compareSeries}
+            loadingCompare={loadingCompare}
+            onSelectCompareLog={onSelectCompareLog}
+            onSwitchToRawLog={() => onChangeViewMode("raw")}
+          />
+        </>
+      ) : (
+        <>
 
       {/* Inline Diagnostics & Telemetry Strip */}
       {analysis &&
@@ -483,6 +632,8 @@ export function LogsReportView({
           ))
         )}
       </div>
+        </>
+      )}
 
       {/* Bottom Report & Sanitizer Action Strip */}
       <div className="logs-footer">

@@ -320,7 +320,11 @@ export function SettingsView({
     parts.push("--fps", String(settings.fps_limit));
     if (settings.preload_before_launch) parts.push("--preload");
     if (effectiveRtMode === "hw") {
-      parts.push(isV2Build ? `--set ${prefix}HW_RT=1` : `--set ${prefix}HW_RT=1 --set ${prefix}RAYS=1`);
+      parts.push(
+        isV2Build
+          ? `--set ${prefix}HW_RT=1 --set LARP_HW_RT=1`
+          : `--set ${prefix}HW_RT=1 --set ${prefix}RAYS=1`
+      );
     } else if (effectiveRtMode === "sw") {
       parts.push(
         isV2Build
@@ -791,10 +795,10 @@ export function SettingsView({
               <span className="flat-row-sub">
                 {isV2Build
                   ? effectiveRtMode === "hw"
-                    ? "Hardware RT (DXR 1.1) — uses dedicated RT cores on MiniVI v2.0 (RTX / RDNA 2+ / Arc)."
+                    ? "Hardware RT (DXR 1.1) — recommended default on MiniVI v2.0 (~270 MB VRAM, 30+ fps on 8 GB RTX). Required for RTGI indirect lighting in interiors and at night."
                     : effectiveRtMode === "sw"
-                    ? "Software RT is v1-only — MiniVI v2.0 runs with Ray Tracing Off unless Hardware RT (DXR 1.1) is selected."
-                    : "Ray Tracing Off — explicitly sends VICTORY_HW_RT=0 / LARP_HW_RT=0 so v2.0 does not enable Hardware RT by default."
+                    ? "Software RT is v1-only — switch to Hardware RT (DXR 1.1) on MiniVI v2.0, otherwise night and interiors will be pitch black without RTGI."
+                    : "Ray Tracing Off (LARP_HW_RT=0) — Warning: MiniVI v2.0 relies on Hardware RTGI for indirect lighting, so night and interiors will appear very dark / pitch black."
                   : effectiveRtMode === "hw"
                   ? "Hardware RT (DXR 1.1) — uses dedicated RT cores (RTX / RDNA 2+ / Arc; requires MiniVI v2026.12.03.08+)."
                   : effectiveRtMode === "sw"
@@ -817,7 +821,7 @@ export function SettingsView({
                 onClick={() => patch({ ray_tracing: false, ray_tracing_mode: "off" })}
                 title={
                   isV2Build
-                    ? "Explicitly disables Hardware RT on v2.0 (VICTORY_HW_RT=0, LARP_HW_RT=0)"
+                    ? "Warning: MiniVI v2.0 relies on Hardware RTGI for indirect lighting — disabling RT (LARP_HW_RT=0) makes night and interiors very dark / pitch black."
                     : "Disable Ray Tracing (VICTORY_HW_RT=0)"
                 }
               >
@@ -841,7 +845,7 @@ export function SettingsView({
                 title={
                   supportsDxr11
                     ? isV2Build
-                      ? "Hardware RT DXR 1.1 (VICTORY_HW_RT=1)"
+                      ? "Hardware RT DXR 1.1 (VICTORY_HW_RT=1, LARP_HW_RT=1 — recommended default on MiniVI v2.0)"
                       : "Hardware RT DXR 1.1 (VICTORY_HW_RT=1, VICTORY_RAYS=1 — MiniVI v2026.12.03.08+)"
                     : "Requires NVIDIA RTX, AMD RDNA 2+ (RX 6000+), or Intel Arc GPU"
                 }

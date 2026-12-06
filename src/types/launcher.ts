@@ -343,6 +343,73 @@ export interface LogReadResult {
   analysis: LogAnalysis;
 }
 
+export interface PlayLogMetadata {
+  file_name: string;
+  minivi_version: string | null;
+  console: string | null;
+  build_kind: string | null;
+  resolution: string | null;
+  upscaler: string | null;
+  rt_mode: string | null;
+  fg_mode: string | null;
+  stream_budget_mb: number | null;
+  exit_status: "clean" | "crash" | "killed" | "unknown" | string;
+  duration_secs: number | null;
+  in_world_duration_secs: number | null;
+  shader_compile_secs: number | null;
+}
+
+export interface PlayLogKpis {
+  in_world_windows: number;
+  total_windows: number;
+  avg_fps: number | null;
+  median_fps: number | null;
+  p1_low_fps: number | null;
+  p5_low_fps: number | null;
+  min_fps: number | null;
+  max_fps: number | null;
+  median_prep_ms: number | null;
+  median_gpu_ms: number | null;
+  median_copyback_ms: number | null;
+  avg_copies_mb_per_frame: number | null;
+  peak_dedicated_vram_mb: number | null;
+  min_dxgi_budget_mb: number | null;
+  peak_shared_vram_mb: number | null;
+  peak_ram_mb: number | null;
+  peak_commit_mb: number | null;
+  error_count: number;
+  warning_count: number;
+  dropped_draws_total: number;
+}
+
+export interface FpsTimePoint {
+  t_secs: number;
+  fps: number;
+  frametime_ms: number;
+  prep_ms: number | null;
+  gpu_ms: number | null;
+  copyback_ms: number | null;
+  draws: number;
+  in_world: boolean;
+  compiling: boolean;
+}
+
+export interface MemTimePoint {
+  t_secs: number;
+  vram_used_mb: number | null;
+  vram_budget_mb: number | null;
+  shared_vram_mb: number | null;
+  ram_mb: number | null;
+  commit_mb: number | null;
+}
+
+export interface PlayLogTimeSeries {
+  metadata: PlayLogMetadata;
+  kpis: PlayLogKpis;
+  fps_points: FpsTimePoint[];
+  mem_points: MemTimePoint[];
+}
+
 export interface ReportPreview {
   markdown_summary: string;
   github_issue_url: string;
