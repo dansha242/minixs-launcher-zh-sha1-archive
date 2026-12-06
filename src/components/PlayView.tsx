@@ -895,7 +895,26 @@ export function PlayView({
                       {badgeIcon}
                       <span>{heroBadge}</span>
                     </span>
-                    <h2 className="v2-hero-headline">{heroHeadline}</h2>
+                    <h2
+                      className="v2-hero-headline"
+                      style={
+                        bannerSize === "hero" && isAlertVisual
+                          ? { display: "inline-flex", alignItems: "center", gap: 9 }
+                          : undefined
+                      }
+                    >
+                      {bannerSize === "hero" && isAlertVisual && (
+                        <AlertTriangle
+                          size={22}
+                          strokeWidth={2.3}
+                          style={{
+                            color: bannerColor === "red" ? "#f87171" : "#fbbf24",
+                            flexShrink: 0,
+                          }}
+                        />
+                      )}
+                      <span>{heroHeadline}</span>
+                    </h2>
                     {heroSubtitle && <p className="v2-hero-subtitle">{heroSubtitle}</p>}
                     {actionsEl}
                   </>
@@ -1161,7 +1180,7 @@ export function PlayView({
                     8 GB VRAM / 16 GB RAM Safe Profile active
                   </strong>{" "}
                   (Series S &middot; {hardware.gpu.supports_dlss ? "DLSS Quality" : "FSR Quality"} &middot; RT Off &middot;{" "}
-                  <span className="mono">--stream-budget 2500</span>).
+                  <span className="mono">--stream-budget 2000</span>).
                   {hardware.gpu.vendor === "nvidia" && (
                     <>
                       {" "}
@@ -1207,7 +1226,7 @@ export function PlayView({
                   </strong>{" "}
                   Switch in 1 click to the <strong>8 GB VRAM / 16 GB RAM Safe</strong> profile
                   (Series S, {hardware.gpu.supports_dlss ? "DLSS" : "FSR"} Quality,{" "}
-                  <span className="mono">--stream-budget 2500</span>) for rock-solid memory headroom.
+                  <span className="mono">--stream-budget 2000</span>) for rock-solid memory headroom.
                 </span>
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
@@ -1458,7 +1477,28 @@ export function PlayView({
                         <span>{gb.badge.trim()}</span>
                       </span>
                     )}
-                    {gb.title?.trim() && <h3 className="v2-hero-headline">{gb.title.trim()}</h3>}
+                    {gb.title?.trim() && (
+                      <h3
+                        className="v2-hero-headline"
+                        style={
+                          inlineSize === "hero" && (inlineColor === "red" || inlineColor === "amber")
+                            ? { display: "inline-flex", alignItems: "center", gap: 8 }
+                            : undefined
+                        }
+                      >
+                        {inlineSize === "hero" && (inlineColor === "red" || inlineColor === "amber") && (
+                          <AlertTriangle
+                            size={20}
+                            strokeWidth={2.3}
+                            style={{
+                              color: inlineColor === "red" ? "#f87171" : "#fbbf24",
+                              flexShrink: 0,
+                            }}
+                          />
+                        )}
+                        <span>{gb.title.trim()}</span>
+                      </h3>
+                    )}
                     <p className="v2-hero-subtitle">{gb.message}</p>
                     {(ctaUrl || secTab) && (
                       <div className="v2-hero-actions">

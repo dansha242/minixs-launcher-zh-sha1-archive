@@ -57,7 +57,8 @@ pub struct LaunchSettings {
     #[serde(default = "default_preload_threads")]
     pub preload_threads: String,
     /// Optional explicit texture streaming budget in MiB (`--stream-budget <MB>` on MiniXS v2.0+,
-    /// e.g. `2500` for the built-in 8 GB VRAM / 16 GB RAM Safe profile). `None` = engine auto.
+    /// e.g. `2000` for the built-in 8 GB VRAM / 16 GB RAM Safe profile or `1600` for 8 GB GPUs
+    /// running 4K + HW RT On in `portwatch-lab-rt`). `None` = engine auto.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream_budget_mb: Option<u32>,
     /// Automatically captures a PresentMon CSV during PortWatch Lab preset launches (default `true` on Lab presets, `false` on normal play).
@@ -803,6 +804,78 @@ pub fn ensure_builtin_profiles(cfg: &mut LauncherConfig, mut builtin: LaunchProf
         .unwrap_or(cfg.profiles.len());
     cfg.profiles.insert(insert_at, builtin);
     true
+}
+
+/// Repairs already-persisted built-in profiles in `config.json` on startup so upgraded users
+/// never keep stale/broken defaults:
+/// - `portwatch-lab` ("PortWatch Lab Report") must always use `ray_tracing: false` and
+///   `ray_tracing_mode: "off"` (fixes configs that previously saved `"hw"`, silently running RT On).
+/// - `portwatch-lab-rt` (4K + HW RT On) defaults `stream_budget_mb` to `1600` on 8 GB VRAM
+///   (`Low8Gb`) GPUs so 4K + HW RT fits inside Windows' ~6.5–7.1 GB usable VRAM budget.
+/// - `safe-8gb-16gb` enforces RT Off and `--stream-budget 2000`.
+pub fn reconcile_builtin_profiles(cfg: &mut LauncherConfig, is_low_8gb: bool) -> bool {
+    let mut changed = false;
+
+    for p in &mut cfg.profiles {
+        if p.id == "portwatch-lab" {
+            if p.settings.ray_tracing || p.settings.ray_tracing_mode != "off" {
+                p.settings.ray_tracing = false;
+                p.settings.ray_tracing_mode = "off".to_owned();
+                changed = true;
+            }
+        } else if p.id == "portwatch-lab-rt" {
+            if is_low_8gb
+                && effective_ray_tracing_mode(&p.settings) == "hw"
+                && p.settings.stream_budget_mb.is_none()
+            {
+                p.settings.stream_budget_mb = Some(1600);
+                changed = true;
+            }
+        } else if p.id == "safe-8gb-16gb" {
+            if p.settings.ray_tracing || p.settings.ray_tracing_mode != "off" {
+                p.settings.ray_tracing = false;
+                p.settings.ray_tracing_mode = "off".to_owned();
+                changed = true;
+            }
+            if p.settings.stream_budget_mb.is_none() || p.settings.stream_budget_mb == Some(2500) {
+                p.settings.stream_budget_mb = Some(2000);
+                changed = true;
+            }
+            if p.description.contains("--stream-budget 2500") {
+                p.description = p
+                    .description
+                    .replace("--stream-budget 2500", "--stream-budget 2000");
+                changed = true;
+            }
+        }
+    }
+
+    if cfg.active_profile_id == "portwatch-lab"
+        && (cfg.launch_settings.ray_tracing || cfg.launch_settings.ray_tracing_mode != "off")
+    {
+        cfg.launch_settings.ray_tracing = false;
+        cfg.launch_settings.ray_tracing_mode = "off".to_owned();
+        changed = true;
+    } else if cfg.active_profile_id == "portwatch-lab-rt"
+        && is_low_8gb
+        && effective_ray_tracing_mode(&cfg.launch_settings) == "hw"
+        && cfg.launch_settings.stream_budget_mb.is_none()
+    {
+        cfg.launch_settings.stream_budget_mb = Some(1600);
+        changed = true;
+    } else if cfg.active_profile_id == "safe-8gb-16gb" {
+        if cfg.launch_settings.ray_tracing || cfg.launch_settings.ray_tracing_mode != "off" {
+            cfg.launch_settings.ray_tracing = false;
+            cfg.launch_settings.ray_tracing_mode = "off".to_owned();
+            changed = true;
+        }
+        if cfg.launch_settings.stream_budget_mb == Some(2500) {
+            cfg.launch_settings.stream_budget_mb = Some(2000);
+            changed = true;
+        }
+    }
+
+    changed
 }
 
 /// Records `build_sha` as having completed shader warmup (capped to the 32 most recent builds).
@@ -2315,7 +2388,7 @@ mod tests {
         assert!(is_builtin_profile_id("safe-8gb-16gb"));
         let mut s = LaunchSettings::default();
         s.console_profile = "series-s".to_owned();
-        s.stream_budget_mb = Some(2500);
+        s.stream_budget_mb = Some(2000);
 
         let v2_args = build_play_args_for_build(
             Path::new(r"D:\Title\sample_title.exe"),
@@ -2327,7 +2400,7 @@ mod tests {
             .iter()
             .position(|a| a == "--stream-budget")
             .expect("expected --stream-budget on v2");
-        assert_eq!(v2_args.get(idx + 1).map(String::as_str), Some("2500"));
+        assert_eq!(v2_args.get(idx + 1).map(String::as_str), Some("2000"));
 
         let v1_args = build_play_args_for_build(
             Path::new(r"D:\Title\sample_title.exe"),
@@ -2336,5 +2409,99 @@ mod tests {
             false,
         );
         assert!(!v1_args.iter().any(|a| a == "--stream-budget"));
+    }
+
+    #[test]
+    fn reconcile_builtin_profiles_repairs_portwatch_lab_rt_off_and_8gb_budgets() {
+        let mut cfg = LauncherConfig::default();
+        cfg.active_profile_id = "portwatch-lab".to_owned();
+        cfg.launch_settings.ray_tracing = true;
+        cfg.launch_settings.ray_tracing_mode = "hw".to_owned();
+
+        // Simulate stale config.json where `portwatch-lab` accidentally saved `"hw"`,
+        // `portwatch-lab-rt` has no stream_budget_mb, and `safe-8gb-16gb` had 2500.
+        cfg.profiles.push(LaunchProfile {
+            id: "portwatch-lab".to_owned(),
+            name: "PortWatch Lab Report".to_owned(),
+            description: "Lab".to_owned(),
+            settings: LaunchSettings {
+                resolution: "4k".to_owned(),
+                ray_tracing: true,
+                ray_tracing_mode: "hw".to_owned(),
+                ..LaunchSettings::default()
+            },
+        });
+        cfg.profiles.push(LaunchProfile {
+            id: "portwatch-lab-rt".to_owned(),
+            name: "PortWatch Lab Report (RT On)".to_owned(),
+            description: "Lab RT".to_owned(),
+            settings: LaunchSettings {
+                resolution: "4k".to_owned(),
+                ray_tracing: true,
+                ray_tracing_mode: "hw".to_owned(),
+                stream_budget_mb: None,
+                ..LaunchSettings::default()
+            },
+        });
+        cfg.profiles.push(LaunchProfile {
+            id: "safe-8gb-16gb".to_owned(),
+            name: "8 GB VRAM / 16 GB RAM Safe".to_owned(),
+            description: "Safe --stream-budget 2500".to_owned(),
+            settings: LaunchSettings {
+                console_profile: "series-s".to_owned(),
+                ray_tracing: false,
+                ray_tracing_mode: "off".to_owned(),
+                stream_budget_mb: Some(2500),
+                ..LaunchSettings::default()
+            },
+        });
+
+        assert!(reconcile_builtin_profiles(&mut cfg, true));
+
+        let pw = cfg.profiles.iter().find(|p| p.id == "portwatch-lab").unwrap();
+        assert!(!pw.settings.ray_tracing);
+        assert_eq!(pw.settings.ray_tracing_mode, "off");
+        assert!(!cfg.launch_settings.ray_tracing);
+        assert_eq!(cfg.launch_settings.ray_tracing_mode, "off");
+
+        let pw_rt = cfg
+            .profiles
+            .iter()
+            .find(|p| p.id == "portwatch-lab-rt")
+            .unwrap();
+        assert_eq!(pw_rt.settings.stream_budget_mb, Some(1600));
+
+        let safe = cfg.profiles.iter().find(|p| p.id == "safe-8gb-16gb").unwrap();
+        assert_eq!(safe.settings.stream_budget_mb, Some(2000));
+        assert!(safe.description.contains("--stream-budget 2000"));
+
+        // Second pass is idempotent
+        assert!(!reconcile_builtin_profiles(&mut cfg, true));
+
+        // On >8 GB GPUs (`is_low_8gb = false`), `portwatch-lab-rt` keeps `stream_budget_mb: None`
+        let mut cfg_16gb = LauncherConfig::default();
+        cfg_16gb.profiles.push(LaunchProfile {
+            id: "portwatch-lab-rt".to_owned(),
+            name: "PortWatch Lab Report (RT On)".to_owned(),
+            description: "Lab RT".to_owned(),
+            settings: LaunchSettings {
+                resolution: "4k".to_owned(),
+                ray_tracing: true,
+                ray_tracing_mode: "hw".to_owned(),
+                stream_budget_mb: None,
+                ..LaunchSettings::default()
+            },
+        });
+        assert!(!reconcile_builtin_profiles(&mut cfg_16gb, false));
+        assert_eq!(
+            cfg_16gb
+                .profiles
+                .iter()
+                .find(|p| p.id == "portwatch-lab-rt")
+                .unwrap()
+                .settings
+                .stream_budget_mb,
+            None
+        );
     }
 }

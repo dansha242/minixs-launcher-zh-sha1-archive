@@ -24,8 +24,8 @@ use crate::config::{
     config_file_path, default_cache_dir, default_data_dir, discover_save_folders,
     effective_env_prefix, ensure_builtin_profiles, is_builtin_profile_id, is_minivi_v2_version,
     is_shader_cache_cold_for_build, load_config_from, migrate_config_rt_modes,
-    normalize_perf_log_share_mode, record_minivi_version_launch, sanitize_extra_vars,
-    save_config_to, sync_victory_menu_file, update_custom_profile_in_config,
+    normalize_perf_log_share_mode, reconcile_builtin_profiles, record_minivi_version_launch,
+    sanitize_extra_vars, save_config_to, sync_victory_menu_file, update_custom_profile_in_config,
     validate_game_dir_path, validate_game_dir_structure, validate_game_exe_path,
     version_supports_hw_rt, victory_home_dir, InstalledBuild, LaunchProfile, LaunchSettings,
     LauncherConfig, SaveFolderInfo,
@@ -34,7 +34,7 @@ use crate::hardware::{
     apply_v2_default_rt_on_build_switch, classify_preset_slug, classify_rt_mode, detect_hardware,
     is_portwatch_lab_profile, portwatch_lab_profile, portwatch_lab_rt_profile,
     portwatch_lab_rt_settings_for_version, portwatch_lab_settings, recommend_settings_for_version,
-    safe_8gb_16gb_profile, safe_8gb_16gb_settings, HardwareInfo, HardwareRecommendation,
+    safe_8gb_16gb_profile, safe_8gb_16gb_settings, HardwareInfo, HardwareRecommendation, VramTier,
     PORTWATCH_LAB_PROFILE_ID, PORTWATCH_LAB_RT_PROFILE_ID, SAFE_8GB_16GB_PROFILE_ID,
 };
 use crate::lab_runs::{
@@ -2836,6 +2836,9 @@ pub fn run() {
             .active_build()
             .is_some_and(|b| version_supports_hw_rt(&b.version));
     if migrate_config_rt_modes(&mut cfg, prefer_hw_rt) {
+        dirty = true;
+    }
+    if reconcile_builtin_profiles(&mut cfg, hardware.gpu.vram_tier == VramTier::Low8Gb) {
         dirty = true;
     }
     if !cfg.presentmon_auto_default_applied {

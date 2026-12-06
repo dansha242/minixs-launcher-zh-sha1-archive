@@ -427,6 +427,7 @@ pub fn apply_v2_default_rt_on_build_switch(
     if prev_was_v2
         || !next_is_v2
         || cfg.active_profile_id == PORTWATCH_LAB_PROFILE_ID
+        || cfg.active_profile_id == SAFE_8GB_16GB_PROFILE_ID
         || !gpu_supports_v2_hw_rt_default(&hw.gpu)
     {
         return false;
@@ -682,6 +683,8 @@ pub fn portwatch_lab_profile(hw: &HardwareInfo) -> LaunchProfile {
 
 /// Builds the PortWatch Lab **RT-On** specification tailored to GPU DXR 1.1 capability and
 /// active MiniVI build version (defaults to Hardware RT DXR 1.1 on DXR 1.1 GPUs with `v2026.12.03.08+`).
+/// On 8 GB VRAM (`Low8Gb`) GPUs running 4K + HW RT On, defaults `--stream-budget` to `1600` MiB
+/// so VRAM stays inside Windows' ~6.5–7.1 GB usable budget instead of spilling over.
 pub fn portwatch_lab_rt_settings_for_version(
     hw: &HardwareInfo,
     minivi_version: Option<&str>,
@@ -691,6 +694,9 @@ pub fn portwatch_lab_rt_settings_for_version(
         && minivi_version.is_none_or(version_supports_hw_rt);
     settings.ray_tracing = true;
     settings.ray_tracing_mode = if use_hw_rt { "hw" } else { "sw" }.to_owned();
+    if hw.gpu.vram_tier == VramTier::Low8Gb && use_hw_rt {
+        settings.stream_budget_mb = Some(1600);
+    }
     settings
 }
 
@@ -707,18 +713,23 @@ pub fn portwatch_lab_rt_profile(hw: &HardwareInfo) -> LaunchProfile {
     } else {
         "FSR Quality (67%)"
     };
+    let budget_note = if hw.gpu.vram_tier == VramTier::Low8Gb && hw.gpu.supports_dxr11 {
+        " Uses --stream-budget 1600 on 8 GB GPUs so 4K + HW RT fits safely in VRAM."
+    } else {
+        ""
+    };
     LaunchProfile {
         id: PORTWATCH_LAB_RT_PROFILE_ID.to_owned(),
         name: "PortWatch Lab Report (RT On)".to_owned(),
         description: format!(
-            "Exact PortWatch Lab RT test specs: 1440p -> 4K (3840x2160), {upscaler_label}, Ray Tracing On, Frame Gen Off, Windowed or Fullscreen, F3 FPS Overlay On, DRED Off."
+            "Exact PortWatch Lab RT test specs: 1440p -> 4K (3840x2160), {upscaler_label}, Ray Tracing On, Frame Gen Off, Windowed or Fullscreen, F3 FPS Overlay On, DRED Off.{budget_note}"
         ),
         settings: portwatch_lab_rt_settings(hw),
     }
 }
 
 /// Builds the built-in **8 GB VRAM / 16 GB RAM Safe** settings preset:
-/// Series S (1080p), DLSS/FSR Quality, RT Off, Frame Gen Off, `--stream-budget 2500`.
+/// Series S (1080p), DLSS/FSR Quality, RT Off, Frame Gen Off, `--stream-budget 2000`.
 pub fn safe_8gb_16gb_settings(hw: &HardwareInfo) -> LaunchSettings {
     let mut settings = LaunchSettings::default();
     settings.console_profile = "series-s".to_owned();
@@ -735,7 +746,7 @@ pub fn safe_8gb_16gb_settings(hw: &HardwareInfo) -> LaunchSettings {
     settings.frame_gen_ready = false;
     settings.ray_tracing = false;
     settings.ray_tracing_mode = "off".to_owned();
-    settings.stream_budget_mb = Some(2500);
+    settings.stream_budget_mb = Some(2000);
     settings.dred_mode = "off".to_owned();
     settings.log_level = "info".to_owned();
     settings.fps_limit = 1000;
@@ -753,7 +764,7 @@ pub fn safe_8gb_16gb_profile(hw: &HardwareInfo) -> LaunchProfile {
         id: SAFE_8GB_16GB_PROFILE_ID.to_owned(),
         name: "8 GB VRAM / 16 GB RAM Safe".to_owned(),
         description: format!(
-            "Low-VRAM & 16 GB RAM safe preset: Series S (1080p), {upscaler_label}, RT Off, Frame Gen Off, --stream-budget 2500. On NVIDIA GPUs, also apply nv-profile --mb 1024 for extra RAM headroom."
+            "Low-VRAM & 16 GB RAM safe preset: Series S (1080p), {upscaler_label}, RT Off, Frame Gen Off, --stream-budget 2000. On NVIDIA GPUs, also apply nv-profile --mb 1024 for extra RAM headroom."
         ),
         settings: safe_8gb_16gb_settings(hw),
     }
@@ -1275,6 +1286,8 @@ mod tests {
         assert_eq!(nv_prof.settings.frame_gen, "off");
         assert!(!nv_prof.settings.frame_gen_ready);
         assert!(!nv_prof.settings.ray_tracing);
+        assert_eq!(nv_prof.settings.ray_tracing_mode, "off");
+        assert_eq!(nv_prof.settings.stream_budget_mb, None);
         assert!(nv_prof.settings.fullscreen);
         assert!(nv_prof.settings.stats_overlay);
         assert_eq!(nv_prof.settings.fps_limit, 1000);
@@ -1283,13 +1296,27 @@ mod tests {
 
         let rt_prof = portwatch_lab_rt_profile(&nv);
         assert!(rt_prof.settings.ray_tracing);
+        assert_eq!(rt_prof.settings.ray_tracing_mode, "hw");
+        assert_eq!(rt_prof.settings.stream_budget_mb, Some(1600));
         assert!(rt_prof.settings.auto_capture_presentmon);
+
+        let safe_prof = safe_8gb_16gb_profile(&nv);
+        assert_eq!(safe_prof.id, SAFE_8GB_16GB_PROFILE_ID);
+        assert_eq!(safe_prof.settings.console_profile, "series-s");
+        assert_eq!(safe_prof.settings.series_s_res, "1080");
+        assert_eq!(safe_prof.settings.upscaler, "dlss");
+        assert_eq!(safe_prof.settings.dlss_mode, "quality");
+        assert!(!safe_prof.settings.ray_tracing);
+        assert_eq!(safe_prof.settings.ray_tracing_mode, "off");
+        assert_eq!(safe_prof.settings.stream_budget_mb, Some(2000));
 
         let normal_rec = recommend_settings(&nv);
         assert!(!normal_rec.settings.auto_capture_presentmon);
 
         let amd = fake_hw("AMD Radeon RX 7900 XTX", 0x1002, 24576, 26100);
         let amd_prof = portwatch_lab_profile(&amd);
+        let amd_rt_prof = portwatch_lab_rt_profile(&amd);
+        assert_eq!(amd_rt_prof.settings.stream_budget_mb, None);
         assert_eq!(amd_prof.settings.console_profile, "series-x");
         assert_eq!(amd_prof.settings.resolution, "4k");
         assert_eq!(amd_prof.settings.upscaler, "fsr");

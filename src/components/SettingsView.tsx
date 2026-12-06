@@ -407,7 +407,7 @@ export function SettingsView({
     settings.fps_limit >= 1000 &&
     settings.stats_overlay &&
     settings.dred_mode === "off" &&
-    (!isPortWatchRt || effectiveRtMode !== "off");
+    (isPortWatchRt ? effectiveRtMode !== "off" : effectiveRtMode === "off");
 
   return (
     <div className="view-pad">
@@ -578,7 +578,7 @@ export function SettingsView({
             <span style={{ color: "var(--text-secondary)", fontSize: 12 }}>
               Tuned for 8 GB VRAM + 16 GB RAM rigs: Series S (1080p) &middot;{" "}
               {hardware.gpu.supports_dlss ? "DLSS Quality" : "FSR Quality"} &middot; RT Off &middot;
-              Frame Gen Off &middot; <span className="mono">--stream-budget 2500</span>.
+              Frame Gen Off &middot; <span className="mono">--stream-budget 2000</span>.
               {hardware.gpu.vendor === "nvidia" && (
                 <>
                   {" "}
@@ -624,7 +624,14 @@ export function SettingsView({
             )}
           </div>
           <span style={{ color: "var(--text-secondary)", fontSize: 12 }}>
-            Locked to 1440p &rarr; 4K · Quality Upscaler (DLSS/FSR Quality) · Frame Generation Off · F3 FPS Overlay On · Uncapped FPS · DRED Off · No driver upscaling (RSR/NIS). Windowed or Borderless Fullscreen can be toggled freely below (ideal for 21:9 / 32:9 ultrawide monitors). Select Software RT or Hardware RT (DXR 1.1) below if submitting a Series X RT test.
+            Locked to 1440p &rarr; 4K · Quality Upscaler (DLSS/FSR Quality) · Frame Generation Off · F3 FPS Overlay On · Uncapped FPS · DRED Off · No driver upscaling (RSR/NIS).
+            {isPortWatchRt && settings.stream_budget_mb ? (
+              <>
+                {" "}
+                Active 8 GB VRAM stream budget: <span className="mono">--stream-budget {settings.stream_budget_mb}</span>.
+              </>
+            ) : null}{" "}
+            Windowed or Borderless Fullscreen can be toggled freely below (ideal for 21:9 / 32:9 ultrawide monitors). Select Software RT or Hardware RT (DXR 1.1) below if submitting a Series X RT test.
           </span>
           <span style={{ color: "var(--text-muted)", fontSize: 11.5 }}>
             On a 1440p or 1080p display, enable NVIDIA DSR (2.25× DL / 4.00×) or AMD VSR and set Windows Display resolution to 3840×2160, then press F12 in-world for a 3840×2160 screenshot for #evidence.
