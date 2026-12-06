@@ -323,7 +323,11 @@ export function LabRunsView({
                     {run.attachments.presentmon_ready && (
                       <span className="lab-badge ok">
                         <Check size={11} strokeWidth={1.75} />
-                        <span>PresentMon CSV</span>
+                        <span>
+                          {run.presentmon_csv_path?.toLowerCase().endsWith(".json")
+                            ? "CapFrameX JSON"
+                            : "PresentMon CSV"}
+                        </span>
                       </span>
                     )}
                     {run.attachments.has_4k_evidence && (
@@ -355,7 +359,8 @@ export function LabRunsView({
             >
               Every launch using a PortWatch Lab preset records fields aligned 1:1 with{" "}
               <span className="mono">portwatch-vi.xyz/lab/#report</span> — including PresentMon
-              CSVs, 1% Low FPS, VRAM &amp; RAM in GB, and 4K evidence verification.
+              (.csv) or CapFrameX (.json) captures, 1% Low FPS, VRAM &amp; RAM in GB, and 4K
+              evidence verification.
             </p>
           </div>
         ) : (
@@ -383,7 +388,11 @@ export function LabRunsView({
                   {selected.attachments.presentmon_ready && (
                     <span className="lab-badge ok">
                       <Check size={12} strokeWidth={1.75} />
-                      <span>PresentMon Ready (4x)</span>
+                      <span>
+                        {selected.presentmon_csv_path?.toLowerCase().endsWith(".json")
+                          ? "CapFrameX Ready (4x)"
+                          : "PresentMon Ready (4x)"}
+                      </span>
                     </span>
                   )}
                   {selected.attachments.has_4k_evidence && (
@@ -462,7 +471,7 @@ export function LabRunsView({
                   type="button"
                   className="icon-btn"
                   onClick={() => onRefreshRun(selected.id)}
-                  title="Rescan log, PresentMon CSV, and session screenshots"
+                  title="Rescan log, PresentMon (.csv) / CapFrameX (.json) capture, and session screenshots"
                   aria-label="Rescan run"
                 >
                   <RefreshCw size={14} strokeWidth={1.5} />
@@ -490,7 +499,7 @@ export function LabRunsView({
                   style={{ height: 24, padding: "0 9px", fontSize: 11.5, flexShrink: 0 }}
                   onClick={() => onAttachPresentmon(selected.id)}
                 >
-                  Attach CSV
+                  Attach CSV / JSON
                 </button>
               </div>
             )}
@@ -593,13 +602,17 @@ export function LabRunsView({
                 </div>
               </section>
 
-              {/* 4. Frame Rate & PresentMon CSV */}
+              {/* 4. Frame Rate & PresentMon (.csv) / CapFrameX (.json) Capture */}
               <section className="section-block">
                 <div className="section-heading">
-                  <span>4 · Frame Rate (PresentMon = 4x Weight)</span>
+                  <span>4 · Frame Rate (PresentMon / CapFrameX = 4x Weight)</span>
                   <span className="mono" style={{ fontWeight: 400 }}>
                     {selected.performance.source === "presentmon"
-                      ? `PresentMon (${selected.performance.sample_count} frames)`
+                      ? `${
+                          selected.presentmon_csv_path?.toLowerCase().endsWith(".json")
+                            ? "CapFrameX"
+                            : "PresentMon"
+                        } (${selected.performance.sample_count} frames)`
                       : selected.performance.source === "log"
                       ? `Run Log (${selected.performance.sample_count} windows)`
                       : "None"}
@@ -658,7 +671,9 @@ export function LabRunsView({
                   })()}
                   <div className="lab-field-row" style={{ alignItems: "flex-start", gap: 8 }}>
                     <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
-                      <span className="lab-field-label">Frame-time log (.csv)</span>
+                      <span className="lab-field-label">
+                        Frame-time capture (PresentMon .csv or CapFrameX .json)
+                      </span>
                       <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
                         {selected.attachments.presentmon_ready
                           ? `Ready (${selected.attachments.presentmon_duration_secs?.toFixed(1)}s · ${selected.attachments.presentmon_valid_frames} in-world frames${
@@ -668,7 +683,7 @@ export function LabRunsView({
                             })`
                           : selected.presentmon_csv_path
                           ? `Short/incomplete (${selected.attachments.presentmon_duration_secs?.toFixed(1) ?? 0}s in-world · needs >=60s)`
-                          : "Not captured — upload a 60s+ PresentMon CSV for +2 evidence"}
+                          : "Not captured — attach a 60s+ PresentMon (.csv) or CapFrameX (.json) capture for +2 evidence"}
                       </span>
                     </div>
                     <div style={{ display: "flex", gap: 6, flexWrap: "wrap", justifyContent: "flex-end" }}>
@@ -684,7 +699,7 @@ export function LabRunsView({
                         }
                       >
                         <FolderOpen size={13} strokeWidth={1.5} />
-                        <span>Open CSV Folder</span>
+                        <span>Open Capture Folder</span>
                       </button>
                       {selected.presentmon_csv_path && (
                         <button
@@ -699,7 +714,7 @@ export function LabRunsView({
                           ) : (
                             <Copy size={13} strokeWidth={1.5} />
                           )}
-                          <span>{copiedKey === "csv_path" ? "Copied Path" : "Copy CSV Path"}</span>
+                          <span>{copiedKey === "csv_path" ? "Copied Path" : "Copy File Path"}</span>
                         </button>
                       )}
                       <button
@@ -707,15 +722,16 @@ export function LabRunsView({
                         className="btn btn-ghost"
                         style={{ height: 26, padding: "0 8px", fontSize: 11.5 }}
                         onClick={() => onAttachPresentmon(selected.id)}
+                        title="Attach a PresentMon (.csv) or CapFrameX (.json) capture file"
                       >
                         <FileSpreadsheet size={13} strokeWidth={1.5} />
-                        <span>{selected.presentmon_csv_path ? "Change" : "Attach"}</span>
+                        <span>{selected.presentmon_csv_path ? "Change" : "Attach CSV / JSON"}</span>
                       </button>
                     </div>
                   </div>
                 </div>
                 <p style={{ margin: "6px 0 0", fontSize: 11, color: "var(--text-muted)" }}>
-                  PortWatch validates every frame and rejects duplicate CSVs or recordings under 60s / with flat frame times.
+                  Supports PresentMon (.csv) and CapFrameX (.json). PortWatch validates every frame and rejects duplicate captures or recordings under 60s / with flat frame times.
                 </p>
               </section>
 

@@ -164,8 +164,12 @@ export const api = {
     const selected = await openDialog({
       directory: false,
       multiple: false,
-      title: "Select PresentMon CSV capture",
-      filters: [{ name: "CSV File", extensions: ["csv"] }],
+      title: "Select PresentMon (.csv) or CapFrameX (.json) capture",
+      filters: [
+        { name: "PresentMon CSV / CapFrameX JSON", extensions: ["csv", "json"] },
+        { name: "PresentMon CSV", extensions: ["csv"] },
+        { name: "CapFrameX JSON", extensions: ["json"] },
+      ],
     });
     return typeof selected === "string" ? selected : null;
   },

@@ -1543,19 +1543,22 @@ export default function App() {
               }}
               onAttachPresentmon={async (runId) => {
                 try {
-                  const csv = await api.pickPresentmonCsv();
-                  if (!csv) return;
-                  const updated = await api.attachPresentmonCsv(runId, csv);
+                  const capturePath = await api.pickPresentmonCsv();
+                  if (!capturePath) return;
+                  const updated = await api.attachPresentmonCsv(runId, capturePath);
                   setLabRuns((prev) =>
                     prev.map((r) => (r.id === updated.id ? updated : r))
                   );
+                  const kind = capturePath.toLowerCase().endsWith(".json")
+                    ? "CapFrameX JSON"
+                    : "PresentMon CSV";
                   showToast(
                     updated.attachments.presentmon_ready
-                      ? "PresentMon CSV attached (Ready)."
-                      : "PresentMon CSV attached."
+                      ? `${kind} attached (Ready).`
+                      : `${kind} attached.`
                   );
                 } catch (e) {
-                  showToast(`Attach PresentMon failed: ${e}`);
+                  showToast(`Attach capture failed: ${e}`);
                 }
               }}
               onRevealPresentmon={(csvPath) =>

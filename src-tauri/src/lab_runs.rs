@@ -837,88 +837,60 @@ pub fn compute_sustained_1s_max_fps(
     }
 }
 
-/// Parses an untouched PresentMon CSV directly (supports both PresentMon v1 & v2 header schemas)
-/// with exact 1-to-1 parity across all valid rows in the file:
-/// - Never edits or deletes rows from the CSV.
-/// - Computes `avg_fps`, `p1_low_fps`, `min_fps`, and sustained 1-second `max_fps` directly from
-///   the exact CSV rows so copyable Lab Runs stats match the CSV 1-to-1.
-pub fn parse_presentmon_csv(csv_text: &str) -> Result<ParsedPresentMon> {
-    let mut lines = csv_text.lines().filter(|l| !l.trim().is_empty());
-    let header_line = lines
-        .next()
-        .ok_or_else(|| anyhow::anyhow!("PresentMon CSV is empty"))?;
-    let headers: Vec<String> = header_line
+const FRAMETIME_HEADER_CANDIDATES: &[&str] = &[
+    "msbetweenpresents",
+    "frametime",
+    "msbetweenappstart",
+    "msbetweendisplaychange",
+];
+
+fn detect_csv_delimiter_and_headers(raw_header_line: &str) -> (char, Vec<String>) {
+    let header_line = raw_header_line.strip_prefix('\u{feff}').unwrap_or(raw_header_line);
+    let comma_headers: Vec<String> = header_line
         .split(',')
         .map(|h| h.trim().trim_matches('"').to_ascii_lowercase())
         .collect();
-
-    let find_col = |names: &[&str]| -> Option<usize> {
-        headers
+    if comma_headers
+        .iter()
+        .any(|h| FRAMETIME_HEADER_CANDIDATES.contains(&h.as_str()))
+    {
+        return (',', comma_headers);
+    }
+    if header_line.contains(';') {
+        let semi_headers: Vec<String> = header_line
+            .split(';')
+            .map(|h| h.trim().trim_matches('"').to_ascii_lowercase())
+            .collect();
+        if semi_headers
             .iter()
-            .position(|h| names.iter().any(|n| h == n))
-    };
-
-    let time_col = find_col(&["timeinseconds", "cpustarttime", "cpustarttimeinseconds"]);
-    let ft_col = find_col(&[
-        "msbetweenpresents",
-        "frametime",
-        "msbetweenappstart",
-        "msbetweendisplaychange",
-    ])
-    .ok_or_else(|| {
-        anyhow::anyhow!(
-            "PresentMon CSV missing frametime column (expected MsBetweenPresents or FrameTime)"
-        )
-    })?;
-    let gpu_busy_col = find_col(&["msgpubusy", "gpubusy", "msgputime", "gputime"]);
-    let cpu_busy_col = find_col(&[
-        "mscpubusy",
-        "cpubusy",
-        "msuntilrendercomplete",
-        "msinpresentapi",
-    ]);
-
-    let mut timestamps: Vec<Option<f64>> = Vec::new();
-    let mut frametimes: Vec<f64> = Vec::new();
-    let mut gpu_busys: Vec<f64> = Vec::new();
-    let mut cpu_busys: Vec<f64> = Vec::new();
-
-    for line in lines {
-        let cols: Vec<&str> = line.split(',').collect();
-        let Some(ft_raw) = cols.get(ft_col) else {
-            continue;
-        };
-        let Ok(ft) = ft_raw.trim().trim_matches('"').parse::<f64>() else {
-            continue;
-        };
-        if !ft.is_finite() || ft <= 0.0 || ft >= 10_000.0 {
-            continue;
-        }
-        let ts = time_col.and_then(|ti| {
-            cols.get(ti)
-                .and_then(|s| s.trim().trim_matches('"').parse::<f64>().ok())
-                .filter(|v| v.is_finite())
-        });
-        let gpu_busy = gpu_busy_col.and_then(|gi| {
-            cols.get(gi)
-                .and_then(|s| s.trim().trim_matches('"').parse::<f64>().ok())
-                .filter(|v| v.is_finite() && *v >= 0.0 && *v < 10_000.0)
-        });
-        let cpu_busy = cpu_busy_col.and_then(|ci| {
-            cols.get(ci)
-                .and_then(|s| s.trim().trim_matches('"').parse::<f64>().ok())
-                .filter(|v| v.is_finite() && *v >= 0.0 && *v < 10_000.0)
-        });
-        timestamps.push(ts);
-        frametimes.push(ft);
-        if let Some(g) = gpu_busy {
-            gpu_busys.push(g);
-        }
-        if let Some(c) = cpu_busy {
-            cpu_busys.push(c);
+            .any(|h| FRAMETIME_HEADER_CANDIDATES.contains(&h.as_str()))
+        {
+            return (';', semi_headers);
         }
     }
+    (',', comma_headers)
+}
 
+fn parse_csv_f64(raw: &str, delim: char) -> Option<f64> {
+    let clean = raw.trim().trim_matches('"');
+    if clean.is_empty() {
+        return None;
+    }
+    if let Ok(v) = clean.parse::<f64>() {
+        return Some(v);
+    }
+    if delim == ';' && clean.contains(',') {
+        return clean.replace(',', ".").parse::<f64>().ok();
+    }
+    None
+}
+
+fn summarize_frametime_samples(
+    timestamps: &[Option<f64>],
+    frametimes: &[f64],
+    gpu_busys: &[f64],
+    cpu_busys: &[f64],
+) -> ParsedPresentMon {
     let valid_frames = frametimes.len();
     let first_ts = timestamps.iter().flatten().copied().next();
     let last_ts = timestamps.iter().rev().flatten().copied().next();
@@ -930,12 +902,12 @@ pub fn parse_presentmon_csv(csv_text: &str) -> Result<ParsedPresentMon> {
     let (avg_fps, p1_low_fps, min_fps, max_fps, avg_ft) = if valid_frames > 0 {
         let sum_ft: f64 = frametimes.iter().sum();
         let mean_ft = sum_ft / valid_frames as f64;
-        let mut sorted = frametimes.clone();
+        let mut sorted = frametimes.to_vec();
         sorted.sort_by(|a, b| a.total_cmp(b));
         let max_ft = sorted[valid_frames - 1];
         let p99_idx = (((valid_frames - 1) as f64) * 0.99).ceil() as usize;
         let p99_ft = sorted[p99_idx.min(valid_frames - 1)];
-        let sustained_max_fps = compute_sustained_1s_max_fps(&timestamps, &frametimes, &sorted);
+        let sustained_max_fps = compute_sustained_1s_max_fps(timestamps, frametimes, &sorted);
         (
             Some(round2(1000.0 / mean_ft)),
             Some(round2(1000.0 / p99_ft)),
@@ -961,7 +933,7 @@ pub fn parse_presentmon_csv(csv_text: &str) -> Result<ParsedPresentMon> {
     let ready =
         duration_secs >= PRESENTMON_MIN_DURATION_SECS && valid_frames >= PRESENTMON_MIN_VALID_FRAMES;
 
-    Ok(ParsedPresentMon {
+    ParsedPresentMon {
         duration_secs: round2(duration_secs),
         raw_duration_secs: round2(duration_secs),
         excluded_duration_secs: 0.0,
@@ -976,7 +948,294 @@ pub fn parse_presentmon_csv(csv_text: &str) -> Result<ParsedPresentMon> {
         avg_frametime_ms: avg_ft,
         gpu_busy_ms,
         cpu_submit_ms,
-    })
+    }
+}
+
+/// Parses an untouched PresentMon CSV directly (supports PresentMon v1 & v2 header schemas,
+/// optional UTF-8 BOM, and semicolon-delimited CapFrameX CSV exports) with exact 1-to-1 parity
+/// across all valid rows in the file:
+/// - Never edits or deletes rows from the CSV.
+/// - Computes `avg_fps`, `p1_low_fps`, `min_fps`, and sustained 1-second `max_fps` directly from
+///   the exact CSV rows so copyable Lab Runs stats match the CSV 1-to-1.
+pub fn parse_presentmon_csv(csv_text: &str) -> Result<ParsedPresentMon> {
+    let clean_text = csv_text.strip_prefix('\u{feff}').unwrap_or(csv_text);
+    let mut lines = clean_text.lines().filter(|l| !l.trim().is_empty());
+    let header_line = lines
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("PresentMon CSV is empty"))?;
+    let (delim, headers) = detect_csv_delimiter_and_headers(header_line);
+
+    let find_col = |names: &[&str]| -> Option<usize> {
+        headers
+            .iter()
+            .position(|h| names.iter().any(|n| h == n))
+    };
+
+    let time_col = find_col(&["timeinseconds", "cpustarttime", "cpustarttimeinseconds"]);
+    let ft_col = find_col(FRAMETIME_HEADER_CANDIDATES).ok_or_else(|| {
+        anyhow::anyhow!(
+            "PresentMon CSV missing frametime column (expected MsBetweenPresents or FrameTime)"
+        )
+    })?;
+    let gpu_busy_col = find_col(&["msgpubusy", "gpubusy", "msgputime", "gputime"]);
+    let cpu_busy_col = find_col(&[
+        "mscpubusy",
+        "cpubusy",
+        "msuntilrendercomplete",
+        "msinpresentapi",
+    ]);
+
+    let mut timestamps: Vec<Option<f64>> = Vec::new();
+    let mut frametimes: Vec<f64> = Vec::new();
+    let mut gpu_busys: Vec<f64> = Vec::new();
+    let mut cpu_busys: Vec<f64> = Vec::new();
+
+    for line in lines {
+        let cols: Vec<&str> = line.split(delim).collect();
+        let Some(ft_raw) = cols.get(ft_col) else {
+            continue;
+        };
+        let Some(ft) = parse_csv_f64(ft_raw, delim) else {
+            continue;
+        };
+        if !ft.is_finite() || ft <= 0.0 || ft >= 10_000.0 {
+            continue;
+        }
+        let ts = time_col.and_then(|ti| {
+            cols.get(ti)
+                .and_then(|s| parse_csv_f64(s, delim))
+                .filter(|v| v.is_finite())
+        });
+        let gpu_busy = gpu_busy_col.and_then(|gi| {
+            cols.get(gi)
+                .and_then(|s| parse_csv_f64(s, delim))
+                .filter(|v| v.is_finite() && *v >= 0.0 && *v < 10_000.0)
+        });
+        let cpu_busy = cpu_busy_col.and_then(|ci| {
+            cols.get(ci)
+                .and_then(|s| parse_csv_f64(s, delim))
+                .filter(|v| v.is_finite() && *v >= 0.0 && *v < 10_000.0)
+        });
+        timestamps.push(ts);
+        frametimes.push(ft);
+        if let Some(g) = gpu_busy {
+            gpu_busys.push(g);
+        }
+        if let Some(c) = cpu_busy {
+            cpu_busys.push(c);
+        }
+    }
+
+    Ok(summarize_frametime_samples(
+        &timestamps,
+        &frametimes,
+        &gpu_busys,
+        &cpu_busys,
+    ))
+}
+
+fn json_get_ci<'a>(
+    obj: &'a serde_json::Map<String, serde_json::Value>,
+    names: &[&str],
+) -> Option<&'a serde_json::Value> {
+    for &name in names {
+        if let Some(v) = obj.get(name) {
+            return Some(v);
+        }
+    }
+    for &name in names {
+        if let Some((_, v)) = obj.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)) {
+            return Some(v);
+        }
+    }
+    None
+}
+
+fn json_f64_at(arr: Option<&Vec<serde_json::Value>>, idx: usize) -> Option<f64> {
+    arr?.get(idx)?.as_f64().filter(|v| v.is_finite())
+}
+
+fn extract_capframex_samples(
+    json_text: &str,
+) -> Result<(Vec<Option<f64>>, Vec<f64>, Vec<f64>, Vec<f64>)> {
+    let clean = json_text.strip_prefix('\u{feff}').unwrap_or(json_text).trim();
+    if clean.is_empty() {
+        anyhow::bail!("CapFrameX JSON capture is empty");
+    }
+    let root: serde_json::Value =
+        serde_json::from_str(clean).context("parsing CapFrameX JSON capture")?;
+    let root_obj = root
+        .as_object()
+        .ok_or_else(|| anyhow::anyhow!("CapFrameX JSON root must be an object"))?;
+
+    let mut capture_datas: Vec<&serde_json::Map<String, serde_json::Value>> = Vec::new();
+    if let Some(runs) = json_get_ci(root_obj, &["Runs"]).and_then(|v| v.as_array()) {
+        for run in runs {
+            if let Some(run_obj) = run.as_object() {
+                if let Some(cd) =
+                    json_get_ci(run_obj, &["CaptureData"]).and_then(|v| v.as_object())
+                {
+                    capture_datas.push(cd);
+                }
+            }
+        }
+    }
+    if capture_datas.is_empty() {
+        if let Some(cd) = json_get_ci(root_obj, &["CaptureData"]).and_then(|v| v.as_object()) {
+            capture_datas.push(cd);
+        }
+    }
+    if capture_datas.is_empty() {
+        anyhow::bail!(
+            "CapFrameX JSON missing CaptureData (expected Runs[].CaptureData or top-level CaptureData)"
+        );
+    }
+
+    let mut timestamps: Vec<Option<f64>> = Vec::new();
+    let mut frametimes: Vec<f64> = Vec::new();
+    let mut gpu_busys: Vec<f64> = Vec::new();
+    let mut cpu_busys: Vec<f64> = Vec::new();
+    let mut prev_last_ts: Option<f64> = None;
+
+    for cd in capture_datas {
+        let Some(ft_arr) = json_get_ci(
+            cd,
+            &[
+                "MsBetweenPresents",
+                "MsBetweenDisplayChange",
+                "FrameTime",
+                "MsBetweenAppStart",
+            ],
+        )
+        .and_then(|v| v.as_array()) else {
+            continue;
+        };
+        let ts_arr = json_get_ci(
+            cd,
+            &["TimeInSeconds", "CpuStartTime", "CpuStartTimeInSeconds"],
+        )
+        .and_then(|v| v.as_array());
+        let gpu_arr = json_get_ci(cd, &["GpuBusy", "MsGpuBusy", "GpuTime", "MsGpuTime"])
+            .and_then(|v| v.as_array());
+        let cpu_arr = json_get_ci(
+            cd,
+            &[
+                "CpuBusy",
+                "MsCpuBusy",
+                "MsUntilRenderComplete",
+                "MsInPresentAPI",
+            ],
+        )
+        .and_then(|v| v.as_array());
+
+        // Keep timestamps monotonic across multi-run CapFrameX files where each run restarts at 0s.
+        let first_run_ts = ts_arr.and_then(|arr| {
+            arr.iter()
+                .find_map(|v| v.as_f64().filter(|x| x.is_finite()))
+        });
+        let ts_offset = match (prev_last_ts, first_run_ts) {
+            (Some(prev), Some(first)) if first <= prev => {
+                let step = ft_arr
+                    .first()
+                    .and_then(|v| v.as_f64())
+                    .filter(|v| v.is_finite() && *v > 0.0 && *v < 10_000.0)
+                    .map(|ms| ms / 1000.0)
+                    .unwrap_or(0.016);
+                (prev - first) + step
+            }
+            _ => 0.0,
+        };
+
+        let mut run_last_ts: Option<f64> = None;
+        for (i, val) in ft_arr.iter().enumerate() {
+            let Some(ft) = val.as_f64() else {
+                continue;
+            };
+            if !ft.is_finite() || ft <= 0.0 || ft >= 10_000.0 {
+                continue;
+            }
+            let ts = json_f64_at(ts_arr, i).map(|t| t + ts_offset);
+            if let Some(t) = ts {
+                run_last_ts = Some(t);
+            }
+            timestamps.push(ts);
+            frametimes.push(ft);
+            if let Some(g) = json_f64_at(gpu_arr, i).filter(|v| *v >= 0.0 && *v < 10_000.0) {
+                gpu_busys.push(g);
+            }
+            if let Some(c) = json_f64_at(cpu_arr, i).filter(|v| *v >= 0.0 && *v < 10_000.0) {
+                cpu_busys.push(c);
+            }
+        }
+        if let Some(last) = run_last_ts {
+            prev_last_ts = Some(last);
+        }
+    }
+
+    if frametimes.is_empty() {
+        anyhow::bail!(
+            "CapFrameX JSON contained no valid frametimes (expected MsBetweenPresents)"
+        );
+    }
+
+    Ok((timestamps, frametimes, gpu_busys, cpu_busys))
+}
+
+/// Parses a native CapFrameX `.json` capture (`Runs[].CaptureData` or top-level `CaptureData`)
+/// using the exact same percentile / 1% low / avg FPS / sustained max FPS math as PresentMon CSV.
+pub fn parse_capframex_json(json_text: &str) -> Result<ParsedPresentMon> {
+    let (timestamps, frametimes, gpu_busys, cpu_busys) = extract_capframex_samples(json_text)?;
+    Ok(summarize_frametime_samples(
+        &timestamps,
+        &frametimes,
+        &gpu_busys,
+        &cpu_busys,
+    ))
+}
+
+fn is_json_capture(path: &Path, text: &str) -> bool {
+    if path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+    {
+        return true;
+    }
+    let trimmed = text.strip_prefix('\u{feff}').unwrap_or(text).trim_start();
+    trimmed.starts_with('{') || trimmed.starts_with('[')
+}
+
+/// Unified frametime capture dispatcher supporting both PresentMon `.csv` (comma or semicolon,
+/// optional UTF-8 BOM) and native CapFrameX `.json` captures.
+pub fn parse_frametime_capture(path: &Path, text: &str) -> Result<ParsedPresentMon> {
+    if is_json_capture(path, text) {
+        parse_capframex_json(text)
+    } else {
+        parse_presentmon_csv(text)
+    }
+}
+
+fn detect_menu_frames_warning_from_frametimes(
+    fts: &[f64],
+    frame_gen_on: bool,
+    capture_label: &str,
+) -> Option<String> {
+    if frame_gen_on || fts.len() < 30 {
+        return None;
+    }
+    let fast_menu_count = fts.iter().filter(|&&ft| ft < 10.0).count();
+    let mut sorted = fts.to_vec();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let median_ft = sorted[sorted.len() / 2];
+    let fast_ratio = (fast_menu_count as f64) / (fts.len() as f64);
+    if median_ft >= 30.0 && fast_ratio >= 0.05 {
+        Some(format!(
+            "Heads up: {:.0}% of frames in this {capture_label} are >100 FPS (<10 ms), which usually means capture started in menus/loading. Stats match the exact {capture_label} 1:1 — press F9 once in-world for a clean capture.",
+            fast_ratio * 100.0
+        ))
+    } else {
+        None
+    }
 }
 
 /// Checks whether a manually imported / raw PresentMon CSV appears to contain menu or loading
@@ -989,43 +1248,39 @@ pub fn detect_menu_frames_warning(
     if frame_gen_on {
         return None;
     }
-    let mut lines = csv_text.lines().filter(|l| !l.trim().is_empty());
+    let clean_text = csv_text.strip_prefix('\u{feff}').unwrap_or(csv_text);
+    let mut lines = clean_text.lines().filter(|l| !l.trim().is_empty());
     let header_line = lines.next()?;
-    let headers: Vec<String> = header_line
-        .split(',')
-        .map(|h| h.trim().trim_matches('"').to_ascii_lowercase())
-        .collect();
-    let ft_col = headers.iter().position(|h| {
-        matches!(
-            h.as_str(),
-            "msbetweenpresents" | "frametime" | "msbetweenappstart" | "msbetweendisplaychange"
-        )
-    })?;
+    let (delim, headers) = detect_csv_delimiter_and_headers(header_line);
+    let ft_col = headers
+        .iter()
+        .position(|h| FRAMETIME_HEADER_CANDIDATES.contains(&h.as_str()))?;
     let mut fts: Vec<f64> = Vec::new();
     for line in lines {
-        if let Some(raw) = line.split(',').nth(ft_col) {
-            if let Ok(ft) = raw.trim().trim_matches('"').parse::<f64>() {
+        if let Some(raw) = line.split(delim).nth(ft_col) {
+            if let Some(ft) = parse_csv_f64(raw, delim) {
                 if ft.is_finite() && ft > 0.0 && ft < 10_000.0 {
                     fts.push(ft);
                 }
             }
         }
     }
-    if fts.len() < 30 {
+    detect_menu_frames_warning_from_frametimes(&fts, frame_gen_on, "CSV")
+}
+
+pub fn detect_capture_menu_frames_warning(
+    path: &Path,
+    text: &str,
+    frame_gen_on: bool,
+) -> Option<String> {
+    if frame_gen_on {
         return None;
     }
-    let fast_menu_count = fts.iter().filter(|&&ft| ft < 10.0).count();
-    let mut sorted = fts.clone();
-    sorted.sort_by(|a, b| a.total_cmp(b));
-    let median_ft = sorted[sorted.len() / 2];
-    let fast_ratio = (fast_menu_count as f64) / (fts.len() as f64);
-    if median_ft >= 30.0 && fast_ratio >= 0.05 {
-        Some(format!(
-            "Heads up: {:.0}% of frames in this CSV are >100 FPS (<10 ms), which usually means capture started in menus/loading. Stats match the exact CSV 1:1 — press F9 once in-world for a clean capture.",
-            fast_ratio * 100.0
-        ))
+    if is_json_capture(path, text) {
+        let (_, fts, _, _) = extract_capframex_samples(text).ok()?;
+        detect_menu_frames_warning_from_frametimes(&fts, frame_gen_on, "capture")
     } else {
-        None
+        detect_menu_frames_warning(text, frame_gen_on)
     }
 }
 
@@ -1628,9 +1883,10 @@ pub fn refresh_lab_run_metrics(record: &mut LabRunRecord, victory_home: &Path) {
         .map(str::to_owned);
 
     if let Some(ref source_csv_path) = source_csv_owned {
-        if let Ok(csv_text) = std::fs::read_to_string(source_csv_path) {
+        if let Ok(capture_text) = std::fs::read_to_string(source_csv_path) {
             let fg_on = record.settings.frame_gen != "off";
-            if let Ok(pm) = parse_presentmon_csv(&csv_text) {
+            let capture_path = Path::new(source_csv_path);
+            if let Ok(pm) = parse_frametime_capture(capture_path, &capture_text) {
                 record.attachments.presentmon_duration_secs = Some(pm.duration_secs);
                 record.attachments.presentmon_raw_duration_secs = Some(pm.raw_duration_secs);
                 record.attachments.presentmon_excluded_duration_secs = Some(0.0);
@@ -1639,7 +1895,9 @@ pub fn refresh_lab_run_metrics(record: &mut LabRunRecord, victory_home: &Path) {
                 record.attachments.presentmon_in_world_filtered = false;
                 record.attachments.presentmon_ready = pm.ready;
 
-                if let Some(menu_warn) = detect_menu_frames_warning(&csv_text, fg_on) {
+                if let Some(menu_warn) =
+                    detect_capture_menu_frames_warning(capture_path, &capture_text, fg_on)
+                {
                     record.presentmon_note = Some(menu_warn);
                 }
 
@@ -1715,17 +1973,18 @@ pub fn finalize_lab_run(
     Ok(Some(updated))
 }
 
-/// Attaches a PresentMon CSV file to a recorded Lab run and recomputes its objective metrics.
+/// Attaches a PresentMon (.csv) or CapFrameX (.json) capture file to a recorded Lab run and
+/// recomputes its objective metrics.
 pub fn attach_presentmon_to_run(
     runs_path: &Path,
     victory_home: &Path,
     run_id: &str,
     csv_path: &Path,
 ) -> Result<LabRunRecord> {
-    let csv_text = std::fs::read_to_string(csv_path)
+    let capture_text = std::fs::read_to_string(csv_path)
         .with_context(|| format!("reading {}", csv_path.display()))?;
-    // Validate CSV format before saving
-    let _ = parse_presentmon_csv(&csv_text)?;
+    // Validate PresentMon CSV or CapFrameX JSON format before saving
+    let _ = parse_frametime_capture(csv_path, &capture_text)?;
 
     let mut runs = load_lab_runs_from(runs_path);
     let record = runs
@@ -2381,5 +2640,141 @@ TimeInSeconds,MsBetweenPresents
             "expected F9 menu warning for imported boot-time CSV, got {warn:?}"
         );
         assert!(detect_menu_frames_warning(&menu_csv, true).is_none());
+    }
+
+    #[test]
+    fn parses_capframex_json_and_bom_semicolon_csv_with_exact_parity() {
+        // Build 400 frames (~64s at ~6.25 FPS / 160 ms/frame, matching PresentMon parity rules)
+        let mut fts = Vec::with_capacity(400);
+        let mut ts = Vec::with_capacity(400);
+        let mut gpu = Vec::with_capacity(400);
+        let mut cpu = Vec::with_capacity(400);
+        let mut t = 0.0_f64;
+        for i in 0..400 {
+            let ft = if i % 40 == 0 { 220.0 } else { 155.0 };
+            fts.push(ft);
+            ts.push(t);
+            gpu.push(ft - 12.0);
+            cpu.push(4.5);
+            t += ft / 1000.0;
+        }
+
+        // 1. Standard CapFrameX JSON (`Runs[].CaptureData` with MsBetweenPresents + TimeInSeconds + GpuBusy + CpuBusy)
+        let cfx_json = serde_json::json!({
+            "Hash": "abc123",
+            "Info": { "GameName": "MiniVI" },
+            "Runs": [
+                {
+                    "Hash": "run1",
+                    "CaptureData": {
+                        "TimeInSeconds": ts[..200],
+                        "MsBetweenPresents": fts[..200],
+                        "GpuBusy": gpu[..200],
+                        "CpuBusy": cpu[..200]
+                    }
+                },
+                {
+                    "Hash": "run2",
+                    "CaptureData": {
+                        // Second run continues timestamps monotonically
+                        "TimeInSeconds": ts[200..],
+                        "MsBetweenPresents": fts[200..],
+                        "GpuBusy": gpu[200..],
+                        "CpuBusy": cpu[200..]
+                    }
+                }
+            ]
+        })
+        .to_string();
+
+        let pm_cfx = parse_capframex_json(&cfx_json).expect("parse CapFrameX JSON");
+        assert!(pm_cfx.ready);
+        assert_eq!(pm_cfx.valid_frames, 400);
+        assert!(pm_cfx.duration_secs >= 60.0);
+        assert!(pm_cfx.avg_fps.unwrap() > 6.0 && pm_cfx.avg_fps.unwrap() < 6.6);
+        assert_eq!(pm_cfx.p1_low_fps, Some(round2(1000.0 / 220.0)));
+        assert!(pm_cfx.gpu_busy_ms.unwrap() > 140.0);
+        assert_eq!(pm_cfx.cpu_submit_ms, Some(4.5));
+
+        // 2. Top-level CaptureData fallback (no Runs array) + MsBetweenDisplayChange fallback
+        let top_level_json = serde_json::json!({
+            "CaptureData": {
+                "TimeInSeconds": ts,
+                "MsBetweenDisplayChange": fts,
+                "GpuBusy": gpu,
+                "CpuBusy": cpu
+            }
+        })
+        .to_string();
+        let pm_top = parse_capframex_json(&top_level_json).expect("parse top-level CaptureData");
+        assert_eq!(pm_top.avg_fps, pm_cfx.avg_fps);
+        assert_eq!(pm_top.p1_low_fps, pm_cfx.p1_low_fps);
+        assert_eq!(pm_top.max_fps, pm_cfx.max_fps);
+        assert_eq!(pm_top.gpu_busy_ms, pm_cfx.gpu_busy_ms);
+
+        // 3. UTF-8 BOM + semicolon-delimited CapFrameX CSV (including EU decimal comma!)
+        let mut semi_csv =
+            String::from("\u{feff}Application;ProcessID;TimeInSeconds;MsBetweenPresents;GpuBusy;CpuBusy\n");
+        for i in 0..400 {
+            let t_eu = format!("{:.4}", ts[i]).replace('.', ",");
+            let ft_eu = format!("{:.2}", fts[i]).replace('.', ",");
+            let g_eu = format!("{:.2}", gpu[i]).replace('.', ",");
+            let c_eu = format!("{:.2}", cpu[i]).replace('.', ",");
+            semi_csv.push_str(&format!("MiniVI.exe;4242;{t_eu};{ft_eu};{g_eu};{c_eu}\n"));
+        }
+        let pm_semi = parse_presentmon_csv(&semi_csv).expect("parse BOM semicolon CSV");
+        assert!(pm_semi.ready);
+        assert_eq!(pm_semi.valid_frames, 400);
+        assert_eq!(pm_semi.avg_fps, pm_cfx.avg_fps);
+        assert_eq!(pm_semi.p1_low_fps, pm_cfx.p1_low_fps);
+        assert_eq!(pm_semi.max_fps, pm_cfx.max_fps);
+        assert_eq!(pm_semi.gpu_busy_ms, pm_cfx.gpu_busy_ms);
+        assert_eq!(pm_semi.cpu_submit_ms, pm_cfx.cpu_submit_ms);
+
+        // 4. Unified dispatcher + attach_presentmon_to_run works seamlessly with .json capture
+        let tmp = tempfile::tempdir().unwrap();
+        let runs_path = tmp.path().join("lab_runs.json");
+        let victory_home = tmp.path().join("victory");
+        std::fs::create_dir_all(victory_home.join("logs")).unwrap();
+        let cfx_path = tmp.path().join("CapFrameX-MiniVI.json");
+        std::fs::write(&cfx_path, &cfx_json).unwrap();
+
+        let dispatched = parse_frametime_capture(&cfx_path, &cfx_json).unwrap();
+        assert_eq!(dispatched.avg_fps, pm_cfx.avg_fps);
+
+        let hw = crate::hardware::HardwareInfo {
+            gpu: crate::hardware::make_gpu_info(
+                "NVIDIA GeForce RTX 4060 Ti".to_owned(),
+                0x10DE,
+                0,
+                8192,
+                8192,
+            ),
+            all_gpus: vec![],
+            system_ram_mb: 32768,
+            system_ram_gb_label: "32 GB".to_owned(),
+            os_name: "Windows 11".to_owned(),
+            os_build: 26100,
+            is_windows_10: false,
+            cpu_logical_cores: 16,
+            cpu_name: "Test CPU".to_owned(),
+            gpu_driver: Some("621.24".to_owned()),
+        };
+        let rec = start_lab_run(
+            &runs_path,
+            &victory_home,
+            &hw,
+            "portwatch-lab",
+            &LaunchSettings::default(),
+            "0.1.50",
+            "v2026.12.06.01-test.1",
+        )
+        .unwrap();
+        let updated = attach_presentmon_to_run(&runs_path, &victory_home, &rec.id, &cfx_path).unwrap();
+        assert!(updated.attachments.presentmon_ready);
+        assert_eq!(updated.performance.source, "presentmon");
+        assert_eq!(updated.performance.avg_fps, pm_cfx.avg_fps);
+        assert_eq!(updated.performance.p1_low_fps, pm_cfx.p1_low_fps);
+        assert_eq!(updated.performance.sample_count, 400);
     }
 }
