@@ -187,8 +187,8 @@ export function parseWhatsNewBullets(
 }
 
 export const FALLBACK_LAUNCHER_HIGHLIGHTS: string[] = [
-  "Added the MiniVI v2.0 development status banner, Official Fluxer Community links, and an Apply to Become a Tester form inside QA & Feedback.",
-  "Updated the DirectX 12 Agility SDK 1.620+ preflight check to automatically cover MiniVI v2.0 CalVer builds (v2026.12.06+) on both Windows 10 and Windows 11.",
-  "Verified testers can now rename their display name inline in QA & Feedback and opt into pre-release test builds while keeping general users on stable releases.",
-  "Deleting a downloaded MiniVI build now removes its files from disk, and the launcher automatically syncs the builds folder on startup and cleans stale update folders.",
+  "Auto-provisions DirectX 12 Agility SDK 1.620+ for every MiniVI v2.0 build folder (from a shared cache, sibling builds, or automatic get-d3d12) to prevent 0x887E0003 crashes when updating between test builds.",
+  "Added native CapFrameX (.json) capture support alongside PresentMon (.csv), including UTF-8 BOM and EU semicolon CSV exports, with 1-to-1 Lab Runs metric parity.",
+  "Upgraded the Play screen with a prominent MiniVI v2.0 — Now Accepting Testers hero card and updated all community links to the permanent Fluxer invite.",
+  "Missing or outdated Agility SDK 1.620+ on MiniVI v2.0 builds is now surfaced as a clear blocking preflight check if automatic setup cannot complete.",
 ];
