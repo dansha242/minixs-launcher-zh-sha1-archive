@@ -306,7 +306,7 @@ export default function App() {
             }
           } else if (notifiedVersionRef.current !== u.latest_version) {
             notifiedVersionRef.current = u.latest_version;
-            showToast(`MiniVI Launcher v${u.latest_version} is available.`);
+            showToast(`MiniXS Launcher v${u.latest_version} is available.`);
           }
         } else {
           setLauncherUpdate(null);
@@ -341,7 +341,7 @@ export default function App() {
           boot.config.theme === "light" ? "light" : "dark"
         );
         if (boot.relaunched_after_update) {
-          showToast(`Updated to MiniVI Launcher v${boot.launcher_version}.`);
+          showToast(`Updated to MiniXS Launcher v${boot.launcher_version}.`);
         }
       } catch (e) {
         if (active) setLoadError(String(e));
@@ -710,7 +710,7 @@ export default function App() {
   if (loadError) {
     return (
       <div style={{ padding: 28 }}>
-        <h2>MiniVI Launcher failed to initialize</h2>
+        <h2>MiniXS Launcher failed to initialize</h2>
         <p className="mono">{loadError}</p>
       </div>
     );
@@ -811,7 +811,7 @@ export default function App() {
       setState((prev) =>
         prev ? { ...prev, config: res.config, preflight: res.preflight } : prev
       );
-      showToast(`Installed & switched to MiniVI ${release.tag_name} (SHA-256 verified).`);
+      showToast(`Installed & switched to MiniXS ${release.tag_name} (SHA-256 verified).`);
     } catch (e) {
       setBuildProgress(null);
       showToast(`Install failed: ${e}`);
@@ -895,7 +895,7 @@ export default function App() {
       setState((prev) =>
         prev ? { ...prev, config: res.config, preflight: res.preflight, toolchain } : prev
       );
-      showToast("Built MiniVI.exe from source.");
+      showToast("Built MiniXS from source.");
     } catch (e) {
       setBuildProgress(null);
       showToast(`Build failed: ${e}`);
@@ -968,15 +968,19 @@ export default function App() {
   const handleRunHelper = async (action: string) => {
     try {
       await api.runHelper(action);
-      const toastLabel =
-        action === "nv-profile"
-          ? "MiniVI.exe nv-profile --mb 2048 --exe MiniVI.exe"
-          : action === "nv-profile-remove"
-          ? "MiniVI.exe nv-profile --remove"
-          : `MiniVI.exe ${action}`;
-      showToast(`Running ${toastLabel}...`);
+      if (action === "nv-profile" || action === "nv-profile-remove") {
+        const preflight = await api.refreshPreflight();
+        setState((prev) => (prev ? { ...prev, preflight } : prev));
+        showToast(
+          action === "nv-profile"
+            ? "Applied 2048 MB NVIDIA Shader Heap profile."
+            : "Reverted NVIDIA Shader Heap profile."
+        );
+      } else {
+        showToast(`Running ${action}...`);
+      }
     } catch (e) {
-      showToast(`Could not start ${action}: ${e}`);
+      showToast(`Could not run ${action}: ${e}`);
     }
   };
 
@@ -1154,11 +1158,11 @@ export default function App() {
       if (info) setLatestLauncherRelease(info);
       if (info?.update_available) {
         setLauncherUpdate(info);
-        showToast(`MiniVI Launcher v${info.latest_version} is available.`);
+        showToast(`MiniXS Launcher v${info.latest_version} is available.`);
       } else {
         setLauncherUpdate(null);
         showToast(
-          `MiniVI Launcher v${state?.launcher_version ?? ""} is up to date.`
+          `MiniXS Launcher v${state?.launcher_version ?? ""} is up to date.`
         );
       }
     } catch (e) {
@@ -1387,7 +1391,7 @@ export default function App() {
                   <div className="tester-claim-copy">
                     <div className="tester-claim-title">
                       <strong>
-                        You&apos;re approved! Welcome to MiniVI v2.0 Early Access,{" "}
+                        You&apos;re approved! Welcome to MiniXS v2.0 Early Access,{" "}
                         <span className="mono">{claimedApproval.testerName}</span>
                       </strong>
                       <span className="lab-badge ok">Key Activated</span>

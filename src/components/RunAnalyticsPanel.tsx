@@ -1041,8 +1041,8 @@ export function RunAnalyticsPanel({
     return (
       <div className="analytics-shell">
         <div className="analytics-loading">
-          Select any <span className="mono">minivi-play-*.log</span> above to view charts and
-          session KPIs.
+          Select any <span className="mono">minixs-play-*.log</span> or{" "}
+          <span className="mono">minivi-play-*.log</span> above to view charts and session KPIs.
         </div>
       </div>
     );

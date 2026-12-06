@@ -118,8 +118,8 @@ export function extractReleaseSummaryLine(body: string | null | undefined): stri
       .trim();
 
     if (!cleaned || cleaned.length < 6) continue;
-    // Skip redundant title-only headers like "MiniVI v2026.12.03.04" or generic launcher blurb
-    if (/^minivi\s+v?\d/i.test(cleaned)) continue;
+    // Skip redundant title-only headers like "MiniXS v2.0.0" / "MiniVI v2026.12.03.04" or generic launcher blurb
+    if (/^(?:minixs|minivi)\s+v?\d/i.test(cleaned)) continue;
     if (/^recommended gui launcher:/i.test(cleaned)) continue;
     if (/^what'?s changed$/i.test(cleaned)) continue;
     if (/^cli usage/i.test(cleaned)) continue;

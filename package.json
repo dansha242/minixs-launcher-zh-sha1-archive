@@ -1,8 +1,8 @@
 {
   "name": "minivi-launcher",
   "private": true,
-  "version": "0.1.58",
-  "description": "Beginner-friendly Windows desktop launcher for MiniVI",
+  "version": "0.1.59",
+  "description": "Beginner-friendly Windows desktop launcher for MiniXS",
   "type": "module",
   "scripts": {
     "dev": "vite",

@@ -220,7 +220,7 @@ pub fn generate_markdown_summary(input: &ReportInput<'_>, latest_victory_log: Op
     };
 
     let mut md = String::new();
-    md.push_str("## MiniVI Run / Bug Report\n\n");
+    md.push_str("## MiniXS Run / Bug Report\n\n");
     md.push_str("### Hardware\n");
     md.push_str(&format!(
         "- **GPU:** {} ({}, {})\n",
@@ -695,7 +695,7 @@ fn merge_session_crashes_log(
             id: "crashes_log_present".to_owned(),
             severity: DiagnosticSeverity::Error,
             title: "Runtime crash recorded in crashes.log".to_owned(),
-            explanation: "MiniVI wrote a fault entry to crashes.log in the active save/data folder.".to_owned(),
+            explanation: "MiniXS wrote a fault entry to crashes.log in the active save/data folder.".to_owned(),
             suggestion: "Attach the exported report .zip (which includes sanitized crashes.log) to your bug report.".to_owned(),
             sample_line: last_line,
         });

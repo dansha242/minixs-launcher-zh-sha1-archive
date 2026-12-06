@@ -36,7 +36,7 @@ export function PerfLogShareModal({
   const isCrash = c?.exit_status === "crash" || isDeviceRemoved;
 
   const headline = isPrompt
-    ? "Help improve MiniVI?"
+    ? "Help improve MiniXS?"
     : "Share Anonymized Performance Log";
 
   const description = isPrompt && c
@@ -44,8 +44,8 @@ export function PerfLogShareModal({
       ? `Your last session hit a ${isDeviceRemoved ? "GPU reset" : "crash"}${
           c.duration_secs >= 60 ? ` after ${mins}m` : ` after ${c.duration_secs}s`
         }. Share an anonymized performance log (no usernames or file paths) so we can fix it faster.`
-      : `Share an anonymized performance log from your ${mins}m run (no usernames or file paths) to help improve MiniVI FPS, VRAM, and stability.`
-    : "Upload a redacted diagnostic log slice (max 190 KB — usernames, drive paths, UNC paths, and custom redactions are stripped automatically) to help improve MiniVI performance and stability.";
+      : `Share an anonymized performance log from your ${mins}m run (no usernames or file paths) to help improve MiniXS FPS, VRAM, and stability.`
+    : "Upload a redacted diagnostic log slice (max 190 KB — usernames, drive paths, UNC paths, and custom redactions are stripped automatically) to help improve MiniXS performance and stability.";
 
   return (
     <div

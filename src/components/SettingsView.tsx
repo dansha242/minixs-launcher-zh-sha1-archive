@@ -91,7 +91,7 @@ const QUICK_OVERRIDES: {
     value: "direct",
     label: "Direct mouse camera",
     v2Only: true,
-    title: "MiniVI v2.0: sets LARP_MOUSE_CAMERA=direct for direct mouse-look camera control",
+    title: "MiniXS v2.0: sets LARP_MOUSE_CAMERA=direct for direct mouse-look camera control",
   },
   { key: "VICTORY_SLOT_EVICT", value: "1", label: "Slot eviction" },
   { key: "VICTORY_NO_WATCHDOG", value: "1", label: "Disable watchdog" },
@@ -298,7 +298,8 @@ export function SettingsView({
   const supportsDxr11 = Boolean(hardware.gpu.supports_dxr11);
 
   const cliPreview = (() => {
-    const parts = ["MiniVI.exe play <TITLE_EXE>"];
+    const exeLabel = isV2Build ? "MiniXS.exe" : "MiniVI.exe";
+    const parts = [`${exeLabel} play <TITLE_EXE>`];
     if (settings.console_profile === "series-s") {
       parts.push("--series-s");
       if (isV2Build) {
@@ -335,6 +336,7 @@ export function SettingsView({
       parts.push(isV2Build ? `--set ${prefix}HW_RT=0 --set LARP_HW_RT=0` : `--set ${prefix}HW_RT=0`);
     }
     if (settings.fullscreen) parts.push(`--set ${prefix}FULLSCREEN=1`);
+    if (isV2Build && settings.hdr) parts.push("--set LARP_HDR=1");
     if (settings.stats_overlay) parts.push(`--set ${prefix}OVERLAY=1`);
     if (settings.dred_mode !== "off") parts.push(`--set ${prefix}D3D12_DRED=${settings.dred_mode}`);
     if (settings.log_level !== "info") parts.push(`--set ${prefix}LOG=${settings.log_level}`);
@@ -689,7 +691,7 @@ export function SettingsView({
                 </span>
                 <span className="flat-row-sub">
                   {isV2Build
-                    ? "Passed as --res 1080p / 900p / 720p on MiniVI v2.0 (VICTORY_MENU_S_RES is v1-only)."
+                    ? "Passed as --res 1080p / 900p / 720p on MiniXS v2.0 (VICTORY_MENU_S_RES is v1-only)."
                     : "Paired with DLSS mode when DLSS is enabled."}
                 </span>
               </div>
@@ -795,18 +797,18 @@ export function SettingsView({
               <span className="flat-row-sub">
                 {isV2Build
                   ? effectiveRtMode === "hw"
-                    ? "Hardware RT (DXR 1.1) — recommended default on MiniVI v2.0 (~270 MB VRAM, 30+ fps on 8 GB RTX). Required for RTGI indirect lighting in interiors and at night."
+                    ? "Hardware RT (DXR 1.1) — recommended default on MiniXS v2.0 (~270 MB VRAM, 30+ fps on 8 GB RTX). Required for RTGI indirect lighting in interiors and at night."
                     : effectiveRtMode === "sw"
-                    ? "Software RT is v1-only — switch to Hardware RT (DXR 1.1) on MiniVI v2.0, otherwise night and interiors will be pitch black without RTGI."
-                    : "Ray Tracing Off (LARP_HW_RT=0) — Warning: MiniVI v2.0 relies on Hardware RTGI for indirect lighting, so night and interiors will appear very dark / pitch black."
+                    ? "Software RT is v1-only — switch to Hardware RT (DXR 1.1) on MiniXS v2.0, otherwise night and interiors will be pitch black without RTGI."
+                    : "Ray Tracing Off (LARP_HW_RT=0) — Warning: MiniXS v2.0 relies on Hardware RTGI for indirect lighting, so night and interiors will appear very dark / pitch black."
                   : effectiveRtMode === "hw"
-                  ? "Hardware RT (DXR 1.1) — uses dedicated RT cores (RTX / RDNA 2+ / Arc; requires MiniVI v2026.12.03.08+)."
+                  ? "Hardware RT (DXR 1.1) — uses dedicated RT cores (RTX / RDNA 2+ / Arc; requires v2026.12.03.08+)."
                   : effectiveRtMode === "sw"
                   ? "Software RT — compute BVH ray-traced lighting (works on all GPUs; heavier GPU load)."
                   : supportsDxr11 && versionSupportsHwRt
                   ? "Ray-traced lighting. Hardware RT (DXR 1.1) is recommended on your GPU when turning RT on."
                   : supportsDxr11
-                  ? "Ray-traced lighting. Update to MiniVI v2026.12.03.08+ to use Hardware RT (DXR 1.1)."
+                  ? "Ray-traced lighting. Update to v2026.12.03.08+ or v2.0 to use Hardware RT (DXR 1.1)."
                   : "Ray-traced lighting (Hardware RT requires NVIDIA RTX, AMD RDNA 2+, or Intel Arc)."}
               </span>
             </div>
@@ -821,7 +823,7 @@ export function SettingsView({
                 onClick={() => patch({ ray_tracing: false, ray_tracing_mode: "off" })}
                 title={
                   isV2Build
-                    ? "Warning: MiniVI v2.0 relies on Hardware RTGI for indirect lighting — disabling RT (LARP_HW_RT=0) makes night and interiors very dark / pitch black."
+                    ? "Warning: MiniXS v2.0 relies on Hardware RTGI for indirect lighting — disabling RT (LARP_HW_RT=0) makes night and interiors very dark / pitch black."
                     : "Disable Ray Tracing (VICTORY_HW_RT=0)"
                 }
               >
@@ -845,8 +847,8 @@ export function SettingsView({
                 title={
                   supportsDxr11
                     ? isV2Build
-                      ? "Hardware RT DXR 1.1 (VICTORY_HW_RT=1, LARP_HW_RT=1 — recommended default on MiniVI v2.0)"
-                      : "Hardware RT DXR 1.1 (VICTORY_HW_RT=1, VICTORY_RAYS=1 — MiniVI v2026.12.03.08+)"
+                      ? "Hardware RT DXR 1.1 (VICTORY_HW_RT=1, LARP_HW_RT=1 — recommended default on MiniXS v2.0)"
+                      : "Hardware RT DXR 1.1 (VICTORY_HW_RT=1, VICTORY_RAYS=1 — v2026.12.03.08+)"
                     : "Requires NVIDIA RTX, AMD RDNA 2+ (RX 6000+), or Intel Arc GPU"
                 }
               >
@@ -879,6 +881,25 @@ export function SettingsView({
               <span className="switch-track"><span className="switch-thumb" /></span>
             </label>
           </div>
+
+          {isV2Build && (
+            <div className="flat-row">
+              <div className="flat-row-main">
+                <span className="flat-row-title">HDR Output (LARP_HDR=1)</span>
+                <span className="flat-row-sub">
+                  Enables HDR10 output on HDR-capable displays with Windows HDR turned on (MiniXS v2.0+).
+                </span>
+              </div>
+              <label className="switch">
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.hdr)}
+                  onChange={(e) => patch({ hdr: e.target.checked })}
+                />
+                <span className="switch-track"><span className="switch-thumb" /></span>
+              </label>
+            </div>
+          )}
 
           <div className="flat-row">
             <div className="flat-row-main">
@@ -1219,7 +1240,7 @@ export function SettingsView({
             <div className="flat-row-main">
               <span className="flat-row-title">Auto-Warm Shaders on New Builds (Recommended)</span>
               <span className="flat-row-sub">
-                On by default. Runs a one-time shader &amp; used-pipeline warmup whenever you install or update MiniVI so models, terrain, and cutscenes load cleanly (repeat launches on the same build start instantly).
+                On by default. Runs a one-time shader &amp; used-pipeline warmup whenever you install or update MiniXS so models, terrain, and cutscenes load cleanly (repeat launches on the same build start in ~25s).
               </span>
             </div>
             <label className="switch">
@@ -1236,7 +1257,7 @@ export function SettingsView({
             <div className="flat-row-main">
               <span className="flat-row-title">Preload Shaders Before Launch</span>
               <span className="flat-row-sub">
-                Passes <span className="mono">--preload</span> directly to MiniVI.exe on every launch (not needed when Auto-Warm Shaders on New Builds above is enabled).
+                Passes <span className="mono">--preload</span> directly to the runtime on every launch (not needed when Auto-Warm Shaders on New Builds above is enabled).
               </span>
             </div>
             <label className="switch">
@@ -1382,7 +1403,7 @@ export function SettingsView({
             <div className="flat-row-main">
               <span className="flat-row-title">Active User Presence (Online Count Only)</span>
               <span className="flat-row-sub">
-                Counts this install as active without sending hardware specs, MiniVI version, or
+                Counts this install as active without sending hardware specs, MiniXS version, or
                 settings (sends only random install_id, event, and launcher_version).
               </span>
             </div>
@@ -1408,7 +1429,7 @@ export function SettingsView({
                 Anonymous Build, Hardware &amp; Session Performance Telemetry
               </span>
               <span className="flat-row-sub">
-                Shares zero-PII GPU, VRAM, CPU, RAM, OS, driver, MiniVI build, preset, and
+                Shares zero-PII GPU, VRAM, CPU, RAM, OS, driver, MiniXS build, preset, and
                 post-session summary metrics (duration, avg/min/max FPS, frametime, peak VRAM/RAM,
                 exit/DRED/crash counts, and on crashes only a sanitized crash bucket + module/code
                 signature). Never includes IPs, logs, usernames, paths, or screenshots.
@@ -1435,7 +1456,7 @@ export function SettingsView({
               <span className="flat-row-title">Performance Log Sharing (5m+ Runs &amp; Crashes)</span>
               <span className="flat-row-sub">
                 Optionally share a redacted diagnostic log slice (max 190 KB, no usernames or file
-                paths) after runs of 5+ minutes or crashes to help improve MiniVI FPS and stability.
+                paths) after runs of 5+ minutes or crashes to help improve MiniXS FPS and stability.
               </span>
             </div>
             <div className="seg">
@@ -1689,7 +1710,7 @@ export function SettingsView({
                       {isV2Build && isV1OnlyOverrideKey(ov.key) && (
                         <span
                           className="lab-badge warn"
-                          title="This flag is ignored by MiniVI v2.0 (larp)"
+                          title="This flag is ignored by MiniXS v2.0 (larp)"
                         >
                           v1 only
                         </span>
@@ -1737,7 +1758,7 @@ export function SettingsView({
                 <div className="flat-row-main">
                   <span className="flat-row-title">Full Offline Preload (Slow, 1–2h)</span>
                   <span className="flat-row-sub">
-                    Runs exhaustive <span className="mono">MiniVI.exe preload</span> across all
+                    Runs exhaustive <span className="mono">MiniXS.exe preload</span> across all
                     88,000+ pipelines. Only needed for full offline caching — normal Play warmup
                     uses fast <span className="mono">shaders</span> +{" "}
                     <span className="mono">warm --used</span> (~4 min).

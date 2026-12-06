@@ -187,7 +187,7 @@ export const api = {
     const selected = await openDialog({
       directory: false,
       multiple: false,
-      title: "Select local MiniVI.exe (or legacy victory.exe)",
+      title: "Select local MiniXS.exe or MiniVI.exe (or legacy victory.exe)",
       filters: [{ name: "Executable or Script", extensions: ["exe", "bat", "cmd"] }],
     });
     return typeof selected === "string" ? selected : null;
@@ -197,7 +197,7 @@ export const api = {
     const selected = await openDialog({
       directory: false,
       multiple: false,
-      title: "Select your Xbox/GDK game .exe (NOT MiniVI.exe)",
+      title: "Select your Xbox/GDK game .exe (NOT MiniXS.exe or MiniVI.exe)",
       filters: [{ name: "Windows Executable", extensions: ["exe"] }],
     });
     return typeof selected === "string" ? selected : null;
@@ -207,7 +207,7 @@ export const api = {
     const selected = await openDialog({
       directory: false,
       multiple: false,
-      title: "Select a MiniVI diagnostic log file (.log or .txt)",
+      title: "Select a MiniXS diagnostic log file (.log or .txt)",
       filters: [{ name: "Log Files", extensions: ["log", "txt"] }],
     });
     return typeof selected === "string" ? selected : null;

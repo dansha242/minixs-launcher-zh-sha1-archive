@@ -225,8 +225,8 @@ where
     }
 }
 
-/// Returns `true` iff a full process image path belongs to `MiniVI.exe` (or legacy `victory.exe`),
-/// strictly excluding `MiniVI-Launcher.exe` and all unrelated Windows executables.
+/// Returns `true` iff a full process image path belongs to `MiniXS.exe`, `MiniVI.exe`, or legacy
+/// `victory.exe`, strictly excluding launcher executables and all unrelated Windows executables.
 pub fn is_minivi_image_path(image_path: &str) -> bool {
     let base = image_path
         .trim()
@@ -234,7 +234,7 @@ pub fn is_minivi_image_path(image_path: &str) -> bool {
         .next()
         .unwrap_or_default()
         .to_ascii_lowercase();
-    base == "minivi.exe" || base == "victory.exe"
+    base == "minixs.exe" || base == "minivi.exe" || base == "victory.exe"
 }
 
 /// Guards against PID reuse by ensuring the OS process was not created significantly before our
@@ -385,11 +385,17 @@ pub fn reconcile_and_reattach_on_startup(
         is_pid_live_minivi_process(rec.pid, Some(rec.started_at_unix))
     }) {
         ReconcileSessionOutcome::LiveAttached(rec) => {
+            let reattached_exe_name = if crate::updater::tag_prefers_minixs_exe(&rec.minivi_version)
+            {
+                "MiniXS.exe"
+            } else {
+                "MiniVI.exe"
+            };
             let label = rec
                 .task_label
                 .clone()
                 .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| format!("MiniVI {} (re-attached)", rec.minivi_version));
+                .unwrap_or_else(|| format!("MiniXS {} (re-attached)", rec.minivi_version));
             runner_state.active_pid = Some(rec.pid);
             runner_state.last_launch_epoch_secs = Some(rec.started_at_unix);
             runner_state.active_lab_run_id = rec.lab_run_id.clone();
@@ -397,7 +403,7 @@ pub fn reconcile_and_reattach_on_startup(
                 started_at: rec.started_at_unix,
                 hardware: hardware.clone(),
                 killed_by_user: false,
-                launch_exe: PathBuf::from("MiniVI.exe"),
+                launch_exe: PathBuf::from(reattached_exe_name),
                 launch_args: Vec::new(),
                 launch_env: Vec::new(),
                 task_label: label.clone(),
@@ -410,13 +416,13 @@ pub fn reconcile_and_reattach_on_startup(
                 phase: ProcessPhase::Running,
                 task_label: label,
                 exit_code: None,
-                message: format!("Re-attached to running MiniVI.exe (PID {}).", rec.pid),
+                message: format!("Re-attached to running {reattached_exe_name} (PID {}).", rec.pid),
             };
             runner_state.session_logs.push(ProcessLogLine {
                 timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
                 stream: "launcher".to_owned(),
                 text: format!(
-                    "[launcher] Re-attached to running MiniVI.exe (PID {}) from previous launcher session.",
+                    "[launcher] Re-attached to running {reattached_exe_name} (PID {}) from previous launcher session.",
                     rec.pid
                 ),
             });
@@ -904,7 +910,7 @@ pub async fn start_manual_presentmon_capture(
             });
         }
         if guard.status.phase != ProcessPhase::Running {
-            return Err("Start MiniVI and load into the game world before starting PresentMon capture.".to_owned());
+            return Err("Start MiniXS and load into the game world before starting PresentMon capture.".to_owned());
         }
         let target_exe_name = guard
             .active_play_session
@@ -912,7 +918,7 @@ pub async fn start_manual_presentmon_capture(
             .and_then(|s| s.launch_exe.file_name())
             .and_then(|n| n.to_str())
             .filter(|n| n.to_ascii_lowercase().ends_with(".exe"))
-            .unwrap_or("MiniVI.exe")
+            .unwrap_or("MiniXS.exe")
             .to_owned();
         let resource_dir = guard
             .active_play_session
@@ -970,11 +976,20 @@ pub async fn stop_manual_presentmon_capture(
         guard.active_presentmon_session.take()
     };
     let Some(sess) = session else {
+        let note = "PresentMon is not currently recording.".to_owned();
+        let _ = app.emit(
+            "presentmon-status",
+            serde_json::json!({
+                "state": "stopped",
+                "run_id": null,
+                "note": note,
+            }),
+        );
         return Ok(PresentMonRecordingState {
             active: false,
             run_id: None,
             started_at_unix: None,
-            note: Some("PresentMon is not currently recording.".to_owned()),
+            note: Some(note),
         });
     };
 

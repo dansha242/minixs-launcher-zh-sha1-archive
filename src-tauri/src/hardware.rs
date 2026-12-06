@@ -494,17 +494,17 @@ pub fn recommend_settings_for_version(
             settings.ray_tracing_mode = if default_v2_hw_rt { "hw" } else { "off" }.to_owned();
             if default_v2_hw_rt {
                 notes.push(
-                    "Modern 8 GB RT GPU on MiniVI v2.0: Series S at 1080p with Quality upscaling and Hardware RT On (RTGI indirect lighting uses ~270 MB VRAM and runs 30+ fps on 8 GB RTX cards; v2.0 also applies a 2500 MB stream budget)."
+                    "Modern 8 GB RT GPU on MiniXS v2.0: Series S at 1080p with Quality upscaling and Hardware RT On (RTGI indirect lighting uses ~270 MB VRAM and runs 30+ fps on 8 GB RTX cards; v2.0 also applies a 2500 MB stream budget)."
                         .to_owned(),
                 );
             } else {
                 notes.push(
-                    "Modern 8 GB GPU detected: Series S at 1080p with Quality upscaling and RT Off (MiniVI v2.0 automatically applies a 2500 MB stream budget to keep VRAM around ~5.6-5.9 GB)."
+                    "Modern 8 GB GPU detected: Series S at 1080p with Quality upscaling and RT Off (MiniXS v2.0 automatically applies a 2500 MB stream budget to keep VRAM around ~5.6-5.9 GB)."
                         .to_owned(),
                 );
             }
             notes.push(
-                "You can switch to Series X (1080p -> 1440p) anytime; MiniVI v2.0 automatically keeps 8 GB VRAM headroom safe."
+                "You can switch to Series X (1080p -> 1440p) anytime; MiniXS v2.0 automatically keeps 8 GB VRAM headroom safe."
                     .to_owned(),
             );
         }
@@ -523,7 +523,7 @@ pub fn recommend_settings_for_version(
                 );
             } else if default_v2_hw_rt {
                 notes.push(
-                    "8 GB RT GPU on MiniVI v2.0: Series S at 900p with Balanced upscaling and Hardware RT On recommended (RTGI indirect lighting uses ~270 MB VRAM and avoids pitch-black interiors/nights)."
+                    "8 GB RT GPU on MiniXS v2.0: Series S at 900p with Balanced upscaling and Hardware RT On recommended (RTGI indirect lighting uses ~270 MB VRAM and avoids pitch-black interiors/nights)."
                         .to_owned(),
                 );
             } else {
@@ -533,7 +533,7 @@ pub fn recommend_settings_for_version(
                 );
             }
             notes.push(
-                "You can switch to Series X (1080p -> 1440p) anytime; MiniVI automatically applies 8 GB headroom guards."
+                "You can switch to Series X (1080p -> 1440p) anytime; MiniXS automatically applies 8 GB headroom guards."
                     .to_owned(),
             );
         }
@@ -545,12 +545,12 @@ pub fn recommend_settings_for_version(
             settings.ray_tracing_mode = if default_v2_hw_rt { "hw" } else { "off" }.to_owned();
             if default_v2_hw_rt {
                 notes.push(
-                    "10-12 GB RT GPU on MiniVI v2.0: Series X at native 1440p with Hardware RT On recommended (RTGI indirect lighting + automatic 3500 MB DXGI stream budget & texture aliasing)."
+                    "10-12 GB RT GPU on MiniXS v2.0: Series X at native 1440p with Hardware RT On recommended (RTGI indirect lighting + automatic 3500 MB DXGI stream budget & texture aliasing)."
                         .to_owned(),
                 );
             } else {
                 notes.push(
-                    "10-12 GB VRAM tier detected: Series X at native 1440p recommended. MiniVI v2.0 automatically manages 10-12 GB VRAM headroom (safe 3500 MB DXGI stream budget + texture aliasing)."
+                    "10-12 GB VRAM tier detected: Series X at native 1440p recommended. MiniXS v2.0 automatically manages 10-12 GB VRAM headroom (safe 3500 MB DXGI stream budget + texture aliasing)."
                         .to_owned(),
                 );
             }
@@ -563,7 +563,7 @@ pub fn recommend_settings_for_version(
             settings.ray_tracing_mode = if default_v2_hw_rt { "hw" } else { "off" }.to_owned();
             if default_v2_hw_rt {
                 notes.push(
-                    "16 GB+ RT GPU on MiniVI v2.0: Series X at native 1440p with Hardware RT On and unrestricted texture pools (RTGI indirect lighting enabled by default)."
+                    "16 GB+ RT GPU on MiniXS v2.0: Series X at native 1440p with Hardware RT On and unrestricted texture pools (RTGI indirect lighting enabled by default)."
                         .to_owned(),
                 );
             } else {
@@ -602,7 +602,7 @@ pub fn recommend_settings_for_version(
 
     if !gpu.supports_mesh_shaders {
         notes.push(format!(
-            "{} lacks hardware DX12 Mesh Shaders — DirectX 12 Feature Level 12_2 is currently required by MiniVI.",
+            "{} lacks hardware DX12 Mesh Shaders — DirectX 12 Feature Level 12_2 is currently required by MiniXS.",
             gpu.name
         ));
     }

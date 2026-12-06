@@ -42,7 +42,7 @@ function statusDotClass(status: CheckStatus): string {
   }
 }
 
-function helperLabel(action: string, status: CheckStatus): string {
+function helperLabel(action: string, status: CheckStatus, summary?: string): string {
   switch (action) {
     case "preload":
       return "Warm Shaders (~4 min)";
@@ -51,11 +51,14 @@ function helperLabel(action: string, status: CheckStatus): string {
     case "get-fsr":
       return status === "ok" ? "Reinstall" : status === "corrupt" ? "Repair" : "Install FSR 3";
     case "get-d3d12":
-      return status === "ok" ? "Reinstall" : status === "corrupt" ? "Repair" : "Install D3D12";
+      if (status === "ok") return "Reinstall";
+      if (status === "corrupt") return "Repair";
+      if (status === "warning" || summary?.includes("1.620+")) return "Update (1.620+)";
+      return "Install D3D12";
     case "get-mfg":
       return "Install MFG";
     case "nv-profile":
-      return "Configure NVIDIA Shader Heap (2048 MB)";
+      return status === "ok" ? "Re-apply (Admin)" : "Shader Heap Fix (Admin)";
     case "nv-profile-remove":
       return "Revert";
     default:
@@ -85,6 +88,8 @@ export function SetupView({
     processStatus.phase === "helper_running";
 
   const recentLogs = sessionLogs.slice(-30);
+  const titleDirItem = preflight.items.find((i) => i.id === "title_dir");
+  const titleDirCorrupt = titleDirItem?.status === "corrupt";
 
   return (
     <div className="view-pad">
@@ -111,8 +116,20 @@ export function SetupView({
       <section className="section-block">
         <div className="section-heading">
           <span>Game Folder</span>
-          <span style={{ color: preflight.title_dir_valid ? "var(--ok)" : "var(--warn)" }}>
-            {preflight.title_dir_valid ? "Verified" : "Not selected"}
+          <span
+            style={{
+              color: preflight.title_dir_valid
+                ? "var(--ok)"
+                : titleDirCorrupt
+                ? "var(--err)"
+                : "var(--warn)",
+            }}
+          >
+            {preflight.title_dir_valid
+              ? "Verified"
+              : titleDirCorrupt
+              ? "Invalid folder layout"
+              : "Not selected"}
           </span>
         </div>
         <div style={{ display: "flex", gap: 8 }}>
@@ -130,17 +147,26 @@ export function SetupView({
             type="button"
             className="btn"
             onClick={onPickTitleExe}
-            title="Select your Xbox/GDK game .exe directly (NOT MiniVI.exe)"
+            title="Select your Xbox/GDK game .exe directly (NOT MiniXS.exe or MiniVI.exe)"
           >
             Pick Game .exe...
           </button>
         </div>
         <span className="flat-row-sub">
-          Select the folder containing your Xbox/GDK game files (with{" "}
-          <span className="mono">MicrosoftGame.config</span>) &mdash; NOT{" "}
-          <span className="mono">MiniVI.exe</span> or this launcher. MiniVI builds are downloaded
-          and managed automatically in the Builds tab.
+          Select the root folder containing your Xbox/GDK game files (with{" "}
+          <span className="mono">MicrosoftGame.config</span> and its intact{" "}
+          <span className="mono">data\</span> subfolder) &mdash; NOT{" "}
+          <span className="mono">MiniXS.exe</span> or this launcher. MiniXS builds are downloaded
+          and managed automatically on the Play screen.
         </span>
+        {titleDirCorrupt && titleDirItem && (
+          <div className="game-folder-error" role="alert">
+            <AlertTriangle size={15} strokeWidth={1.75} />
+            <span style={{ flex: 1 }}>
+              <strong>{titleDirItem.summary}:</strong> {titleDirItem.detail}
+            </span>
+          </div>
+        )}
         {gameFolderError && (
           <div className="game-folder-error" role="alert">
             <AlertTriangle size={15} strokeWidth={1.75} />
@@ -189,7 +215,9 @@ export function SetupView({
                   <button
                     type="button"
                     className={
-                      item.status === "warning" || item.status === "corrupt"
+                      item.status === "warning" ||
+                      item.status === "corrupt" ||
+                      item.status === "missing"
                         ? "btn btn-primary"
                         : "btn"
                     }
@@ -200,14 +228,14 @@ export function SetupView({
                     }
                     onClick={() => onRunHelper(item.helper_action!)}
                   >
-                    {helperLabel(item.helper_action, item.status)}
+                    {helperLabel(item.helper_action, item.status, item.summary)}
                   </button>
                   {item.helper_action === "nv-profile" && (
                     <button
                       type="button"
                       className="btn"
                       disabled={isBusy || !preflight.build_valid}
-                      title="Revert NVIDIA Shader Heap profile (runs MiniVI.exe nv-profile --remove)"
+                      title="Revert NVIDIA Shader Heap profile via Administrator UAC (nv-profile --remove)"
                       onClick={() => onRunHelper("nv-profile-remove")}
                     >
                       Revert
@@ -239,6 +267,13 @@ export function SetupView({
               </button>
             </div>
           )}
+        </div>
+
+        <div className="notice-strip" style={{ marginTop: 10 }}>
+          <span>
+            <strong>First launch tip:</strong> The very first launch compiles GPU pipelines once
+            (~5&ndash;15 min); every launch after that starts in ~25 seconds.
+          </span>
         </div>
 
         {preflight.mod_proxy_dlls.length > 0 && (

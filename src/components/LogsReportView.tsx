@@ -326,6 +326,7 @@ export function LogsReportView({
           {victoryLogs.slice(0, 6).map((f) => {
             const isActive = selectedLogPath === f.path;
             const shortName = f.name
+              .replace(/^minixs-play-/i, "")
               .replace(/^minivi-play-/i, "")
               .replace(/^victory-play-/i, "")
               .replace(/\.log$/i, "");
@@ -498,7 +499,7 @@ export function LogsReportView({
               onClick={onCaptureScreenshot}
               title={
                 isGameRunning
-                  ? "Capture full-resolution client-area PNG of the running MiniVI.exe window"
+                  ? "Capture full-resolution client-area PNG of the running MiniXS window"
                   : "Launch Play first, or press F12 while playing"
               }
             >
@@ -666,7 +667,7 @@ export function LogsReportView({
                   title={
                     perfLogSent
                       ? "This log has already been shared"
-                      : "Send a redacted diagnostic log slice (max 190 KB, no usernames or file paths) to help improve MiniVI FPS, VRAM, and stability"
+                      : "Send a redacted diagnostic log slice (max 190 KB, no usernames or file paths) to help improve MiniXS FPS, VRAM, and stability"
                   }
                 >
                   {perfLogSent ? (

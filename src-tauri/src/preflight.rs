@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{
     is_disallowed_game_exe_name, launcher_data_dir, looks_like_title_executable,
-    resolve_title_executable, validate_game_dir_path, victory_home_dir,
+    resolve_title_executable, validate_game_dir_path, validate_game_dir_structure, victory_home_dir,
 };
 use crate::hardware::HardwareInfo;
 
@@ -595,6 +595,7 @@ pub fn run_preflight_for_console(
     run_preflight_for_build(title_dir, title_exe, build_exe, None, hw, console_profile)
 }
 
+#[allow(dead_code)]
 pub fn run_preflight_for_build(
     title_dir: Option<&str>,
     title_exe: Option<&str>,
@@ -603,7 +604,27 @@ pub fn run_preflight_for_build(
     hw: &HardwareInfo,
     console_profile: &str,
 ) -> PreflightReport {
-    run_preflight_with_home_console_and_version(
+    run_preflight_for_build_with_nv_state(
+        title_dir,
+        title_exe,
+        build_exe,
+        build_version,
+        hw,
+        console_profile,
+        None,
+    )
+}
+
+pub fn run_preflight_for_build_with_nv_state(
+    title_dir: Option<&str>,
+    title_exe: Option<&str>,
+    build_exe: Option<&str>,
+    build_version: Option<&str>,
+    hw: &HardwareInfo,
+    console_profile: &str,
+    nv_shader_heap_applied_exe: Option<&str>,
+) -> PreflightReport {
+    run_preflight_full(
         title_dir,
         title_exe,
         build_exe,
@@ -612,6 +633,7 @@ pub fn run_preflight_for_build(
         &victory_home_dir(),
         console_profile,
         query_windows_commit_headroom(),
+        nv_shader_heap_applied_exe,
     )
 }
 
@@ -668,6 +690,31 @@ pub fn run_preflight_with_home_console_and_version(
     console_profile: &str,
     commit_info: Option<CommitMemoryInfo>,
 ) -> PreflightReport {
+    run_preflight_full(
+        title_dir,
+        title_exe,
+        build_exe,
+        build_version,
+        hw,
+        victory_home,
+        console_profile,
+        commit_info,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn run_preflight_full(
+    title_dir: Option<&str>,
+    title_exe: Option<&str>,
+    build_exe: Option<&str>,
+    build_version: Option<&str>,
+    hw: &HardwareInfo,
+    victory_home: &Path,
+    console_profile: &str,
+    commit_info: Option<CommitMemoryInfo>,
+    nv_shader_heap_applied_exe: Option<&str>,
+) -> PreflightReport {
     let mut items = Vec::new();
 
     // 1. Game folder / executable check (strictly read-only; detects via MicrosoftGame.config or generic .exe)
@@ -685,9 +732,19 @@ pub fn run_preflight_with_home_console_and_version(
                     id: "title_dir".to_owned(),
                     label: "Game Folder".to_owned(),
                     status: CheckStatus::Corrupt,
-                    summary: format!("{exe_name} is MiniVI, the launcher, or an installer — not a game executable"),
-                    detail: "Select your Xbox/GDK game folder (containing MicrosoftGame.config) or game .exe in Setup — MiniVI itself is managed automatically in the Builds tab."
+                    summary: format!("{exe_name} is MiniXS, the launcher, or an installer — not a game executable"),
+                    detail: "Select your Xbox/GDK game folder (containing MicrosoftGame.config) or game .exe in Setup — MiniXS itself is managed automatically on the Play screen."
                         .to_owned(),
+                    helper_action: None,
+                });
+                false
+            } else if let Err(struct_err) = validate_game_dir_structure(exe) {
+                items.push(PreflightItem {
+                    id: "title_dir".to_owned(),
+                    label: "Game Folder".to_owned(),
+                    status: CheckStatus::Corrupt,
+                    summary: format!("Invalid game folder structure beside {exe_name} (missing data\\ subfolder)"),
+                    detail: struct_err,
                     helper_action: None,
                 });
                 false
@@ -696,7 +753,7 @@ pub fn run_preflight_with_home_console_and_version(
                     id: "title_dir".to_owned(),
                     label: "Game Folder".to_owned(),
                     status: CheckStatus::Ok,
-                    summary: format!("Found {exe_name} (read-only verified)"),
+                    summary: format!("Found {exe_name} + subfolder layout (read-only verified)"),
                     detail: "Your game files are never copied or modified by the launcher."
                         .to_owned(),
                     helper_action: None,
@@ -717,7 +774,7 @@ pub fn run_preflight_with_home_console_and_version(
             } else {
                 (
                     "No valid game .exe was found in the selected folder".to_owned(),
-                    "Select the folder containing your Xbox/GDK game files (with MicrosoftGame.config) — NOT MiniVI.exe or this launcher — or click Pick Game .exe... in Setup."
+                    "Select the folder containing your Xbox/GDK game files (with MicrosoftGame.config) — NOT MiniXS.exe or this launcher — or click Pick Game .exe... in Setup."
                         .to_owned(),
                 )
             };
@@ -737,7 +794,7 @@ pub fn run_preflight_with_home_console_and_version(
                 label: "Game Folder".to_owned(),
                 status: CheckStatus::Missing,
                 summary: "No game folder or executable selected yet".to_owned(),
-                detail: "Select the folder containing your Xbox/GDK game files (with MicrosoftGame.config) — NOT MiniVI.exe or this launcher. MiniVI builds are downloaded and managed automatically in the Builds tab."
+                detail: "Select the folder containing your Xbox/GDK game files (with MicrosoftGame.config) — NOT MiniXS.exe or this launcher. MiniXS builds are downloaded and managed automatically on the Play screen."
                     .to_owned(),
                 helper_action: None,
             });
@@ -745,25 +802,28 @@ pub fn run_preflight_with_home_console_and_version(
         }
     };
 
-    // 2. Active MiniVI.exe build check (keeps legacy victory.exe as fallback)
+    // 2. Active MiniXS.exe / MiniVI.exe build check (keeps legacy victory.exe as fallback)
     let build_path = build_exe.filter(|s| !s.trim().is_empty()).map(PathBuf::from);
     let build_dir = build_path.as_deref().and_then(Path::parent);
+    let active_bin_name = build_path
+        .as_deref()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("MiniXS.exe")
+        .to_owned();
     let build_valid = match &build_path {
         Some(p) if p.is_file() => {
-            let bin_name = p
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
+            let bin_name = active_bin_name.clone();
             if looks_like_title_executable(p, resolved_title_exe.as_deref()) {
                 items.push(PreflightItem {
                     id: "victory_build".to_owned(),
-                    label: "MiniVI.exe Build".to_owned(),
+                    label: "MiniXS Build".to_owned(),
                     status: CheckStatus::Corrupt,
                     summary: format!(
-                        "Wrong executable selected ({bin_name} is a game executable, not MiniVI.exe)"
+                        "Wrong executable selected ({bin_name} is a game executable, not MiniXS.exe)"
                     ),
-                    detail: "Game executables belong in Setup -> Game Folder. Download MiniVI.exe from Play -> Releases or pick your local MiniVI.exe build.".to_owned(),
+                    detail: "Game executables belong in Setup -> Game Folder. Download MiniXS.exe from Play -> Releases or pick your local MiniXS.exe / MiniVI.exe build.".to_owned(),
                     helper_action: None,
                 });
                 false
@@ -771,14 +831,14 @@ pub fn run_preflight_with_home_console_and_version(
                 let is_legacy = bin_name.eq_ignore_ascii_case("victory.exe");
                 items.push(PreflightItem {
                     id: "victory_build".to_owned(),
-                    label: "MiniVI.exe Build".to_owned(),
+                    label: "MiniXS Build".to_owned(),
                     status: CheckStatus::Ok,
                     summary: format!("Active build is ready ({bin_name})"),
                     detail: if is_legacy {
-                        "Legacy victory.exe fallback detected; newer releases use MiniVI.exe."
+                        "Legacy victory.exe fallback detected; newer releases use MiniXS.exe."
                             .to_owned()
                     } else {
-                        "Ready to run MiniVI.exe play, preload, and SDK helpers.".to_owned()
+                        format!("Ready to run {bin_name} play, preload, and SDK helpers.")
                     },
                     helper_action: None,
                 });
@@ -788,10 +848,10 @@ pub fn run_preflight_with_home_console_and_version(
         Some(_) => {
             items.push(PreflightItem {
                 id: "victory_build".to_owned(),
-                label: "MiniVI.exe Build".to_owned(),
+                label: "MiniXS Build".to_owned(),
                 status: CheckStatus::Missing,
                 summary: "Selected build file no longer exists on disk".to_owned(),
-                detail: "Download a MiniVI.exe release on Play or select a local build.".to_owned(),
+                detail: "Download a MiniXS release on Play or select a local build.".to_owned(),
                 helper_action: None,
             });
             false
@@ -799,10 +859,10 @@ pub fn run_preflight_with_home_console_and_version(
         None => {
             items.push(PreflightItem {
                 id: "victory_build".to_owned(),
-                label: "MiniVI.exe Build".to_owned(),
+                label: "MiniXS Build".to_owned(),
                 status: CheckStatus::Missing,
-                summary: "No MiniVI.exe build installed or selected".to_owned(),
-                detail: "Download the latest v* release on Play, build from source, or pick a local MiniVI.exe."
+                summary: "No MiniXS build installed or selected".to_owned(),
+                detail: "Download the latest v* release on Play, build from source, or pick a local MiniXS.exe / MiniVI.exe."
                     .to_owned(),
                 helper_action: None,
             });
@@ -820,7 +880,7 @@ pub fn run_preflight_with_home_console_and_version(
                 "{} does not support DX12 Mesh Shaders (Feature Level 12_2 required)",
                 hw.gpu.name
             ),
-            detail: "MiniVI currently requires DirectX 12 Feature Level 12_2 with hardware Mesh Shaders (NVIDIA RTX 20+, AMD RX 6000+ / RDNA 2+, or Intel Arc). Older GPUs like GTX 9xx/10xx and RX 400/500/5000 are not currently supported.".to_owned(),
+            detail: "MiniXS currently requires DirectX 12 Feature Level 12_2 with hardware Mesh Shaders (NVIDIA RTX 20+, AMD RX 6000+ / RDNA 2+, or Intel Arc). Older GPUs like GTX 9xx/10xx and RX 400/500/5000 are not currently supported.".to_owned(),
             helper_action: None,
         });
     }
@@ -831,7 +891,8 @@ pub fn run_preflight_with_home_console_and_version(
     }
 
     // 3. D3D12 Agility SDK (Required on Windows 10 for v1.x; >= 1.620 REQUIRED and blocking on
-    //    BOTH Windows 10 and Windows 11 for MiniVI v2.0 / `v2.*` / CalVer `>= v2026.12.06` / PE export >= 620)
+    //    BOTH Windows 10 and Windows 11 for MiniXS v2.0 / `v2.*` / CalVer `>= v2026.12.06` / PE export >= 620;
+    //    any installed Agility SDK < 1.620 on v1 builds is flagged with a yellow Update Recommended warning)
     let needs_agility_620 =
         build_requires_agility_sdk_620(build_version, build_exe.map(Path::new));
     let mut agility_ok_for_v2 = true;
@@ -846,7 +907,7 @@ pub fn run_preflight_with_home_console_and_version(
                     agility_ok_for_v2 = false;
                     let summary = match detected_ver {
                         Some(v) => format!(
-                            "Agility SDK 1.{v} is older than 1.620 required by MiniVI v2.0"
+                            "Agility SDK 1.{v} — Update required (1.620+ required by MiniXS v2.0)"
                         ),
                         None => "Installed D3D12Core.dll could not be verified as Agility SDK 1.620+".to_owned(),
                     };
@@ -855,7 +916,20 @@ pub fn run_preflight_with_home_console_and_version(
                         label: "D3D12 Agility SDK".to_owned(),
                         status: CheckStatus::Missing,
                         summary,
-                        detail: "MiniVI v2.0 requires Agility SDK 1.620+ on Windows 10 and 11 (otherwise launching crashes with 0x887E0003). Click Install/Repair to run MiniVI.exe get-d3d12.".to_owned(),
+                        detail: format!(
+                            "MiniXS v2.0 requires Agility SDK 1.620+ on Windows 10 and 11 (otherwise launching crashes with 0x887E0003). Click Update (1.620+) to run {active_bin_name} get-d3d12."
+                        ),
+                        helper_action: Some("get-d3d12".to_owned()),
+                    });
+                } else if let Some(v) = detected_ver.filter(|&v| v < MINIVI_V2_MIN_AGILITY_SDK_VERSION) {
+                    items.push(PreflightItem {
+                        id: "d3d12_sdk".to_owned(),
+                        label: "D3D12 Agility SDK".to_owned(),
+                        status: CheckStatus::Warning,
+                        summary: format!("Agility SDK 1.{v} — Update recommended (1.620+)"),
+                        detail: format!(
+                            "Older Agility SDK 1.{v} is installed beside {active_bin_name}. Updating to 1.620+ is recommended (and required for MiniXS v2.0 to avoid 0x887E0003). Click Update (1.620+) to run {active_bin_name} get-d3d12."
+                        ),
                         helper_action: Some("get-d3d12".to_owned()),
                     });
                 } else {
@@ -867,8 +941,9 @@ pub fn run_preflight_with_home_console_and_version(
                         label: "D3D12 Agility SDK".to_owned(),
                         status: CheckStatus::Ok,
                         summary: format!("Installed ({ver})"),
-                        detail: "Microsoft's newer Direct3D 12 runtime is placed beside MiniVI.exe."
-                            .to_owned(),
+                        detail: format!(
+                            "Microsoft's newer Direct3D 12 runtime is placed beside {active_bin_name}."
+                        ),
                         helper_action: Some("get-d3d12".to_owned()),
                     });
                 }
@@ -882,7 +957,7 @@ pub fn run_preflight_with_home_console_and_version(
                     label: "D3D12 Agility SDK".to_owned(),
                     status: CheckStatus::Corrupt,
                     summary: "D3D12Core.dll appears damaged or incomplete".to_owned(),
-                    detail: format!("{err} Click Repair to re-run MiniVI.exe get-d3d12."),
+                    detail: format!("{err} Click Repair to re-run {active_bin_name} get-d3d12."),
                     helper_action: Some("get-d3d12".to_owned()),
                 });
             }
@@ -894,8 +969,10 @@ pub fn run_preflight_with_home_console_and_version(
                     id: "d3d12_sdk".to_owned(),
                     label: "D3D12 Agility SDK".to_owned(),
                     status: CheckStatus::Missing,
-                    summary: "Agility SDK 1.620+ required for MiniVI v2.0".to_owned(),
-                    detail: "MiniVI v2.0 requires Agility SDK 1.620+ on Windows 10 and 11 (otherwise launching crashes with 0x887E0003). Click Install/Repair to run MiniVI.exe get-d3d12.".to_owned(),
+                    summary: "Agility SDK 1.620+ required for MiniXS v2.0".to_owned(),
+                    detail: format!(
+                        "MiniXS v2.0 requires Agility SDK 1.620+ on Windows 10 and 11 (otherwise launching crashes with 0x887E0003). Click Install to run {active_bin_name} get-d3d12."
+                    ),
                     helper_action: Some("get-d3d12".to_owned()),
                 });
             } else if hw.is_windows_10 {
@@ -904,7 +981,9 @@ pub fn run_preflight_with_home_console_and_version(
                     label: "D3D12 Agility SDK".to_owned(),
                     status: CheckStatus::Warning,
                     summary: "Needed on Windows 10 for Shader Model 6.6".to_owned(),
-                    detail: "Windows 10's built-in Direct3D 12 stops at Shader Model 6.5. Runs MiniVI.exe get-d3d12 (~22 MB).".to_owned(),
+                    detail: format!(
+                        "Windows 10's built-in Direct3D 12 stops at Shader Model 6.5. Runs {active_bin_name} get-d3d12 (~22 MB)."
+                    ),
                     helper_action: Some("get-d3d12".to_owned()),
                 });
             } else {
@@ -913,7 +992,9 @@ pub fn run_preflight_with_home_console_and_version(
                     label: "D3D12 Agility SDK".to_owned(),
                     status: CheckStatus::Optional,
                     summary: "Using Windows 11 built-in Direct3D 12 runtime".to_owned(),
-                    detail: "Optional on Windows 11; install via MiniVI.exe get-d3d12 only if needed.".to_owned(),
+                    detail: format!(
+                        "Optional on Windows 11 for legacy v1 builds; install via {active_bin_name} get-d3d12 if needed."
+                    ),
                     helper_action: Some("get-d3d12".to_owned()),
                 });
             }
@@ -1024,14 +1105,27 @@ pub fn run_preflight_with_home_console_and_version(
         helper_action: Some("preload".to_owned()),
     });
 
-    // 6b. NVIDIA Shader Heap driver profile helper (NVIDIA GPUs + MiniVI v2.0 builds only)
+    // 6b. NVIDIA Shader Heap driver profile helper (NVIDIA GPUs + MiniXS v2.0 builds)
     if hw.gpu.vendor == crate::hardware::GpuVendor::Nvidia && needs_agility_620 {
+        let is_applied = nv_shader_heap_applied_exe
+            .map(str::trim)
+            .is_some_and(|applied| applied.eq_ignore_ascii_case(&active_bin_name));
         items.push(PreflightItem {
             id: "nv_shader_heap".to_owned(),
-            label: "NVIDIA Shader Heap (2048 MB)".to_owned(),
-            status: CheckStatus::Optional,
-            summary: "Optional NVIDIA driver profile tuning for MiniVI v2.0".to_owned(),
-            detail: "Raises NVIDIA's default shader heap to 2048 MB via MiniVI.exe nv-profile --mb 2048 --exe MiniVI.exe to cut pipeline compilation stuttering. Safe to revert anytime with Revert (nv-profile --remove).".to_owned(),
+            label: "Shader Heap Fix (2048 MB)".to_owned(),
+            status: if is_applied {
+                CheckStatus::Ok
+            } else {
+                CheckStatus::Optional
+            },
+            summary: if is_applied {
+                format!("Applied (2048 MB NVIDIA profile for {active_bin_name})")
+            } else {
+                format!("1-click Admin NVIDIA shader heap fix for {active_bin_name}")
+            },
+            detail: format!(
+                "Runs {active_bin_name} nv-profile --mb 2048 --exe {active_bin_name} elevated (UAC prompt) to raise NVIDIA's shader heap to 2048 MB and cut pipeline stutter. Safe to revert anytime with Revert (nv-profile --remove)."
+            ),
             helper_action: Some("nv-profile".to_owned()),
         });
     }
@@ -1115,6 +1209,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(temp.path().join("sample_title.exe"), b"MZ").unwrap();
+        std::fs::create_dir_all(temp.path().join("data")).unwrap();
         let build_exe = temp.path().join("MiniVI.exe");
         std::fs::write(&build_exe, b"MZ").unwrap();
 
@@ -1288,6 +1383,7 @@ mod tests {
         let game_dir = tempfile::tempdir().unwrap();
         let game_exe = game_dir.path().join("GameTitle.exe");
         std::fs::write(&game_exe, b"MZfakegame").unwrap();
+        std::fs::create_dir_all(game_dir.path().join("data")).unwrap();
         let build_dir = tempfile::tempdir().unwrap();
         let build_exe = build_dir.path().join("MiniVI.exe");
         std::fs::write(&build_exe, b"MZfakebuild").unwrap();
@@ -1518,7 +1614,7 @@ mod tests {
         std::fs::write(&build_exe, b"MZfake").unwrap();
 
         let title_dir = temp.path().join("game");
-        std::fs::create_dir_all(&title_dir).unwrap();
+        std::fs::create_dir_all(title_dir.join("data")).unwrap();
         std::fs::write(title_dir.join("sample_game.exe"), b"MZgame").unwrap();
 
         let mut dll_620 = vec![0u8; 4096];
@@ -1582,5 +1678,71 @@ mod tests {
         );
         assert!(report_amd_v2.is_v2_build);
         assert!(!report_amd_v2.items.iter().any(|i| i.id == "nv_shader_heap"));
+    }
+
+    #[test]
+    fn flags_flattened_game_folder_old_agility_warning_and_applied_nv_heap() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("victory");
+        let build_dir = temp.path().join("build");
+        std::fs::create_dir_all(build_dir.join("D3D12")).unwrap();
+        let build_exe = build_dir.join("MiniXS.exe");
+        std::fs::write(&build_exe, b"MZxs").unwrap();
+
+        let make_agility_dll = |minor: u32| -> Vec<u8> {
+            let mut bytes = vec![0u8; 2048];
+            bytes[0..2].copy_from_slice(b"MZ");
+            bytes[256..260].copy_from_slice(&0xFEEF_04BD_u32.to_le_bytes());
+            bytes[264..268].copy_from_slice(&((1u32 << 16) | minor).to_le_bytes());
+            bytes
+        };
+        std::fs::write(build_dir.join("D3D12").join("D3D12Core.dll"), make_agility_dll(614)).unwrap();
+
+        // 1. Flattened game folder (no `data\` subfolder) -> red Corrupt + blocks ready_to_play
+        let flat_game = temp.path().join("flat_game");
+        std::fs::create_dir_all(&flat_game).unwrap();
+        std::fs::write(flat_game.join("sample_title.exe"), b"MZgame").unwrap();
+        let flat_report = run_preflight_full(
+            Some(flat_game.to_str().unwrap()),
+            None,
+            Some(build_exe.to_str().unwrap()),
+            Some("v2026.12.04.10"),
+            &sample_hw(false),
+            &home,
+            "series-x",
+            None,
+            None,
+        );
+        assert!(!flat_report.title_dir_valid);
+        assert!(!flat_report.ready_to_play);
+        let title_item = flat_report.items.iter().find(|i| i.id == "title_dir").unwrap();
+        assert_eq!(title_item.status, CheckStatus::Corrupt);
+        assert!(title_item.summary.contains("data\\"));
+
+        // 2. Installed Agility SDK 1.614 (< 1.620) on v1 build -> yellow Warning "Update recommended (1.620+)"
+        let sdk_item = flat_report.items.iter().find(|i| i.id == "d3d12_sdk").unwrap();
+        assert_eq!(sdk_item.status, CheckStatus::Warning);
+        assert!(sdk_item.summary.contains("Update recommended (1.620+)"));
+        assert_eq!(sdk_item.helper_action.as_deref(), Some("get-d3d12"));
+
+        // 3. Applied NVIDIA Shader Heap Fix for MiniXS.exe shows green Ok
+        std::fs::create_dir_all(flat_game.join("data")).unwrap();
+        std::fs::write(build_dir.join("D3D12").join("D3D12Core.dll"), make_agility_dll(620)).unwrap();
+        let applied_report = run_preflight_full(
+            Some(flat_game.to_str().unwrap()),
+            None,
+            Some(build_exe.to_str().unwrap()),
+            Some("v2.0.0"),
+            &sample_hw(false),
+            &home,
+            "series-x",
+            None,
+            Some("MiniXS.exe"),
+        );
+        assert!(applied_report.ready_to_play);
+        let nv_item = applied_report.items.iter().find(|i| i.id == "nv_shader_heap").unwrap();
+        assert_eq!(nv_item.status, CheckStatus::Ok);
+        assert!(nv_item.summary.contains("Applied (2048 MB"));
+        assert!(nv_item.detail.contains("MiniXS.exe nv-profile --mb 2048 --exe MiniXS.exe"));
     }
 }

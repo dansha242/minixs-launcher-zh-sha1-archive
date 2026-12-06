@@ -115,7 +115,7 @@ export function WhatsNewModal({
             className={`whats-new-tab ${tab === "minivi" ? "active" : ""}`}
             onClick={() => setTab("minivi")}
           >
-            <span>Latest MiniVI Build</span>
+            <span>Latest MiniXS Build</span>
             {hasUnreadMiniVi && <span className="whats-new-tab-dot" aria-hidden="true" />}
           </button>
         </div>
@@ -123,7 +123,7 @@ export function WhatsNewModal({
         {tab === "launcher" ? (
           <div className="whats-new-body">
             <div className="whats-new-meta-row">
-              <span className="whats-new-ver mono">MiniVI Launcher · {launcherTagLabel}</span>
+              <span className="whats-new-ver mono">MiniXS Launcher · {launcherTagLabel}</span>
               <button
                 type="button"
                 className="whats-new-ext-link"
@@ -144,7 +144,7 @@ export function WhatsNewModal({
           <div className="whats-new-body">
             <div className="whats-new-meta-row">
               <span className="whats-new-ver mono">
-                {miniViTag ? `MiniVI ${miniViTag}` : "Latest MiniVI Build"}
+                {miniViTag ? `MiniXS ${miniViTag}` : "Latest MiniXS Build"}
                 {miniViDate ? ` · ${miniViDate}` : ""}
               </span>
               <button
@@ -165,7 +165,7 @@ export function WhatsNewModal({
               </ul>
             ) : (
               <p className="whats-new-empty">
-                No plain-language highlights were included for this MiniVI build yet. You can view
+                No plain-language highlights were included for this MiniXS build yet. You can view
                 the full changelog on GitHub.
               </p>
             )}

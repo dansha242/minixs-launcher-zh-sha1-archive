@@ -352,6 +352,7 @@ export function PlayView({
       : !isV2Build && (s.ray_tracing_mode === "sw" || (s.ray_tracing && s.ray_tracing_mode !== "off"))
       ? "SW-RT"
       : "RT Off",
+    ...(isV2Build && s.hdr ? ["HDR"] : []),
     s.fps_limit >= 1000 ? "Uncapped" : `${s.fps_limit} FPS`,
     isV2Build
       ? "Controller + M&K"
@@ -370,7 +371,7 @@ export function PlayView({
         continue;
       }
       if (inFence || !trimmed) continue;
-      if (/^#{1,6}\s*minivi\s+v?\d/i.test(trimmed)) continue;
+      if (/^#{1,6}\s*(?:minixs|minivi)\s+v?\d/i.test(trimmed)) continue;
       if (/^recommended gui launcher:/i.test(trimmed.replace(/\*/g, ""))) continue;
       const cleaned = trimmed
         .replace(/^#+\s*/, "")
@@ -419,7 +420,7 @@ export function PlayView({
                   </strong>
                 </div>
                 <p className="gpu-compat-desc">
-                  MiniVI currently requires a GPU with <strong>DirectX 12 Feature Level 12_2</strong>{" "}
+                  MiniXS currently requires a GPU with <strong>DirectX 12 Feature Level 12_2</strong>{" "}
                   and hardware <strong>Mesh Shaders</strong> (NVIDIA RTX 20-series+, AMD Radeon RX
                   6000+ / RDNA 2+, or Intel Arc). Older GPUs such as GTX 9xx/10xx and Radeon RX
                   400/500/5000 are not currently supported and will fail to render or exit on launch.
@@ -451,14 +452,14 @@ export function PlayView({
           {miniViUpdateRelease && activeBuild && (
             <section
               className="update-banner"
-              aria-label="New MiniVI build available"
+              aria-label="New MiniXS build available"
             >
               <div className="update-banner-row">
                 <div className="update-banner-main">
                   <div className="update-banner-head">
                     <ArrowUpCircle size={16} strokeWidth={1.75} className="update-banner-icon" />
                     <strong className="update-banner-title">
-                      New MiniVI build available:{" "}
+                      New MiniXS build available:{" "}
                       <span className="mono">{miniViUpdateRelease.tag_name}</span>{" "}
                       <span className="update-banner-current">
                         (you&apos;re on <span className="mono">{activeBuild.version}</span>)
@@ -468,7 +469,7 @@ export function PlayView({
                   <div className="update-banner-sub">
                     <span>
                       {miniViUpdateSummary ??
-                        "Latest stable MiniVI release verified via SHA-256."}
+                        "Latest stable MiniXS release verified via SHA-256."}
                     </span>
                     {miniViUpdateRelease.body?.trim() && (
                       <button
@@ -538,14 +539,14 @@ export function PlayView({
           {launcherUpdate?.update_available && (
             <section
               className="update-banner"
-              aria-label="New MiniVI Launcher update available"
+              aria-label="New MiniXS Launcher update available"
             >
               <div className="update-banner-row">
                 <div className="update-banner-main">
                   <div className="update-banner-head">
                     <Download size={16} strokeWidth={1.75} className="update-banner-icon" />
                     <strong className="update-banner-title">
-                      New MiniVI Launcher available:{" "}
+                      New MiniXS Launcher available:{" "}
                       <span className="mono">v{launcherUpdate.latest_version}</span>{" "}
                       <span className="update-banner-current">
                         (you&apos;re on <span className="mono">v{launcherVersion}</span>)
@@ -715,16 +716,16 @@ export function PlayView({
             <section
               className="v2-dev-notice-banner"
               role="status"
-              aria-label="MiniVI v2.0 Early Access Active"
+              aria-label="MiniXS v2.0 Early Access Active"
             >
               <div className="v2-dev-notice-main">
                 <div className="v2-dev-notice-head">
                   <span className="v2-dev-notice-tag mono">
                     <ShieldCheck size={12} strokeWidth={2} />
-                    <span>MINIVI V2.0 · EARLY ACCESS ACTIVE</span>
+                    <span>MINIXS V2.0 · EARLY ACCESS ACTIVE</span>
                   </span>
                   <strong className="v2-dev-notice-title">
-                    You have early access to MiniVI v2.0 pre-release builds in the version picker
+                    You have early access to MiniXS v2.0 pre-release builds in the version picker
                     below.
                   </strong>
                 </div>
@@ -745,7 +746,7 @@ export function PlayView({
                   type="button"
                   className="btn"
                   onClick={() => onOpenExternalUrl(FLUXER_COMMUNITY_URL)}
-                  title="Join #testers on the official MiniVI Fluxer community"
+                  title="Join #testers on the official MiniXS Fluxer community"
                 >
                   <ExternalLink size={12} />
                   <span>Join #testers on Fluxer</span>
@@ -755,7 +756,7 @@ export function PlayView({
                   className="icon-btn"
                   onClick={() => setDismissedV2Notice(true)}
                   title="Dismiss notice"
-                  aria-label="Dismiss MiniVI v2.0 early access notice"
+                  aria-label="Dismiss MiniXS v2.0 early access notice"
                 >
                   <X size={14} />
                 </button>
@@ -765,24 +766,24 @@ export function PlayView({
             <section
               className="v2-hero-card"
               role="region"
-              aria-label="MiniVI v2.0 — Now Accepting Testers"
+              aria-label="MiniXS v2.0 — Now Accepting Testers"
             >
               <button
                 type="button"
                 className="icon-btn v2-hero-dismiss"
                 onClick={() => setDismissedV2Notice(true)}
                 title="Dismiss notice"
-                aria-label="Dismiss MiniVI v2.0 tester recruitment banner"
+                aria-label="Dismiss MiniXS v2.0 tester recruitment banner"
               >
                 <X size={15} />
               </button>
               <div className="v2-hero-body">
                 <span className="v2-hero-badge mono">
                   <Sparkles size={13} strokeWidth={2.1} />
-                  <span>MINIVI V2.0 · NOW ACCEPTING TESTERS</span>
+                  <span>MINIXS V2.0 · NOW ACCEPTING TESTERS</span>
                 </span>
                 <h2 className="v2-hero-headline">
-                  Help test MiniVI v2.0 — Early Access is open!
+                  Help test MiniXS v2.0 — Early Access is open!
                 </h2>
                 <p className="v2-hero-subtitle">
                   Featuring the new <strong className="mono">larp</strong> core, flat{" "}
@@ -803,10 +804,10 @@ export function PlayView({
                     type="button"
                     className="btn v2-hero-cta-secondary"
                     onClick={() => onOpenExternalUrl(FLUXER_COMMUNITY_URL)}
-                    title="Join the official MiniVI Fluxer community for live support, v2.0 updates, and bug discussion"
+                    title="Join the official MiniXS Fluxer community for live support, v2.0 updates, and bug discussion"
                   >
                     <ExternalLink size={13} />
-                    <span>Join MiniVI on Fluxer</span>
+                    <span>Join MiniXS on Fluxer</span>
                   </button>
                 </div>
               </div>
@@ -869,7 +870,7 @@ export function PlayView({
             type="button"
             className="whats-new-top-btn"
             onClick={() => onOpenWhatsNew()}
-            title="Plain-English highlights for the Launcher and latest MiniVI build"
+            title="Plain-English highlights for the Launcher and latest MiniXS build"
           >
             <Sparkles size={12} strokeWidth={1.75} />
             <span>What&apos;s New</span>
@@ -879,7 +880,7 @@ export function PlayView({
 
         <div className="cover-hero">
           <div>
-            <h1 className="cover-title">MiniVI</h1>
+            <h1 className="cover-title">MiniXS</h1>
             <div className="cover-meta">
               <span>{summaryParts.join("  ·  ")}</span>
               <span className="cover-meta-sep">|</span>
@@ -919,7 +920,7 @@ export function PlayView({
                     className="btn"
                     disabled={capturingScreenshot}
                     onClick={onCaptureScreenshot}
-                    title="Capture full-resolution PNG screenshot of MiniVI.exe (or press F12 in-game)"
+                    title="Capture full-resolution PNG screenshot of MiniXS (or press F12 in-game)"
                   >
                     <Camera size={13} />
                     <span>{capturingScreenshot ? "Saving..." : "F12 Shot"}</span>
@@ -989,8 +990,8 @@ export function PlayView({
             disabled={isBusy}
             title={
               isBusy
-                ? "Stop the running game or task before switching MiniVI builds"
-                : "Switch installed MiniVI build or choose '+ Download another build...'"
+                ? "Stop the running game or task before switching MiniXS builds"
+                : "Switch installed MiniXS build or choose '+ Download another build...'"
             }
           >
             {config.builds.length === 0 ? (
@@ -1025,14 +1026,22 @@ export function PlayView({
             className="btn btn-ghost"
             onClick={onAddLocalBuild}
             disabled={isBusy}
-            title="Select a local MiniVI.exe (or legacy victory.exe)"
+            title="Select a local MiniXS.exe or MiniVI.exe (or legacy victory.exe)"
           >
             <FolderOpen size={13} />
             <span>Local Exe</span>
           </button>
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          {!isBusy && preflight.ready_to_play && (
+            <span
+              style={{ fontSize: 11.5, color: "var(--text-muted)" }}
+              title="Pipeline cache is saved to disk automatically after your first launch."
+            >
+              First launch compiles pipelines once (~5&ndash;15 min); repeat launches start in ~25s.
+            </span>
+          )}
           {!preflight.ready_to_play && (
             <button type="button" className="btn" onClick={() => onNavigate("setup")}>
               Finish Setup
@@ -1102,11 +1111,10 @@ export function PlayView({
               </button>
             </div>
             <p className="cold-warmup-body">
-              Rapidly changing intro cutscenes may briefly show a{" "}
-              <strong>black/dark screen (with audio/subtitles only)</strong> or heavy stutter for
-              the first <strong>1–3 minutes</strong> while pipelines compile in the background. Let
-              it run a couple of minutes or <strong>relaunch once</strong> — compiled pipelines are
-              saved automatically to disk so subsequent launches load cleanly.
+              The very first launch compiles GPU pipelines once (<strong>~5&ndash;15 minutes</strong>{" "}
+              depending on your CPU/GPU) and may briefly show a dark screen or stutter during intro
+              cutscenes while shaders finish. Compiled pipelines are saved to disk automatically so{" "}
+              <strong>every subsequent launch starts in ~25 seconds</strong>.
             </p>
             {isLowVramOrArc && (
               <p className="cold-warmup-lowvram">
@@ -1574,7 +1582,7 @@ export function PlayView({
                           No published v* releases yet on Androtim/MiniVI
                         </span>
                         <span className="flat-row-sub">
-                          Switch to Source to compile MiniVI.exe locally, or pick a local executable above.
+                          Switch to Source to compile MiniXS.exe locally, or pick a local executable above.
                         </span>
                       </div>
                       <button
@@ -1764,10 +1772,11 @@ export function PlayView({
             {!preflight.title_dir_valid && (
               <div className="play-missing-game-note">
                 <p>
-                  Select the folder containing your Xbox/GDK game files (with{" "}
-                  <span className="mono">MicrosoftGame.config</span>) &mdash; NOT{" "}
-                  <span className="mono">MiniVI.exe</span> or this launcher. MiniVI builds are
-                  downloaded and managed automatically in the Builds tab.
+                  Select the root folder containing your Xbox/GDK game files (with{" "}
+                  <span className="mono">MicrosoftGame.config</span> and intact{" "}
+                  <span className="mono">data\</span> subfolder) &mdash; NOT{" "}
+                  <span className="mono">MiniXS.exe</span> or this launcher. MiniXS builds are
+                  downloaded and managed automatically on the Play screen.
                 </p>
                 <button
                   type="button"

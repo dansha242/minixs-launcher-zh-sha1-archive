@@ -87,7 +87,7 @@ export function Sidebar({
       icon: Play,
       hasUpdateDot: Boolean(miniViUpdateTag),
       title: miniViUpdateTag
-        ? `New MiniVI build available: ${miniViUpdateTag}`
+        ? `New MiniXS build available: ${miniViUpdateTag}`
         : undefined,
     },
     {
@@ -141,13 +141,13 @@ export function Sidebar({
           </svg>
         </div>
         <div>
-          <div className="rail-name">MiniVI</div>
+          <div className="rail-name">MiniXS</div>
           <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
             <span className="rail-ver mono">v{launcherVersion}</span>
             {launcherUpdate?.update_available && (
               <span
                 className="rail-dot-accent"
-                title={`MiniVI Launcher v${launcherUpdate.latest_version} available`}
+                title={`MiniXS Launcher v${launcherUpdate.latest_version} available`}
                 aria-label="Launcher update available"
               />
             )}
@@ -155,7 +155,7 @@ export function Sidebar({
               type="button"
               onClick={onCheckSelfUpdate}
               disabled={checkingUpdate || launcherUpdateProgress != null}
-              title="Check for MiniVI Launcher updates"
+              title="Check for MiniXS Launcher updates"
               style={{
                 border: "none",
                 background: "transparent",
@@ -190,7 +190,7 @@ export function Sidebar({
               {item.hasUpdateDot && (
                 <span
                   className="rail-dot-accent"
-                  aria-label="New MiniVI build available"
+                  aria-label="New MiniXS build available"
                 />
               )}
               {item.count && (
@@ -252,7 +252,7 @@ export function Sidebar({
           type="button"
           className="rail-community-btn"
           onClick={() => onOpenExternalUrl(FLUXER_COMMUNITY_URL)}
-          title="Join the official MiniVI Fluxer community (https://fluxer.gg/uEV5HznW)"
+          title="Join the official MiniXS Fluxer community (https://fluxer.gg/uEV5HznW)"
         >
           <span className="rail-community-left">
             <Users size={13} strokeWidth={1.85} />
@@ -269,7 +269,7 @@ export function Sidebar({
           disabled={refreshingOnline}
           title={
             onlineCount !== null
-              ? "Users currently online in MiniVI Launcher (active in last 5 min) — click to refresh"
+              ? "Users currently online in MiniXS Launcher (active in last 5 min) — click to refresh"
               : "Online count unavailable — click to retry"
           }
         >

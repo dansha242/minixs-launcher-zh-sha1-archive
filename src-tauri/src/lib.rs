@@ -26,8 +26,9 @@ use crate::config::{
     is_shader_cache_cold_for_build, load_config_from, migrate_config_rt_modes,
     normalize_perf_log_share_mode, record_minivi_version_launch, sanitize_extra_vars,
     save_config_to, sync_victory_menu_file, update_custom_profile_in_config,
-    validate_game_dir_path, validate_game_exe_path, version_supports_hw_rt, victory_home_dir,
-    InstalledBuild, LaunchProfile, LaunchSettings, LauncherConfig, SaveFolderInfo,
+    validate_game_dir_path, validate_game_dir_structure, validate_game_exe_path,
+    version_supports_hw_rt, victory_home_dir, InstalledBuild, LaunchProfile, LaunchSettings,
+    LauncherConfig, SaveFolderInfo,
 };
 use crate::hardware::{
     apply_v2_default_rt_on_build_switch, classify_preset_slug, classify_rt_mode, detect_hardware,
@@ -46,12 +47,12 @@ use crate::logs::{
 };
 use crate::preflight::{
     build_requires_agility_sdk_620, ensure_v2_agility_sdk_provisioned,
-    provision_agility_sdk_from_local_sources, run_preflight_for_build, shared_agility_cache_dir,
-    PreflightReport,
+    provision_agility_sdk_from_local_sources, run_preflight_for_build_with_nv_state,
+    shared_agility_cache_dir, PreflightReport,
 };
 use crate::presentmon::{
     download_presentmon_binary, get_presentmon_status as probe_presentmon_status,
-    grant_perf_log_users_via_uac, PresentMonStatus,
+    grant_perf_log_users_via_uac, run_elevated_and_wait, PresentMonStatus,
 };
 use crate::report::{
     build_github_issue_url, build_sanitized_report_payload, export_report_zip,
@@ -194,13 +195,14 @@ fn preflight_for_cfg(cfg: &LauncherConfig, hw: &HardwareInfo) -> PreflightReport
             }
         }
     }
-    run_preflight_for_build(
+    run_preflight_for_build_with_nv_state(
         cfg.title_dir.as_deref(),
         cfg.title_exe.as_deref(),
         active.map(|b| b.exe_path.as_str()),
         active.map(|b| b.version.as_str()),
         hw,
         &cfg.launch_settings.console_profile,
+        cfg.nv_shader_heap_applied_exe.as_deref(),
     )
 }
 
@@ -822,10 +824,10 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
     let cfg = state.config.lock().await.clone();
     let build = cfg
         .active_build()
-        .ok_or_else(|| "Download a MiniVI.exe release, build from source, or pick a local executable first.".to_owned())?;
+        .ok_or_else(|| "Download a MiniXS release, build from source, or pick a local executable first.".to_owned())?;
     let build_exe = PathBuf::from(&build.exe_path);
     if !build_exe.is_file() {
-        return Err("The selected MiniVI.exe build is missing on disk.".to_owned());
+        return Err("The selected MiniXS build is missing on disk.".to_owned());
     }
 
     // Ensure v2.0 builds always have D3D12 Agility SDK 1.620+ right before launching (instant copy
@@ -870,6 +872,7 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
                 .to_owned(),
         );
     }
+    validate_game_dir_structure(&title_exe)?;
 
     let runtime_home = victory_home_dir();
     let _ = sync_victory_menu_file(&runtime_home, &cfg.launch_settings);
@@ -884,7 +887,7 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
     let play_args =
         build_play_args_for_build(&title_exe, &cfg.launch_settings, prefix, is_v2_build);
     let extra_env = build_play_env(&runtime_home, &cfg.launch_settings);
-    let play_label = format!("MiniVI ({})", build.version);
+    let play_label = format!("MiniXS ({})", build.version);
 
     // Fire-and-forget opt-in anonymous presence/telemetry ping (never blocks launch).
     dispatch_telemetry_ping(
@@ -939,7 +942,7 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
             .file_name()
             .and_then(|n| n.to_str())
             .filter(|n| n.to_ascii_lowercase().ends_with(".exe"))
-            .unwrap_or("MiniVI.exe")
+            .unwrap_or("MiniXS.exe")
             .to_owned();
         let resource_dir = app.path().resource_dir().ok();
         let etw_ready = probe_presentmon_status(&runtime_home, resource_dir.as_deref()).etw_ready;
@@ -996,7 +999,7 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
             shaders_args,
             extra_env,
             ProcessPhase::Preloading,
-            "Warming shaders for this MiniVI build".to_owned(),
+            "Warming shaders for this MiniXS build".to_owned(),
             true,
             Some(followup),
         )
@@ -1046,14 +1049,155 @@ async fn run_helper(
     let cfg = state.config.lock().await.clone();
     let build = cfg
         .active_build()
-        .ok_or_else(|| "Install or select a MiniVI.exe build first.".to_owned())?;
+        .ok_or_else(|| "Install or select a MiniXS build first.".to_owned())?;
     let build_exe = PathBuf::from(&build.exe_path);
     if !build_exe.is_file() {
         return Err("The selected build executable is missing on disk.".to_owned());
     }
+    let active_exe_name = build_exe
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| n.to_ascii_lowercase().ends_with(".exe"))
+        .unwrap_or("MiniXS.exe")
+        .to_owned();
 
     let runtime_home = victory_home_dir();
     let extra_env = build_play_env(&runtime_home, &cfg.launch_settings);
+
+    if action == "nv-profile" || action == "nv-profile-remove" {
+        let is_remove = action == "nv-profile-remove";
+        let args = if is_remove {
+            vec!["nv-profile".to_owned(), "--remove".to_owned()]
+        } else {
+            vec![
+                "nv-profile".to_owned(),
+                "--mb".to_owned(),
+                "2048".to_owned(),
+                "--exe".to_owned(),
+                active_exe_name.clone(),
+            ]
+        };
+        let label = if is_remove {
+            "Revert NVIDIA Shader Heap Profile".to_owned()
+        } else {
+            format!("Shader Heap Fix (2048 MB · {active_exe_name})")
+        };
+
+        {
+            let mut guard = state.runner.lock().await;
+            if guard.active_pid.is_some() {
+                return Err(
+                    "Stop the running MiniXS task before changing the NVIDIA driver profile."
+                        .to_owned(),
+                );
+            }
+            let start_line = ProcessLogLine {
+                timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
+                stream: "launcher".to_owned(),
+                text: format!(
+                    "[launcher] Requesting Administrator (UAC) elevation: {} {}",
+                    active_exe_name,
+                    args.join(" ")
+                ),
+            };
+            guard.session_logs.push(start_line.clone());
+            let _ = app.emit("process-log", &start_line);
+            guard.status = ProcessStatusPayload {
+                phase: ProcessPhase::HelperRunning,
+                task_label: label.clone(),
+                exit_code: None,
+                message: "Waiting for Administrator (UAC) approval...".to_owned(),
+            };
+            let _ = app.emit("process-status", &guard.status);
+        }
+
+        let exe_clone = build_exe.clone();
+        let args_clone = args.clone();
+        let elev_res = tokio::task::spawn_blocking(move || {
+            run_elevated_and_wait(&exe_clone, &args_clone, 60_000)
+        })
+        .await
+        .map_err(|e| format!("Elevated helper task failed: {e}"))?;
+
+        let (ok_result, final_status, log_msg) = match elev_res {
+            Ok(0) => {
+                {
+                    let mut cfg_guard = state.config.lock().await;
+                    cfg_guard.nv_shader_heap_applied_exe = if is_remove {
+                        None
+                    } else {
+                        Some(active_exe_name.clone())
+                    };
+                    let _ = save_config_to(&config_file_path(), &cfg_guard);
+                }
+                let msg = if is_remove {
+                    "Reverted NVIDIA Shader Heap driver profile to default.".to_owned()
+                } else {
+                    format!(
+                        "Applied 2048 MB NVIDIA Shader Heap profile for {active_exe_name}."
+                    )
+                };
+                (
+                    Ok(()),
+                    ProcessStatusPayload {
+                        phase: ProcessPhase::ExitedOk,
+                        task_label: label,
+                        exit_code: Some(0),
+                        message: msg.clone(),
+                    },
+                    msg,
+                )
+            }
+            Ok(code) => {
+                let msg = format!(
+                    "{active_exe_name} nv-profile exited with code {code}. Make sure an NVIDIA driver is installed."
+                );
+                (
+                    Err(msg.clone()),
+                    ProcessStatusPayload {
+                        phase: ProcessPhase::ExitedWithError,
+                        task_label: label,
+                        exit_code: Some(code as i32),
+                        message: msg.clone(),
+                    },
+                    msg,
+                )
+            }
+            Err(err) => {
+                let msg = format!("{err:#}");
+                let phase = if msg.contains("UAC prompt declined") {
+                    ProcessPhase::Idle
+                } else {
+                    ProcessPhase::ExitedWithError
+                };
+                (
+                    Err(msg.clone()),
+                    ProcessStatusPayload {
+                        phase,
+                        task_label: label,
+                        exit_code: None,
+                        message: msg.clone(),
+                    },
+                    msg,
+                )
+            }
+        };
+
+        {
+            let mut guard = state.runner.lock().await;
+            let end_line = ProcessLogLine {
+                timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
+                stream: "launcher".to_owned(),
+                text: format!("[launcher] {log_msg}"),
+            };
+            guard.session_logs.push(end_line.clone());
+            let _ = app.emit("process-log", &end_line);
+            guard.status = final_status;
+            let _ = app.emit("process-status", &guard.status);
+        }
+
+        return ok_result;
+    }
 
     if action == "preload" {
         let title_dir = cfg
@@ -1104,38 +1248,22 @@ async fn run_helper(
         "get-dlss" => (
             vec!["get-dlss".to_owned()],
             ProcessPhase::HelperRunning,
-            "MiniVI.exe get-dlss".to_owned(),
+            format!("{active_exe_name} get-dlss"),
         ),
         "get-fsr" => (
             vec!["get-fsr".to_owned()],
             ProcessPhase::HelperRunning,
-            "MiniVI.exe get-fsr".to_owned(),
+            format!("{active_exe_name} get-fsr"),
         ),
         "get-d3d12" => (
             vec!["get-d3d12".to_owned()],
             ProcessPhase::HelperRunning,
-            "MiniVI.exe get-d3d12".to_owned(),
+            format!("{active_exe_name} get-d3d12"),
         ),
         "get-mfg" => (
             vec!["get-mfg".to_owned()],
             ProcessPhase::HelperRunning,
-            "MiniVI.exe get-mfg".to_owned(),
-        ),
-        "nv-profile" => (
-            vec![
-                "nv-profile".to_owned(),
-                "--mb".to_owned(),
-                "2048".to_owned(),
-                "--exe".to_owned(),
-                "MiniVI.exe".to_owned(),
-            ],
-            ProcessPhase::HelperRunning,
-            "Configure NVIDIA Shader Heap (2048 MB)".to_owned(),
-        ),
-        "nv-profile-remove" => (
-            vec!["nv-profile".to_owned(), "--remove".to_owned()],
-            ProcessPhase::HelperRunning,
-            "Revert NVIDIA Shader Heap Profile".to_owned(),
+            format!("{active_exe_name} get-mfg"),
         ),
         other => return Err(format!("Unsupported helper action: {other}")),
     };

@@ -421,7 +421,7 @@ fn find_target_game_hwnd(target_pid: Option<u32>) -> Option<windows::Win32::Foun
                 .and_then(|n| n.to_str())
                 .unwrap_or_default()
                 .to_ascii_lowercase();
-            file_name == "minivi.exe" || file_name == "victory.exe"
+            file_name == "minixs.exe" || file_name == "minivi.exe" || file_name == "victory.exe"
         }
     }
 
@@ -811,7 +811,9 @@ fn snapshot_native_png_names(dir: &Path) -> HashSet<String> {
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
             let lower = name.to_ascii_lowercase();
-            (lower.starts_with("minivi-") && lower.ends_with(".png")).then_some(name)
+            ((lower.starts_with("minixs-") || lower.starts_with("minivi-"))
+                && lower.ends_with(".png"))
+                .then_some(name)
         })
         .collect()
 }
@@ -851,7 +853,8 @@ fn find_new_native_png(
         .into_iter()
         .find(|s| {
             let lower = s.name.to_ascii_lowercase();
-            lower.starts_with("minivi-")
+            (lower.starts_with("minixs-") || lower.starts_with("minivi-"))
+                && !lower.starts_with("minixs-shot-")
                 && !lower.starts_with("minivi-shot-")
                 && !before_names.contains(&s.name)
                 && (!require_complete_iend || has_png_iend_trailer(Path::new(&s.path)))

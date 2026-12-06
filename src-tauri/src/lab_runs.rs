@@ -2557,7 +2557,9 @@ pub fn find_session_play_log(
                 continue;
             };
             let lower = name.to_ascii_lowercase();
-            if !(lower.starts_with("minivi-play-") || lower.starts_with("victory-play-"))
+            if !(lower.starts_with("minixs-play-")
+                || lower.starts_with("minivi-play-")
+                || lower.starts_with("victory-play-"))
                 || !lower.ends_with(".log")
             {
                 continue;

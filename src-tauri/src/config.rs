@@ -41,6 +41,9 @@ pub struct LaunchSettings {
     pub ray_tracing_mode: String,
     /// Starts in fullscreen (`VICTORY_FULLSCREEN=1`).
     pub fullscreen: bool,
+    /// Enables HDR10 swapchain output on HDR displays (`LARP_HDR=1`, MiniXS v2.0+).
+    #[serde(default)]
+    pub hdr: bool,
     /// Shows the F3 stats overlay on start (`VICTORY_OVERLAY=1`).
     pub stats_overlay: bool,
     /// Max FPS cap (`1000` = uncapped).
@@ -85,6 +88,7 @@ impl Default for LaunchSettings {
             ray_tracing: false,
             ray_tracing_mode: String::new(),
             fullscreen: false,
+            hdr: false,
             stats_overlay: false,
             fps_limit: 1000,
             preload_before_launch: false,
@@ -196,6 +200,10 @@ pub struct LauncherConfig {
     /// and show a subtle info pill instead.
     #[serde(default)]
     pub hide_prerelease_warning: bool,
+    /// Executable filename (e.g. `MiniXS.exe` or `MiniVI.exe`) for which the 2048 MB NVIDIA
+    /// Shader Heap profile (`nv-profile --mb 2048`) was successfully applied via UAC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nv_shader_heap_applied_exe: Option<String>,
 }
 
 /// Records a Play launch on `minivi_version` and automatically marks `last_warmed_minivi_version`
@@ -265,6 +273,7 @@ impl Default for LauncherConfig {
             tester_show_name_default: false,
             tester_application_id: None,
             hide_prerelease_warning: false,
+            nv_shader_heap_applied_exe: None,
         }
     }
 }
@@ -292,12 +301,14 @@ pub fn parse_microsoft_game_config_exe(dir: &Path) -> Option<String> {
     }
 }
 
-/// Returns `true` if `file_name` is a MiniVI runtime or launcher executable that must not be
-/// selected as a game executable.
+/// Returns `true` if `file_name` is a MiniXS / MiniVI runtime or launcher executable that must
+/// not be selected as a game executable.
 pub fn is_minivi_or_launcher_exe_name(file_name: &str) -> bool {
     let lower = file_name.trim().to_ascii_lowercase();
-    lower == "minivi.exe"
+    lower == "minixs.exe"
+        || lower == "minivi.exe"
         || lower == "victory.exe"
+        || lower.starts_with("minixs-launcher")
         || lower.starts_with("minivi-launcher")
 }
 
@@ -355,7 +366,7 @@ pub fn validate_game_exe_path(exe_path: &Path) -> Result<(), String> {
         .unwrap_or_default();
     if is_disallowed_game_exe_name(file_name) {
         return Err(
-            "That's MiniVI or the launcher, not a game executable. Please select your Xbox/GDK game folder (containing MicrosoftGame.config) or game .exe instead — MiniVI itself is managed automatically in the Builds tab."
+            "That's MiniXS or the launcher, not a game executable. Please select your Xbox/GDK game folder (containing MicrosoftGame.config) or game .exe instead — MiniXS itself is managed automatically on the Play screen."
                 .to_owned(),
         );
     }
@@ -385,9 +396,11 @@ pub fn validate_game_dir_path(dir: &Path) -> Result<(), String> {
             let Some(name) = entry.file_name().to_str().map(|s| s.to_ascii_lowercase()) else {
                 continue;
             };
-            if name == "minivi.exe" || name == "victory.exe" {
+            if name == "minixs.exe" || name == "minivi.exe" || name == "victory.exe" {
                 has_minivi_exe = true;
-            } else if name.starts_with("minivi-launcher") && name.ends_with(".exe") {
+            } else if (name.starts_with("minixs-launcher") || name.starts_with("minivi-launcher"))
+                && name.ends_with(".exe")
+            {
                 has_launcher_exe = true;
             } else if name == "cargo.toml" || name == "package.json" {
                 has_source_marker = true;
@@ -397,20 +410,72 @@ pub fn validate_game_dir_path(dir: &Path) -> Result<(), String> {
 
     if has_source_marker || has_minivi_exe || has_launcher_exe {
         let folder_kind = if has_source_marker {
-            "a MiniVI / launcher source folder (contains Cargo.toml or package.json)"
+            "a MiniXS / launcher source folder (contains Cargo.toml or package.json)"
         } else if has_minivi_exe && has_launcher_exe {
-            "the MiniVI / launcher folder (contains MiniVI.exe and MiniVI-Launcher)"
+            "the MiniXS / launcher folder (contains MiniXS.exe/MiniVI.exe and the launcher)"
         } else if has_launcher_exe {
-            "the MiniVI Launcher folder"
+            "the MiniXS Launcher folder"
         } else {
-            "a MiniVI build folder (contains MiniVI.exe)"
+            "a MiniXS build folder (contains MiniXS.exe/MiniVI.exe)"
         };
         return Err(format!(
-            "That looks like {folder_kind}, not your Xbox/GDK game folder. Please select the folder containing your game files (with MicrosoftGame.config) — MiniVI builds are downloaded and managed automatically in the Builds tab."
+            "That looks like {folder_kind}, not your Xbox/GDK game folder. Please select the folder containing your game files (with MicrosoftGame.config) — MiniXS builds are downloaded and managed automatically on the Play screen."
         ));
     }
 
     Ok(())
+}
+
+/// Read-only sanity check that the game folder beside `exe_path` preserves its required subfolder
+/// hierarchy (specifically `data\` alongside the game executable) rather than having all game
+/// files flattened into a single directory.
+pub fn validate_game_dir_structure(exe_path: &Path) -> Result<(), String> {
+    let Some(parent) = exe_path.parent() else {
+        return Ok(());
+    };
+    if !parent.is_dir() {
+        return Err("Game folder does not exist on disk.".to_owned());
+    }
+
+    let mut has_data_dir = false;
+    let mut non_runtime_subdir_count = 0usize;
+    if let Ok(entries) = std::fs::read_dir(parent) {
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if !ft.is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if name == "data" {
+                has_data_dir = true;
+                break;
+            }
+            if !matches!(
+                name.as_str(),
+                "d3d12" | "victory" | "larp" | "logs" | "screenshots" | "tools" | "cache"
+            ) {
+                non_runtime_subdir_count += 1;
+            }
+        }
+    }
+
+    if has_data_dir {
+        return Ok(());
+    }
+
+    if non_runtime_subdir_count == 0 {
+        return Err(
+            "Game files appear flattened into a single folder (no `data\\` or game subfolders found beside the executable). Keep the original Xbox/GDK folder hierarchy (including `data\\`) completely intact — do not extract or copy all files flat into one directory."
+                .to_owned(),
+        );
+    }
+
+    Err(
+        "Required `data\\` subfolder is missing beside the game executable. Make sure you selected the root Xbox/GDK game folder and preserved its original subfolder hierarchy intact."
+            .to_owned(),
+    )
 }
 
 /// Detects the title executable generically inside `dir`:
@@ -1335,6 +1400,11 @@ pub fn build_play_args_for_build(
         push_set(&mut args, "FULLSCREEN", "1");
     }
 
+    if is_v2_build && settings.hdr {
+        args.push("--set".to_owned());
+        args.push("LARP_HDR=1".to_owned());
+    }
+
     if settings.stats_overlay {
         push_set(&mut args, "OVERLAY", "1");
     }
@@ -2003,6 +2073,9 @@ mod tests {
     fn rejects_minivi_launcher_and_installer_exes_as_game_executable() {
         let dir = tempfile::tempdir().unwrap();
         let bad_names = [
+            "MiniXS.exe",
+            "minixs.exe",
+            "MiniXS-Launcher-setup.exe",
             "MiniVI.exe",
             "minivi.exe",
             "victory.exe",
@@ -2021,11 +2094,10 @@ mod tests {
             std::fs::write(&p, b"MZ").unwrap();
             let err = validate_game_exe_path(&p).unwrap_err();
             assert!(
-                err.contains("That's MiniVI or the launcher, not a game executable."),
+                err.contains("That's MiniXS or the launcher, not a game executable."),
                 "unexpected error for {name}: {err}"
             );
             assert!(err.contains("MicrosoftGame.config"));
-            assert!(err.contains("Builds tab"));
         }
 
         // Valid Xbox/GDK game executable passes cleanly
@@ -2037,18 +2109,23 @@ mod tests {
 
     #[test]
     fn rejects_minivi_launcher_and_source_folders_as_game_folder() {
-        // 1. Folder containing MiniVI.exe only
+        // 1. Folder containing MiniVI.exe / MiniXS.exe only
         let minivi_dir = tempfile::tempdir().unwrap();
         std::fs::write(minivi_dir.path().join("MiniVI.exe"), b"MZ").unwrap();
         let err = validate_game_dir_path(minivi_dir.path()).unwrap_err();
-        assert!(err.contains("MiniVI build folder"), "got: {err}");
+        assert!(err.contains("MiniXS build folder"), "got: {err}");
         assert!(err.contains("MicrosoftGame.config"), "got: {err}");
+
+        let minixs_dir = tempfile::tempdir().unwrap();
+        std::fs::write(minixs_dir.path().join("MiniXS.exe"), b"MZ").unwrap();
+        let err_xs = validate_game_dir_path(minixs_dir.path()).unwrap_err();
+        assert!(err_xs.contains("MiniXS build folder"), "got: {err_xs}");
 
         // 2. Folder containing MiniVI-Launcher.exe only
         let launcher_dir = tempfile::tempdir().unwrap();
         std::fs::write(launcher_dir.path().join("MiniVI-Launcher.exe"), b"MZ").unwrap();
         let err = validate_game_dir_path(launcher_dir.path()).unwrap_err();
-        assert!(err.contains("MiniVI Launcher folder"), "got: {err}");
+        assert!(err.contains("MiniXS Launcher folder"), "got: {err}");
 
         // 3. Source folder containing Cargo.toml or package.json
         let cargo_dir = tempfile::tempdir().unwrap();
@@ -2100,5 +2177,37 @@ mod tests {
             loaded_custom.telemetry_endpoint_url.as_deref(),
             Some("https://staging.minixs.dev")
         );
+    }
+
+    #[test]
+    fn hdr_emits_larp_hdr_only_on_v2_builds_and_validates_game_dir_structure() {
+        let mut s = LaunchSettings::default();
+        s.hdr = true;
+        let v2_args = build_play_args_for_build(
+            Path::new(r"D:\Title\sample_title.exe"),
+            &s,
+            "VICTORY_",
+            true,
+        );
+        assert!(v2_args.contains(&"LARP_HDR=1".to_owned()));
+
+        let v1_args = build_play_args_for_build(
+            Path::new(r"D:\Title\sample_title.exe"),
+            &s,
+            "VICTORY_",
+            false,
+        );
+        assert!(!v1_args.contains(&"LARP_HDR=1".to_owned()));
+
+        // Flattened folder without `data\` fails structure sanity check
+        let flat = tempfile::tempdir().unwrap();
+        let flat_exe = flat.path().join("sample_game.exe");
+        std::fs::write(&flat_exe, b"MZ").unwrap();
+        let err = validate_game_dir_structure(&flat_exe).unwrap_err();
+        assert!(err.contains("data\\"), "got: {err}");
+
+        // Intact folder with `data\` passes cleanly
+        std::fs::create_dir_all(flat.path().join("data")).unwrap();
+        assert!(validate_game_dir_structure(&flat_exe).is_ok());
     }
 }

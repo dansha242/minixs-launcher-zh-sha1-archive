@@ -176,13 +176,35 @@ pub fn quote_windows_arg(arg: &str) -> String {
     out
 }
 
+/// Finds a standalone versioned PresentMon CLI binary (`PresentMon-*.exe`, e.g.
+/// `PresentMon-2.6.0-x64.exe`) inside `dir` and verifies it is a real console CLI binary.
+fn find_versioned_presentmon_in_dir(dir: &Path) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut matches: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            let name = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            name.starts_with("presentmon-")
+                && name.ends_with(".exe")
+                && is_valid_presentmon_console_binary(p)
+        })
+        .collect();
+    matches.sort();
+    matches.pop()
+}
+
 /// Locates a valid PresentMon **console** CLI binary, preferring:
 /// 1. Bundled launcher resources directory / beside launcher executable
-/// 2. Cached official MIT standalone console binary (`%LOCALAPPDATA%\victory\tools\PresentMonConsoleApplication.exe`)
+/// 2. Cached official MIT standalone console binary (`%LOCALAPPDATA%\victory\tools\PresentMonConsoleApplication.exe` or `PresentMon-*.exe`)
 /// 3. System Intel PresentMon folders — matching **only** `PresentMonConsoleApplication.exe`
 ///    (never `PresentMonApplication\PresentMon.exe`, which is the Intel PresentMon 2.x GUI app)
-/// 4. Validated console PresentMon binary on system `PATH` (preferring `PresentMonConsoleApplication.exe`
-///    and rejecting any GUI-subsystem `PresentMon.exe`)
+/// 4. Validated console PresentMon binary on system `PATH` (preferring `PresentMonConsoleApplication.exe`,
+///    then `PresentMon-*.exe`, and rejecting any GUI-subsystem `PresentMon.exe`)
 pub fn find_presentmon_exe(
     victory_home: &Path,
     resource_dir: Option<&Path>,
@@ -208,12 +230,20 @@ pub fn find_presentmon_exe(
                 return Some((p, "bundled"));
             }
         }
+        if let Some(p) = find_versioned_presentmon_in_dir(&dir) {
+            return Some((p, "bundled"));
+        }
     }
 
     // 2. Cached official MIT PresentMon standalone console binary (`PresentMon-2.6.0-x64.exe`)
     let cached = cached_presentmon_path(victory_home);
     if is_valid_presentmon_console_binary(&cached) {
         return Some((cached, "cached"));
+    }
+    if let Some(tools_dir) = cached.parent() {
+        if let Some(p) = find_versioned_presentmon_in_dir(tools_dir) {
+            return Some((p, "cached"));
+        }
     }
 
     // 3. Installed system Intel PresentMon folders — ONLY `PresentMonConsoleApplication.exe`
@@ -237,16 +267,25 @@ pub fn find_presentmon_exe(
         }
     }
 
-    // 4. PATH lookup — prefer `PresentMonConsoleApplication.exe` across all PATH dirs first,
+    // 4. PATH lookup — prefer `PresentMonConsoleApplication.exe`, then `PresentMon-*.exe`,
     // then accept a generic `PresentMon.exe` only if validated as a console CLI binary.
     if let Ok(path_var) = std::env::var("PATH") {
         let dirs: Vec<PathBuf> = std::env::split_paths(&path_var).collect();
-        for bin in PRESENTMON_BIN_NAMES {
-            for dir in &dirs {
-                let p = dir.join(bin);
-                if is_valid_presentmon_console_binary(&p) {
-                    return Some((p, "system"));
-                }
+        for dir in &dirs {
+            let p = dir.join(PRESENTMON_CONSOLE_BIN);
+            if is_valid_presentmon_console_binary(&p) {
+                return Some((p, "system"));
+            }
+        }
+        for dir in &dirs {
+            if let Some(p) = find_versioned_presentmon_in_dir(dir) {
+                return Some((p, "system"));
+            }
+        }
+        for dir in &dirs {
+            let p = dir.join("PresentMon.exe");
+            if is_valid_presentmon_console_binary(&p) {
+                return Some((p, "system"));
             }
         }
     }
@@ -611,6 +650,126 @@ fn spawn_elevated_hidden(exe: &Path, params: &str) -> Result<Option<u32>> {
     }
 }
 
+/// Spawns `exe` elevated via Windows UAC (`ShellExecuteExW` `"runas"`), waits up to
+/// `timeout_ms` for it to finish, and returns its process exit code (`0` on success).
+/// Returns an error containing `"UAC prompt declined"` when the user cancels UAC.
+#[cfg(windows)]
+pub fn run_elevated_and_wait(exe: &Path, args: &[String], timeout_ms: u32) -> Result<u32> {
+    use std::ffi::c_void;
+
+    const SEE_MASK_NOCLOSEPROCESS: u32 = 0x0000_0040;
+    const SEE_MASK_FLAG_NO_UI: u32 = 0x0000_0400;
+    const SW_HIDE: i32 = 0;
+    const WAIT_OBJECT_0: u32 = 0;
+
+    #[repr(C)]
+    struct ShellExecuteInfoW {
+        cb_size: u32,
+        f_mask: u32,
+        hwnd: *mut c_void,
+        lp_verb: *const u16,
+        lp_file: *const u16,
+        lp_parameters: *const u16,
+        lp_directory: *const u16,
+        n_show: i32,
+        h_inst_app: *mut c_void,
+        lp_id_list: *mut c_void,
+        lp_class: *const u16,
+        hkey_class: *mut c_void,
+        dw_hot_key: u32,
+        h_icon_or_monitor: *mut c_void,
+        h_process: *mut c_void,
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteExW(info: *mut ShellExecuteInfoW) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetLastError() -> u32;
+        fn WaitForSingleObject(handle: *mut c_void, millis: u32) -> u32;
+        fn GetExitCodeProcess(handle: *mut c_void, exit_code: *mut u32) -> i32;
+        fn CloseHandle(h: *mut c_void) -> i32;
+    }
+
+    let joined_params = args
+        .iter()
+        .map(|a| quote_windows_arg(a))
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    let verb: Vec<u16> = "runas\0".encode_utf16().collect();
+    let file: Vec<u16> = exe
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let params_w: Vec<u16> = joined_params
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let dir: Vec<u16> = exe
+        .parent()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+
+    let mut sei = ShellExecuteInfoW {
+        cb_size: std::mem::size_of::<ShellExecuteInfoW>() as u32,
+        f_mask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI,
+        hwnd: std::ptr::null_mut(),
+        lp_verb: verb.as_ptr(),
+        lp_file: file.as_ptr(),
+        lp_parameters: params_w.as_ptr(),
+        lp_directory: if dir.len() > 1 {
+            dir.as_ptr()
+        } else {
+            std::ptr::null()
+        },
+        n_show: SW_HIDE,
+        h_inst_app: std::ptr::null_mut(),
+        lp_id_list: std::ptr::null_mut(),
+        lp_class: std::ptr::null(),
+        hkey_class: std::ptr::null_mut(),
+        dw_hot_key: 0,
+        h_icon_or_monitor: std::ptr::null_mut(),
+        h_process: std::ptr::null_mut(),
+    };
+
+    unsafe {
+        if ShellExecuteExW(&mut sei) == 0 {
+            let err = GetLastError();
+            if err == 1223 {
+                anyhow::bail!("UAC prompt declined");
+            }
+            anyhow::bail!("Elevated launch failed (Win32 error {err})");
+        }
+        if sei.h_process.is_null() {
+            return Ok(0);
+        }
+        let wait_res = WaitForSingleObject(sei.h_process, timeout_ms);
+        let mut exit_code: u32 = 0;
+        let got_code = GetExitCodeProcess(sei.h_process, &mut exit_code) != 0;
+        CloseHandle(sei.h_process);
+        if wait_res != WAIT_OBJECT_0 {
+            anyhow::bail!("Elevated helper timed out waiting for completion");
+        }
+        if !got_code {
+            anyhow::bail!("Could not read exit code from elevated helper");
+        }
+        Ok(exit_code)
+    }
+}
+
+#[cfg(not(windows))]
+pub fn run_elevated_and_wait(_exe: &Path, _args: &[String], _timeout_ms: u32) -> Result<u32> {
+    anyhow::bail!("Elevated UAC execution is only available on Windows")
+}
+
 /// 1-click elevated helper that adds the current Windows user to `Performance Log Users` so future
 /// PresentMon captures run silently without UAC prompts (requires signing out & back into Windows).
 #[cfg(windows)]
@@ -844,23 +1003,29 @@ pub async fn stop_presentmon_capture(
     session: ActivePresentMonSession,
     max_wait_ms: u64,
 ) -> Option<PathBuf> {
-    if session.elevated_uac {
-        #[cfg(windows)]
-        {
-            let _ = spawn_elevated_hidden(&session.binary_path, "--terminate_existing");
+    let already_exited = session
+        .pid
+        .is_some_and(|pid| !is_process_running(pid));
+
+    if !already_exited {
+        if session.elevated_uac {
+            #[cfg(windows)]
+            {
+                let _ = spawn_elevated_hidden(&session.binary_path, "--terminate_existing");
+            }
+        } else {
+            let mut stop_cmd = tokio::process::Command::new(&session.binary_path);
+            stop_cmd
+                .arg("--terminate_existing")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            #[cfg(windows)]
+            {
+                stop_cmd.creation_flags(0x0800_0000);
+            }
+            let _ = tokio::time::timeout(Duration::from_secs(2), stop_cmd.status()).await;
         }
-    } else {
-        let mut stop_cmd = tokio::process::Command::new(&session.binary_path);
-        stop_cmd
-            .arg("--terminate_existing")
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        #[cfg(windows)]
-        {
-            stop_cmd.creation_flags(0x0800_0000);
-        }
-        let _ = tokio::time::timeout(Duration::from_secs(2), stop_cmd.status()).await;
     }
 
     let deadline = Instant::now() + Duration::from_millis(max_wait_ms);
@@ -1073,5 +1238,15 @@ mod tests {
         let cli_exe = cli_dir.join("PresentMon.exe");
         write_minimal_pe_with_subsystem(&cli_exe, 3);
         assert!(is_valid_presentmon_console_binary(&cli_exe));
+
+        // 6. Versioned standalone PresentMon-2.6.0-x64.exe (CUI) IS discovered, GUI rejected
+        let ver_dir = tmp.path().join("versioned_cli");
+        std::fs::create_dir_all(&ver_dir).unwrap();
+        let ver_exe = ver_dir.join("PresentMon-2.6.0-x64.exe");
+        write_minimal_pe_with_subsystem(&ver_exe, 3);
+        assert_eq!(find_versioned_presentmon_in_dir(&ver_dir), Some(ver_exe.clone()));
+
+        write_minimal_pe_with_subsystem(&ver_exe, 2);
+        assert_eq!(find_versioned_presentmon_in_dir(&ver_dir), None);
     }
 }

@@ -48,6 +48,7 @@ export interface LaunchSettings {
   ray_tracing: boolean;
   ray_tracing_mode?: "off" | "sw" | "hw" | string;
   fullscreen: boolean;
+  hdr?: boolean;
   stats_overlay: boolean;
   fps_limit: number;
   preload_before_launch: boolean;
@@ -130,6 +131,7 @@ export interface LauncherConfig {
   tester_show_name_default?: boolean;
   tester_application_id?: number | null;
   hide_prerelease_warning?: boolean;
+  nv_shader_heap_applied_exe?: string | null;
 }
 
 export type CheckStatus = "ok" | "warning" | "missing" | "corrupt" | "optional";

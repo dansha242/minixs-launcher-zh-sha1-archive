@@ -811,7 +811,7 @@ export function TesterFeedbackView({
         <div>
           <h1 className="view-title">QA &amp; Feedback</h1>
           <p className="view-sub">
-            Live issues, fixes, and suggestions tracked with MiniVI&apos;s selected testers.
+            Live issues, fixes, and suggestions tracked with MiniXS&apos;s selected testers.
           </p>
         </div>
       </div>
@@ -971,7 +971,7 @@ export function TesterFeedbackView({
                 </div>
                 <p className="qa-access-guest-sub">
                   Everyone can follow live issues and developer updates below. Enter your invite key
-                  or apply to help test MiniVI v2.0 builds across different GPUs.
+                  or apply to help test MiniXS v2.0 builds across different GPUs.
                 </p>
               </div>
               <div className="qa-guest-tabs" role="tablist" aria-label="Tester access options">
@@ -1039,7 +1039,7 @@ export function TesterFeedbackView({
                     </span>
                   </div>
                   <p className="qa-apply-confirmed-sub">
-                    Thanks for applying! Your application is in review. Once approved, MiniVI
+                    Thanks for applying! Your application is in review. Once approved, MiniXS
                     Launcher will automatically claim and activate your invite key the next time you
                     open the launcher or this tab — no DM needed. You can also paste a key manually
                     under <strong>Enter Invite Key</strong> above.
@@ -1147,8 +1147,8 @@ export function TesterFeedbackView({
                 </div>
 
                 <div className="qa-apply-bool-row">
-                  <span className="qa-field-label">Have you ever run MiniVI before?</span>
-                  <div className="qa-yesno-group" role="radiogroup" aria-label="Have you ever run MiniVI before?">
+                  <span className="qa-field-label">Have you ever run MiniXS / MiniVI before?</span>
+                  <div className="qa-yesno-group" role="radiogroup" aria-label="Have you ever run MiniXS / MiniVI before?">
                     <button
                       type="button"
                       role="radio"
@@ -1185,7 +1185,7 @@ export function TesterFeedbackView({
                     maxLength={1500}
                     required
                     disabled={submittingApplication}
-                    placeholder="Share your testing experience, what hardware/scenarios you can test, and how you can help evaluate MiniVI v2.0..."
+                    placeholder="Share your testing experience, what hardware/scenarios you can test, and how you can help evaluate MiniXS v2.0..."
                     value={applyReason}
                     onChange={(e) => {
                       setApplyReason(e.target.value);

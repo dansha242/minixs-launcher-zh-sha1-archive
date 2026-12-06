@@ -811,17 +811,78 @@ pub fn extract_crash_diagnostics(
         );
     }
 
-    // 8. PSO / Pipeline State Creation Failure
-    if lower.contains("creategraphicspipelinestate")
-        || lower.contains("createcomputepipelinestate")
-        || lower.contains("createstateobject")
-        || (lower.contains("pso") && (lower.contains("fail") || lower.contains("error")))
-    {
-        let stage = if lower.contains("createcomputepipelinestate") || lower.contains("compute") {
+    // 8. PSO / Pipeline State Creation Failure (line-by-line so benign `LARP_HW_RT=0` RT-shader
+    //    warnings or INFO/WARN lines never falsely tag a run as `pso_fail:compute`)
+    let hw_rt_disabled = lower.contains("larp_hw_rt=0")
+        || lower.contains("victory_hw_rt=0")
+        || lower.contains("hw_rt=0");
+    if let Some(pso_line) = combined.lines().find(|line| {
+        let l = line.trim().to_ascii_lowercase();
+        if l.is_empty() {
+            return false;
+        }
+        let is_fatal_marker = l.contains("fatal") || l.contains("panicked at");
+        let is_non_error_level = l.contains(" warn ")
+            || l.starts_with("warn")
+            || l.contains("[warn]")
+            || l.contains(" info ")
+            || l.starts_with("info")
+            || l.contains("[info]")
+            || l.contains(" debug ")
+            || l.starts_with("debug")
+            || l.contains(" trace ")
+            || l.starts_with("trace");
+        if is_non_error_level && !is_fatal_marker {
+            return false;
+        }
+        // Skip benign non-fatal / fallback / skipped shader lines (e.g. RT shaders skipped on LARP_HW_RT=0)
+        if !is_fatal_marker
+            && (l.contains("non-fatal")
+                || l.contains("nonfatal")
+                || l.contains("continuing without")
+                || l.contains("skipping ")
+                || l.contains("skipped")
+                || l.contains("falling back")
+                || l.contains("dropped per frame"))
+        {
+            return false;
+        }
+        if hw_rt_disabled
+            && !is_fatal_marker
+            && (l.contains("ray")
+                || l.contains("rtpso")
+                || l.contains("tlas")
+                || l.contains("blas")
+                || l.contains("dxr")
+                || l.contains("rtgi")
+                || l.contains("acceleration")
+                || l.contains("rt_")
+                || l.contains(" rt "))
+        {
+            return false;
+        }
+        let mentions_pso_api = l.contains("creategraphicspipelinestate")
+            || l.contains("createcomputepipelinestate")
+            || l.contains("createstateobject")
+            || l.contains("pso");
+        let has_failure = l.contains("fail")
+            || l.contains("error")
+            || l.contains("fatal")
+            || l.contains("panic")
+            || l.contains("0x8")
+            || l.contains("e_invalidarg")
+            || l.contains("e_fail");
+        mentions_pso_api && has_failure
+    }) {
+        let pl = pso_line.to_ascii_lowercase();
+        let stage = if pl.contains("createcomputepipelinestate") || pl.contains("compute") {
             "compute"
-        } else if lower.contains("createstateobject") || lower.contains("raytracing") || lower.contains("rtpso") {
+        } else if pl.contains("createstateobject")
+            || pl.contains("raytracing")
+            || pl.contains("rtpso")
+        {
             "raytracing"
-        } else if lower.contains("creategraphicspipelinestate") || lower.contains("graphics") {
+        } else if pl.contains("creategraphicspipelinestate") || pl.contains("graphics") {
             "graphics"
         } else {
             "pipeline"
@@ -4948,5 +5009,56 @@ INFO larp_gpu::host: the texture queue's room: 5315 MB in use - 120 MB free (90.
         );
         assert_eq!(fallback_metrics.peak_ws_mb, Some(9800));
         assert_eq!(fallback_metrics.peak_ram_mb, Some(9800));
+    }
+
+    #[test]
+    fn benign_larp_hw_rt_off_warnings_never_classify_as_pso_fail_compute() {
+        let benign_rt_off_log = "\
+# version=v2.0.0 console=series-x build=release switches: LARP_HW_RT=0
+WARN larp_gpu::rt: CreateComputePipelineState skipped for raytracing RTGI shader when LARP_HW_RT=0
+INFO larp_gpu::host: compute queue ready
+INFO larp_gpu::host: 31.2 fps, 32.0 ms/frame, 6400 draws/frame
+";
+        let (kind, sig) = extract_crash_diagnostics(
+            None,
+            Some(benign_rt_off_log),
+            None,
+            Some(1),
+            0,
+            0,
+        );
+        assert_ne!(kind, "pso_fail", "benign LARP_HW_RT=0 warning must not classify as pso_fail");
+        assert_ne!(sig, "pso_fail:compute");
+
+        // Even an unprefixed RT-shader warning line with LARP_HW_RT=0 must not trigger pso_fail:compute
+        let unprefixed_rt_log = "\
+# switches: LARP_HW_RT=0
+larp_gpu: CreateComputePipelineState failed for RTGI rayquery shader (continuing without RT)
+";
+        let (kind2, sig2) = extract_crash_diagnostics(
+            None,
+            Some(unprefixed_rt_log),
+            None,
+            Some(1),
+            0,
+            0,
+        );
+        assert_ne!(kind2, "pso_fail");
+        assert_ne!(sig2, "pso_fail:compute");
+
+        // Real fatal compute PSO failure MUST still classify accurately
+        let real_compute_pso_crash = "\
+INFO larp_gpu::host: starting
+ERROR larp_gpu::pipeline: CreateComputePipelineState failed with 0x80070057 for skinning PSO
+";
+        let (kind3, sig3) = extract_crash_diagnostics(
+            None,
+            Some(real_compute_pso_crash),
+            None,
+            Some(1),
+            0,
+            0,
+        );
+        assert_eq!((kind3.as_str(), sig3.as_str()), ("pso_fail", "pso_fail:compute"));
     }
 }

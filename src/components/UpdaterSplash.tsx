@@ -98,7 +98,7 @@ export function UpdaterSplashCard({
           </div>
         </div>
 
-        <h1 className="updater-title">MiniVI Launcher</h1>
+        <h1 className="updater-title">MiniXS Launcher</h1>
 
         {(currentVersion || targetVersion) && (
           <div className="updater-ver-pill mono">
@@ -153,7 +153,7 @@ export function UpdaterSplashCard({
       <div className="updater-footer">
         {footerNote ??
           (stage === "installing"
-            ? "MiniVI Launcher will close briefly and reopen in the foreground."
+            ? "MiniXS Launcher will close briefly and reopen in the foreground."
             : stage === "downloading" || stage === "verifying"
             ? "Please keep this window open — restarting automatically once verified."
             : "Checking for the latest launcher build...")}
@@ -294,7 +294,7 @@ export function StartupUpdaterWindow() {
       }
 
       setStage("ready");
-      setHeadline("Starting MiniVI Launcher...");
+      setHeadline("Starting MiniXS Launcher...");
       setDetail(
         updateInfo?.current_version
           ? `v${updateInfo.current_version} is up to date`

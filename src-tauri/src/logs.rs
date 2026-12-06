@@ -353,11 +353,11 @@ fn compute_median(samples: &mut [f64]) -> Option<f64> {
     Some((raw * 10.0).round() / 10.0)
 }
 
-/// Priority bucket for runtime log names per Androtim/MiniVI PR #286:
-/// 0 = `minivi-play-*.log` (primary), 1 = legacy `victory-play-*.log` / `victory-nvidia-play-*.log`, 2 = other `.log`.
+/// Priority bucket for runtime log names:
+/// 0 = `minixs-play-*.log` / `minivi-play-*.log` (primary), 1 = legacy `victory-play-*.log` / `victory-nvidia-play-*.log`, 2 = other `.log`.
 fn log_name_priority(name: &str) -> u8 {
     let lower = name.to_ascii_lowercase();
-    if lower.starts_with("minivi-play-") {
+    if lower.starts_with("minixs-play-") || lower.starts_with("minivi-play-") {
         0
     } else if lower.starts_with("victory-play-")
         || lower.starts_with("victory-nvidia-play-")

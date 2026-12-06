@@ -15,12 +15,12 @@ export interface ParsedWhatsNew {
 }
 
 const SKIP_SECTION_RE =
-  /^#{1,4}\s*(?:what['’]s\s+changed|changes|commits?|changelog|cli\s+usage|usage|checksums?|sha-?256|assets?|downloads?|build\s+info|new\s+contributors|minivi\s+launcher\s+for\s+windows|technical\s+details|install(?:ation)?)\b/i;
+  /^#{1,4}\s*(?:what['’]s\s+changed|changes|commits?|changelog|cli\s+usage|usage|checksums?|sha-?256|assets?|downloads?|build\s+info|new\s+contributors|(?:minixs|minivi)\s+launcher\s+for\s+windows|technical\s+details|install(?:ation)?)\b/i;
 
 const CURATED_HEADING_RE = /^#{1,4}\s*(?:what['’]s\s+new|highlights)\b/i;
 
 const BOILERPLATE_LINE_RE =
-  /(?:^|\b)(?:full\s+changelog|recommended\s+gui\s+launcher|portable\s*\(no\s+install\)|download\s+minivi-launcher|start\s+menu\s+shortcuts|sha-?256\s+checksum|minivi\.exe\.sha256|sha256sums\.txt|made\s+their\s+first\s+contribution)/i;
+  /(?:^|\b)(?:full\s+changelog|recommended\s+gui\s+launcher|portable\s*\(no\s+install\)|download\s+(?:minixs|minivi)-launcher|start\s+menu\s+shortcuts|sha-?256\s+checksum|(?:minixs|minivi)\.exe\.sha256|sha256sums\.txt|made\s+their\s+first\s+contribution)/i;
 
 const RAW_GIT_COMMIT_LINE_RE =
   /(?:\bby\s+@[a-z0-9_-]+\s+in\s+(?:https?:\/\/|#\d+)|^merge\s+(?:pull\s+request|branch)\b|^(?:chore|ci|build|deps|bump|refactor|style|test|feat|fix|perf|docs)\s*(?:\([^)]*\))?:)/i;
@@ -187,9 +187,8 @@ export function parseWhatsNewBullets(
 }
 
 export const FALLBACK_LAUNCHER_HIGHLIGHTS: string[] = [
-  "Hardware RT ON by default for MiniVI v2.0 builds on 8 GB+ RT GPUs: v2.0 relies on lightweight RTGI (~270 MB VRAM, 30+ fps on 8 GB RTX) for indirect lighting so interiors and nights look right out of the box, with a clear warning if you turn RT Off.",
-  "Fixed 125% / 150% Windows DPI scaling black L-border on screenshots: F12 and Capture Now now capture full physical monitor pixels (e.g. full 2560x1440 at 125% DPI) with zero right/bottom black bars.",
-  "Fixed PresentMon Command Line Parse Error for users with Intel PresentMon 2.x Desktop installed: ignores the PresentMon GUI app, prefers the standalone console binary, and resets the Recording indicator cleanly if PresentMon exits early.",
-  "Per-Run Log Analytics & Interactive Time-Series Charts + Run Compare: click any saved play log in Logs & Report (or View Charts on any Lab Run) for FPS/Frame Time, VRAM vs DXGI Budget & RAM, and CPU Prep / GPU / Copyback charts with hover tooltips.",
-  "Masked token copy controls in QA & Feedback: verified testers can re-copy their !verify command or invite token anytime from the header without ever exposing the token on screen.",
+  "MiniXS v2.0.0 ready: full MiniXS rebrand with seamless backward-compatible support for both MiniXS.exe (v2.0.0+) and legacy MiniVI.exe builds while preserving all existing settings, saves, and shader caches.",
+  "Setup & Preflight upgrades: 1-click Administrator Shader Heap Fix (2048 MB) for NVIDIA GPUs via UAC, Agility SDK < 1.620 update warning with 1-click Update (1.620+), and flattened game folder structure detection.",
+  "HDR Output toggle (LARP_HDR=1) in Settings for MiniXS v2.0 builds, plus a clearer first-launch pipeline warmup hint (~5–15 min once, ~25s on repeat launches).",
+  "Fixed PresentMon 2.x Desktop GUI popup & F9 stop reset, 125%/150% DPI screenshot black L-border, and false pso_fail:compute crash tags on clean LARP_HW_RT=0 runs.",
 ];

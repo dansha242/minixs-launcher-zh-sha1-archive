@@ -485,7 +485,7 @@ export function LabRunsView({
                       title={
                         isSent
                           ? "This run's anonymized log has already been shared"
-                          : "Send a redacted diagnostic log slice (max 190 KB, no usernames or paths) from this run to help improve MiniVI"
+                          : "Send a redacted diagnostic log slice (max 190 KB, no usernames or paths) from this run to help improve MiniXS"
                       }
                     >
                       {isSent ? (
@@ -544,7 +544,7 @@ export function LabRunsView({
               <section className="section-block">
                 <h3 className="section-heading">1 · What You Tested</h3>
                 <div className="flat-list">
-                  {renderField("build", "Build", "MiniVI", { copyValue: "MiniVI" })}
+                  {renderField("build", "Build", "MiniXS", { copyValue: "MiniXS" })}
                   {renderField("version", "Version (max 60 chars)", pw.version, {
                     copyValue: pw.version,
                     mono: true,
