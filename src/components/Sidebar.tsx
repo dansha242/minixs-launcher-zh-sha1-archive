@@ -1,5 +1,6 @@
 import {
   Download,
+  ExternalLink,
   FileText,
   FlaskConical,
   MessageSquarePlus,
@@ -8,8 +9,11 @@ import {
   RefreshCw,
   SlidersHorizontal,
   Sun,
+  Users,
   Wrench,
 } from "lucide-react";
+
+const FLUXER_COMMUNITY_URL = "https://fluxer.gg/o5Ugo5X2";
 import type {
   LauncherUpdateInfo,
   LauncherUpdateProgress,
@@ -36,6 +40,7 @@ interface SidebarProps {
   checkingUpdate: boolean;
   onCheckSelfUpdate: () => void;
   onInstallSelfUpdate: () => void;
+  onOpenExternalUrl: (url: string) => void;
 }
 
 export function Sidebar({
@@ -56,6 +61,7 @@ export function Sidebar({
   checkingUpdate,
   onCheckSelfUpdate,
   onInstallSelfUpdate,
+  onOpenExternalUrl,
 }: SidebarProps) {
   const missingCount = preflight.items.filter(
     (i) => i.status === "missing" || i.status === "corrupt"
@@ -241,7 +247,21 @@ export function Sidebar({
         </div>
       )}
 
-      <div className="rail-bottom">
+      <div className="rail-footer">
+        <button
+          type="button"
+          className="rail-community-btn"
+          onClick={() => onOpenExternalUrl(FLUXER_COMMUNITY_URL)}
+          title="Join the official MiniVI Fluxer community (https://fluxer.gg/o5Ugo5X2)"
+        >
+          <span className="rail-community-left">
+            <Users size={13} strokeWidth={1.85} />
+            <span>Community (Fluxer)</span>
+          </span>
+          <ExternalLink size={11} strokeWidth={1.85} className="rail-community-ext" />
+        </button>
+
+        <div className="rail-bottom">
         <button
           type="button"
           className="rail-online rail-online-btn mono"
@@ -274,6 +294,7 @@ export function Sidebar({
         >
           {theme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
         </button>
+        </div>
       </div>
     </aside>
   );

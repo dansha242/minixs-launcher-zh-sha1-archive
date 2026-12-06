@@ -96,6 +96,8 @@ interface PlayViewProps {
   onApplyForTester: () => void;
 }
 
+const FLUXER_COMMUNITY_URL = "https://fluxer.gg/o5Ugo5X2";
+
 function statusMeta(
   status: ProcessStatusPayload,
   ready: boolean
@@ -741,6 +743,15 @@ export function PlayView({
                   Apply to become a tester
                 </button>
               )}
+              <button
+                type="button"
+                className="btn"
+                onClick={() => onOpenExternalUrl(FLUXER_COMMUNITY_URL)}
+                title="Join the official MiniVI Fluxer community for live support, v2.0 updates, and bug discussion"
+              >
+                <ExternalLink size={12} />
+                <span>Join MiniVI on Fluxer</span>
+              </button>
               <button
                 type="button"
                 className="icon-btn"

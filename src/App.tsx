@@ -1239,6 +1239,7 @@ export default function App() {
           checkingUpdate={checkingUpdate}
           onCheckSelfUpdate={handleCheckSelfUpdate}
           onInstallSelfUpdate={handleInstallSelfUpdate}
+          onOpenExternalUrl={(url) => api.openExternalUrl(url).catch(() => {})}
         />
 
         <main className="viewport">
