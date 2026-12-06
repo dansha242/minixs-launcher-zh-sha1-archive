@@ -1,6 +1,10 @@
 {
-  "global_banner": null,
-  "recommended_minivi_tag": null,
+  "global_banner": {
+    "severity": "info",
+    "title": "MiniXS v2.0.0 is live — Help test on PortWatch Lab!",
+    "message": "MiniXS v2.0.0 is out now! Help benchmark MiniXS across GPUs — record a Lab Run in the Lab Runs tab and endorse/submit results for MiniXS on PortWatch Lab (portwatch-vi.xyz/lab)."
+  },
+  "recommended_minivi_tag": "v2.0.0",
   "recalled_builds": {},
   "recalled_shas": {},
   "launcher_warnings": {}
