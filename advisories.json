@@ -1,10 +1,12 @@
 {
   "global_banner": {
-    "severity": "warning",
+    "severity": "error",
+    "size": "hero",
+    "color": "red",
     "placement": "top",
-    "badge": "IMPORTANT · RT OFF REQUIRES SERIES S",
+    "badge": "CRITICAL · RT OFF REQUIRES SERIES S",
     "title": "Use Series S for RT Off (Series X requires HW RT On)",
-    "message": "Running Series X with RT Off causes white/blue overexposure. Switch Console Profile to Series S for RT Off / PortWatch Normal runs, or keep HW RT On for Series X. A fix for Series X RT Off is in progress!",
+    "message": "Running Series X with RT Off causes white/blue overexposure. Switch Console Profile to Series S for RT Off / PortWatch Normal runs, or keep HW RT On for Series X. A fix for Series X RT Off is being built right now!",
     "cta_label": "Open PortWatch Lab",
     "cta_url": "https://portwatch-vi.xyz/lab/",
     "secondary_tab": "lab"
