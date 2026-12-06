@@ -287,6 +287,12 @@ export interface AdvisoryBanner {
   severity: "info" | "warn" | "error" | string;
   title: string;
   message: string;
+  placement?: "top" | "inline" | string;
+  badge?: string;
+  cta_label?: string;
+  cta_url?: string;
+  secondary_label?: string;
+  secondary_tab?: NavTab | string;
 }
 
 export interface LauncherAdvisories {

@@ -21,30 +21,30 @@ use crate::runner::{
     check_self_update_allowed, ProcessLogLine, ProcessPhase, ProcessStatusPayload, SharedRunner,
 };
 
-pub const GITHUB_REPO_URL: &str = "https://github.com/Androtim/MiniVI.git";
-pub const GITHUB_RELEASES_API: &str = "https://api.github.com/repos/Androtim/MiniVI/releases";
-pub const GITHUB_RELEASES_ATOM: &str = "https://github.com/Androtim/MiniVI/releases.atom";
-pub const GITHUB_RELEASES_LATEST_WEB: &str = "https://github.com/Androtim/MiniVI/releases/latest";
-pub const GITHUB_RELEASES_DOWNLOAD_BASE: &str = "https://github.com/Androtim/MiniVI/releases/download";
+pub const GITHUB_REPO_URL: &str = "https://github.com/Androtim/MiniXS.git";
+pub const GITHUB_RELEASES_API: &str = "https://api.github.com/repos/Androtim/MiniXS/releases";
+pub const GITHUB_RELEASES_ATOM: &str = "https://github.com/Androtim/MiniXS/releases.atom";
+pub const GITHUB_RELEASES_LATEST_WEB: &str = "https://github.com/Androtim/MiniXS/releases/latest";
+pub const GITHUB_RELEASES_DOWNLOAD_BASE: &str = "https://github.com/Androtim/MiniXS/releases/download";
 /// Optional multi-host fallback release feeds (Forgejo/Codeberg REST Releases API or static `releases.json`)
 /// queried automatically if GitHub Releases returns HTTP 403/404/429/451 or is unreachable.
 pub const FALLBACK_RELEASE_FEEDS: &[&str] = &[];
 pub const GITHUB_COMMITS_API: &str =
-    "https://api.github.com/repos/Androtim/MiniVI/commits?per_page=10";
-pub const GITHUB_COMMITS_ATOM: &str = "https://github.com/Androtim/MiniVI/commits/main.atom";
+    "https://api.github.com/repos/Androtim/MiniXS/commits?per_page=10";
+pub const GITHUB_COMMITS_ATOM: &str = "https://github.com/Androtim/MiniXS/commits/main.atom";
 pub const LAUNCHER_LATEST_RELEASE_API: &str =
-    "https://api.github.com/repos/Androtim/MiniVI-Launcher/releases/latest";
+    "https://api.github.com/repos/Androtim/MiniXS-Launcher/releases/latest";
 pub const LAUNCHER_RELEASES_ATOM: &str =
-    "https://github.com/Androtim/MiniVI-Launcher/releases.atom";
+    "https://github.com/Androtim/MiniXS-Launcher/releases.atom";
 pub const LAUNCHER_RELEASES_LATEST_WEB: &str =
-    "https://github.com/Androtim/MiniVI-Launcher/releases/latest";
+    "https://github.com/Androtim/MiniXS-Launcher/releases/latest";
 pub const LAUNCHER_RELEASES_DOWNLOAD_BASE: &str =
-    "https://github.com/Androtim/MiniVI-Launcher/releases/download";
+    "https://github.com/Androtim/MiniXS-Launcher/releases/download";
 /// Remote live advisories JSON hosted on `raw.githubusercontent.com` (zero GitHub API rate limit).
-/// Editing `advisories.json` on `main` broadcasts build recalls / warnings to all users without
-/// shipping a launcher update.
+/// Editing `advisories.json` on `main` broadcasts build recalls / warnings / top hero overrides
+/// to all users without shipping a launcher update.
 pub const ADVISORIES_RAW_URL: &str =
-    "https://raw.githubusercontent.com/Androtim/MiniVI-Launcher/main/advisories.json";
+    "https://raw.githubusercontent.com/Androtim/MiniXS-Launcher/main/advisories.json";
 pub const LAUNCHER_VERSION: &str = env!("CARGO_PKG_VERSION");
 const USER_AGENT: &str = concat!("MiniVI-Launcher/", env!("CARGO_PKG_VERSION"));
 /// Default cache TTL for GitHub API & Atom feeds (5 minutes) so tab switches don't burn quota.
@@ -183,7 +183,20 @@ pub struct AdvisoryBanner {
     pub severity: String, // "info" | "warn" | "error"
     #[serde(default)]
     pub title: String,
+    #[serde(default)]
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<String>, // "top" | "inline"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cta_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cta_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secondary_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secondary_tab: Option<String>,
 }
 
 fn default_advisory_severity() -> String {
@@ -897,7 +910,7 @@ pub fn build_minivi_release_from_tag(
         published_at: published_at.unwrap_or_default(),
         html_url: html_url
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| format!("https://github.com/Androtim/MiniVI/releases/tag/{clean_tag}")),
+            .unwrap_or_else(|| format!("https://github.com/Androtim/MiniXS/releases/tag/{clean_tag}")),
         prerelease: looks_prerelease,
         warning,
         exe_asset: Some(ReleaseAssetInfo {
@@ -1007,7 +1020,7 @@ pub fn parse_github_commits_atom(xml: &str) -> Vec<SourceCommitInfo> {
             .map(|s| unescape_xml_entities(s.trim()))
             .unwrap_or_default();
         let html_url = if href.is_empty() {
-            format!("https://github.com/Androtim/MiniVI/commit/{sha}")
+            format!("https://github.com/Androtim/MiniXS/commit/{sha}")
         } else {
             href
         };
@@ -2576,7 +2589,7 @@ pub async fn sync_and_build_from_source(
             emit_progress(
                 "syncing",
                 20.0,
-                "Pulling latest commits from Androtim/MiniVI...".to_owned(),
+                "Pulling latest commits from Androtim/MiniXS...".to_owned(),
             );
             let mut pull = Command::new("git");
             pull.args(["-C"]).arg(&src_dir).args(["pull", "--ff-only"]);
@@ -2585,7 +2598,7 @@ pub async fn sync_and_build_from_source(
             emit_progress(
                 "syncing",
                 15.0,
-                "Cloning Androtim/MiniVI source repository...".to_owned(),
+                "Cloning Androtim/MiniXS source repository...".to_owned(),
             );
             let mut clone = Command::new("git");
             clone
@@ -3322,11 +3335,11 @@ mod tests {
         assert_eq!(releases[0].name, "MiniVI v2026.12.02 & Hotfix");
         assert_eq!(
             releases[0].exe_asset.as_ref().unwrap().download_url,
-            "https://github.com/Androtim/MiniVI/releases/download/v2026.12.02/MiniVI.exe"
+            "https://github.com/Androtim/MiniXS/releases/download/v2026.12.02/MiniVI.exe"
         );
         assert_eq!(
             releases[0].sha256_asset.as_ref().unwrap().download_url,
-            "https://github.com/Androtim/MiniVI/releases/download/v2026.12.02/MiniVI.exe.sha256"
+            "https://github.com/Androtim/MiniXS/releases/download/v2026.12.02/MiniVI.exe.sha256"
         );
 
         let commits_atom = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -3359,11 +3372,11 @@ mod tests {
         assert!(upd.can_auto_update);
         assert_eq!(
             upd.setup_download_url.as_deref(),
-            Some("https://github.com/Androtim/MiniVI-Launcher/releases/download/v9.9.9/MiniVI-Launcher-setup.exe")
+            Some("https://github.com/Androtim/MiniXS-Launcher/releases/download/v9.9.9/MiniVI-Launcher-setup.exe")
         );
         assert_eq!(
             upd.checksums_url.as_deref(),
-            Some("https://github.com/Androtim/MiniVI-Launcher/releases/download/v9.9.9/SHA256SUMS.txt")
+            Some("https://github.com/Androtim/MiniXS-Launcher/releases/download/v9.9.9/SHA256SUMS.txt")
         );
     }
 
@@ -3608,25 +3621,25 @@ mod tests {
             req
         };
 
-        // 1. Live `api.github.com/repos/Androtim/MiniVI/releases`
+        // 1. Live `api.github.com/repos/Androtim/MiniXS/releases`
         let minivi_api_resp = get_with_optional_auth(
             GITHUB_RELEASES_API,
             "application/vnd.github+json",
         )
         .send()
         .await
-        .expect("GET MiniVI releases API");
+        .expect("GET MiniXS releases API");
         assert!(
             minivi_api_resp.status().is_success(),
-            "MiniVI releases API returned {}",
+            "MiniXS releases API returned {}",
             minivi_api_resp.status()
         );
-        let minivi_api_body = minivi_api_resp.text().await.expect("read MiniVI releases body");
+        let minivi_api_body = minivi_api_resp.text().await.expect("read MiniXS releases body");
         let minivi_releases =
-            parse_releases_feed(&minivi_api_body).expect("parse live MiniVI releases JSON");
+            parse_releases_feed(&minivi_api_body).expect("parse live MiniXS releases JSON");
         assert!(
             !minivi_releases.is_empty(),
-            "expected at least one v* release on Androtim/MiniVI"
+            "expected at least one v* release on Androtim/MiniXS"
         );
         if let Some(stable) = minivi_releases.iter().find(|r| !r.prerelease && r.warning.is_none()) {
             let rec = select_recommended_release(&minivi_releases)
@@ -3645,26 +3658,26 @@ mod tests {
         let first_exe = minivi_releases
             .iter()
             .find_map(|r| r.exe_asset.as_ref())
-            .expect("expected MiniVI.exe asset on live release");
+            .expect("expected MiniXS.exe or MiniVI.exe asset on live release");
         assert!(
             first_exe
                 .download_url
-                .starts_with("https://github.com/Androtim/MiniVI/releases/download/"),
-            "unexpected MiniVI.exe download URL: {}",
+                .starts_with("https://github.com/Androtim/MiniXS/releases/download/"),
+            "unexpected runtime exe download URL: {}",
             first_exe.download_url
         );
 
-        // 2. Live `api.github.com/repos/Androtim/MiniVI-Launcher/releases/latest`
+        // 2. Live `api.github.com/repos/Androtim/MiniXS-Launcher/releases/latest`
         let launcher_api_resp = get_with_optional_auth(
             LAUNCHER_LATEST_RELEASE_API,
             "application/vnd.github+json",
         )
         .send()
         .await
-        .expect("GET MiniVI-Launcher latest release API");
+        .expect("GET MiniXS-Launcher latest release API");
         assert!(
             launcher_api_resp.status().is_success(),
-            "MiniVI-Launcher latest API returned {}",
+            "MiniXS-Launcher latest API returned {}",
             launcher_api_resp.status()
         );
         let launcher_api_body = launcher_api_resp
@@ -3672,7 +3685,7 @@ mod tests {
             .await
             .expect("read launcher latest body");
         let launcher_rel: GhLatestRelease = serde_json::from_str(&launcher_api_body)
-            .expect("parse live MiniVI-Launcher latest JSON");
+            .expect("parse live MiniXS-Launcher latest JSON");
         let setup_url = launcher_rel
             .assets
             .iter()
@@ -3680,7 +3693,7 @@ mod tests {
             .and_then(GhAsset::resolved_download_url)
             .expect("expected MiniVI-Launcher-setup.exe download URL");
         assert!(
-            setup_url.starts_with("https://github.com/Androtim/MiniVI-Launcher/releases/download/"),
+            setup_url.starts_with("https://github.com/Androtim/MiniXS-Launcher/releases/download/"),
             "unexpected setup URL: {setup_url}"
         );
 
@@ -3696,13 +3709,13 @@ mod tests {
             "check_launcher_update missing valid HTTPS setup URL: {update_info:?}"
         );
 
-        // 3. Live `https://github.com/Androtim/MiniVI/releases.atom`
+        // 3. Live `https://github.com/Androtim/MiniXS/releases.atom`
         let releases_atom_resp = client
             .get(GITHUB_RELEASES_ATOM)
             .header("Accept", "application/atom+xml, application/xml")
             .send()
             .await
-            .expect("GET MiniVI releases.atom");
+            .expect("GET MiniXS releases.atom");
         assert!(
             releases_atom_resp.status().is_success(),
             "releases.atom returned {}",
@@ -3720,17 +3733,17 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .download_url
-                .starts_with("https://github.com/Androtim/MiniVI/releases/download/"),
+                .starts_with("https://github.com/Androtim/MiniXS/releases/download/"),
             "unexpected Atom exe download URL"
         );
 
-        // 4. Live `https://github.com/Androtim/MiniVI/commits/main.atom`
+        // 4. Live `https://github.com/Androtim/MiniXS/commits/main.atom`
         let commits_atom_resp = client
             .get(GITHUB_COMMITS_ATOM)
             .header("Accept", "application/atom+xml, application/xml")
             .send()
             .await
-            .expect("GET MiniVI commits/main.atom");
+            .expect("GET MiniXS commits/main.atom");
         assert!(
             commits_atom_resp.status().is_success(),
             "commits/main.atom returned {}",
@@ -3755,7 +3768,7 @@ mod tests {
             web_upd
                 .setup_download_url
                 .as_deref()
-                .is_some_and(|u| u.starts_with("https://github.com/Androtim/MiniVI-Launcher/releases/download/"))
+                .is_some_and(|u| u.starts_with("https://github.com/Androtim/MiniXS-Launcher/releases/download/"))
         );
     }
 
@@ -4195,5 +4208,42 @@ mod tests {
         );
         assert!(script.contains(r"%LOCALAPPDATA%\MiniXS Launcher\minivi-launcher.exe"));
         assert!(script.contains(LEGACY_CLEANUP_ARG));
+    }
+
+    #[test]
+    fn advisories_json_supports_top_hero_banner_override_and_legacy_format() {
+        let rich = r#"{
+            "global_banner": {
+                "severity": "info",
+                "placement": "top",
+                "badge": "PORTWATCH LAB · SEASON 2",
+                "title": "Help benchmark MiniXS v2.0.1!",
+                "message": "Submit a 1+ min Lab Run on PortWatch Lab.",
+                "cta_label": "Open PortWatch Lab",
+                "cta_url": "https://portwatch-vi.xyz/lab/",
+                "secondary_tab": "lab"
+            }
+        }"#;
+        let parsed = parse_advisories_json(rich).unwrap();
+        let banner = parsed.global_banner.expect("global_banner present");
+        assert_eq!(banner.placement.as_deref(), Some("top"));
+        assert_eq!(banner.badge.as_deref(), Some("PORTWATCH LAB · SEASON 2"));
+        assert_eq!(banner.cta_label.as_deref(), Some("Open PortWatch Lab"));
+        assert_eq!(banner.cta_url.as_deref(), Some("https://portwatch-vi.xyz/lab/"));
+        assert_eq!(banner.secondary_tab.as_deref(), Some("lab"));
+
+        // Legacy advisories.json without optional hero fields still parses cleanly
+        let legacy = r#"{
+            "global_banner": {
+                "severity": "warn",
+                "title": "Heads up",
+                "message": "Legacy inline notice"
+            }
+        }"#;
+        let parsed_legacy = parse_advisories_json(legacy).unwrap();
+        let legacy_banner = parsed_legacy.global_banner.expect("legacy banner");
+        assert_eq!(legacy_banner.placement, None);
+        assert_eq!(legacy_banner.cta_url, None);
+        assert_eq!(legacy_banner.secondary_tab, None);
     }
 }

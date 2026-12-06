@@ -1,26 +1,29 @@
-# MiniVI Launcher
+# MiniXS Launcher
 
-A lightweight, beginner-friendly Windows desktop launcher for `Androtim/MiniVI` built with **Tauri v2**, **Rust**, and **React/TypeScript**.
+A lightweight, beginner-friendly Windows desktop launcher for [`Androtim/MiniXS`](https://github.com/Androtim/MiniXS) built with **Tauri v2**, **Rust**, and **React/TypeScript**.
 
-Aligned with the `MiniVI.exe` contract (`Androtim/MiniVI` PR #286): everyday testers can install verified `v*` GitHub Releases (or compile locally from source), launch with smart hardware-detected defaults, run built-in SDK/preload helpers, and export clean privacy-sanitized bug reports in one click.
+Everyday players and testers can install verified `v*` GitHub Releases (`MiniXS.exe` on v2.0.0+ with full backward compatibility for legacy `MiniVI.exe` builds), launch with smart hardware-detected defaults, run one-click SDK & shader warmup helpers, benchmark on **PortWatch Lab**, and export clean privacy-sanitized bug reports in one click.
 
 ## Features
 
-- **Play & Built-In `MiniVI.exe` Updater**
-  - Defaults to `MiniVI.exe` (keeping `victory.exe` only as a fallback for older local builds).
-  - **GitHub Releases (`Androtim/MiniVI`, tags `v*`):** Downloads `MiniVI.exe` and strictly verifies its SHA-256 digest against the accompanying `MiniVI.exe.sha256` asset before activating.
-  - **Source Builder & Local Exe Support:** Optionally clone/pull and compile `MiniVI.exe` locally from source, or pick any existing local executable.
-  - **Persistent Hardware Status Bar:** Real-time DXGI GPU adapter, dedicated VRAM tier (`<= 8 GB`, `10–12 GB`, `16 GB+`), system RAM, logical cores, and Windows build readout.
+- **Play & Built-In `MiniXS.exe` Updater**
+  - **GitHub Releases (`Androtim/MiniXS`, tags `v*`):** Downloads `MiniXS.exe` (v2.0.0+) or `MiniVI.exe` (legacy v1 builds) and strictly verifies its SHA-256 digest against the accompanying `.sha256` checksum asset before activating.
+  - **Source Builder & Local Exe Support:** Optionally clone/pull and compile locally from source, or pick any existing local executable without modifying your files.
+  - **Seamless Self-Updater & Live Advisories:** One-click SHA-256-verified Windows installer (`%LOCALAPPDATA%\MiniXS Launcher\`) and portable updates, automatic migration from legacy `MiniVI Launcher` installs, plus zero-update remote build advisories (`advisories.json`).
+  - **Persistent Hardware Status Bar:** Real-time DXGI GPU adapter, dedicated VRAM tier (`<= 8 GB`, `10–12 GB`, `16 GB+`), system RAM, logical cores, Windows build, and DirectX 12 Feature Level 12_2 / Mesh Shaders compatibility check.
 - **Guided Setup & Preflight Check**
-  - Read-only title folder/executable picker (auto-detecting from `MicrosoftGame.config` or any non-`MiniVI.exe` `.exe`) without ever copying or modifying title files.
-  - Uses `%LOCALAPPDATA%\victory` as the shared cache, saves, settings, and SDK directory.
-  - One-click wrappers around `MiniVI.exe preload`, `MiniVI.exe get-dlss`, `MiniVI.exe get-fsr`, `MiniVI.exe get-d3d12`, and optional `MiniVI.exe get-mfg`.
-- **Smart Auto-Settings & Tester Profiles**
-  - Automatically recommends defaults for NVIDIA / AMD / Intel GPUs and VRAM tiers without forcing 8 GB compromises onto 16 GB cards.
-  - Save, switch, and delete named profiles; supports `MiniVI.exe play` flags including `--series-s`, `--res 1440|1080to1440|4k`, `--dlss`, `--framegen`, `--fg-type`, `--fps`, plus D3D12 DRED breadcrumbs, log verbosity, GPU adapter selection, and custom `VICTORY_*` / `MINIVI_*` overrides.
-- **Console, Logs & One-Click Sanitized Bug Reports**
-  - Captures live session output and discovers `minivi-play-*.log` first inside `%LOCALAPPDATA%\victory` (with legacy `victory-play-*.log` as fallback).
-  - Full-viewport line-numbered console with severity/FPS filters, plain-English error diagnosis, automatic privacy & title-neutrality sanitization (`<USER>`, `<PC>`, `<TITLE_DIR>`), `.zip` report bundling, Markdown summary copy, and pre-filled GitHub issue links.
+  - Strictly read-only game folder/executable picker (auto-detecting from `MicrosoftGame.config` and validating that required subfolders such as `data\` remain intact) without ever copying or modifying title files.
+  - Preserves existing shared saves, shader caches, settings, and SDK directories (`%LOCALAPPDATA%\victory` and `%LOCALAPPDATA%\larp`).
+  - Auto-provisions DirectX 12 Agility SDK `1.620+` for MiniXS v2.0.0+ builds, flags outdated Agility SDKs (`< 1.620`), provides a 1-click Administrator **NVIDIA Shader Heap Fix (2048 MB)** (`nv-profile --mb 2048`), and wraps `get-dlss`, `get-fsr`, `get-d3d12`, `get-mfg`, and shader warmup helpers.
+- **Smart Auto-Settings & Profiles**
+  - Automatically recommends tuned defaults for NVIDIA, AMD RDNA 2/3/4, and Intel Arc GPUs across VRAM tiers (including DXR 1.1 Hardware Ray Tracing on v2.0.0+ for 8 GB+ RT GPUs).
+  - Manage built-in (`Auto-Detected Default`, `PortWatch Lab Report`, `PortWatch Lab Report (RT On)`) and custom profiles with clean per-launch flags: Console Profile (Series X / Series S), Resolution, DLSS/FSR, Frame Generation, 3-way Ray Tracing (`Off` / `Software RT` / `Hardware RT`), HDR10 (`LARP_HDR=1`), FPS cap, GPU Adapter selection, custom cache/save paths, and collapsible Advanced Controls (`LARP_PRELOAD_THREADS`, DRED, log verbosity, and `VICTORY_*` / `LARP_*` / `MINIVI_*` overrides).
+- **PortWatch Lab Runs & PresentMon Integration**
+  - One-click **Enable Silent PresentMon Capture (one-time)** adds your Windows account to `Performance Log Users` so Lab Runs capture clean frame-time CSVs without running the launcher as Administrator (with `F9` in-world toggle and CapFrameX `.json` support).
+  - Built-in `< 300 frames` / `< 60s` capture guard prevents accidentally submitting empty or incomplete CSVs, paired with a 1:1 PortWatch Lab report sheet, 1-click field copy, and DPI-aware `F12` 4K screenshot evidence capture.
+- **Run Analytics, Logs & Privacy-First Diagnostics**
+  - Interactive FPS, frame-time, VRAM, and RAM charts with side-by-side Run Compare across `minixs-play-*.log`, `minivi-play-*.log`, and `victory-play-*.log`.
+  - Full-viewport line-numbered console with plain-English crash/error diagnostics, automatic privacy & title-neutrality sanitization (`<USER>`, `<PC>`, `<TITLE_DIR>`), `.zip` report bundling, pre-filled GitHub issue links, optional QA & Feedback hub (`https://api.minixs.dev`), and strictly opt-in zero-PII presence/telemetry.
 
 ## Building From Source
 
@@ -35,8 +38,8 @@ npx tauri build
 
 ## Safe Testing
 
-Select `scripts\mock-victory.bat` via **Local Exe** to test launching, live log streaming, shader preload, simulated crashes (`MOCK_VICTORY_FAIL=1`), and `.zip` report bundling safely.
+Select `scripts\mock-victory.bat` via **Local Exe** to test launching, live log streaming, shader warmup, simulated crashes (`MOCK_VICTORY_FAIL=1`), and `.zip` report bundling safely.
 
 ## Non-Commercial & Rights-Holder Notice
 
-MiniVI-Launcher is a strictly non-commercial, open-source companion launcher (no donations, ads, or paid access) containing zero proprietary game files, binaries, assets, or decryption keys. If any rights holder has concerns or requests removal of any material, please contact minivi.landmine288@passmail.com and we will comply promptly and without dispute.
+MiniXS Launcher (`Androtim/MiniXS-Launcher`) is a strictly non-commercial, open-source companion launcher (no donations, ads, or paid access) containing zero proprietary game files, binaries, assets, or decryption keys. If any rights holder has concerns or requests removal of any material, please contact minivi.landmine288@passmail.com and we will comply promptly and without dispute.

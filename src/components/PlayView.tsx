@@ -12,7 +12,6 @@ import {
   FolderOpen,
   Info,
   Play,
-  ShieldCheck,
   Sparkles,
   Square,
   Trash2,
@@ -98,7 +97,40 @@ interface PlayViewProps {
   onSetHidePrereleaseWarning?: (hide: boolean) => void;
 }
 
-const FLUXER_COMMUNITY_URL = "https://fluxer.gg/uEV5HznW";
+const PORTWATCH_LAB_URL = "https://portwatch-vi.xyz/lab/";
+
+const VALID_NAV_TABS: readonly NavTab[] = [
+  "play",
+  "setup",
+  "settings",
+  "lab",
+  "logs",
+  "tester",
+];
+
+function resolveNavTab(raw?: string | null): NavTab | null {
+  const clean = (raw ?? "").trim().toLowerCase();
+  return (VALID_NAV_TABS as readonly string[]).includes(clean)
+    ? (clean as NavTab)
+    : null;
+}
+
+function defaultSecondaryTabLabel(tab: NavTab): string {
+  switch (tab) {
+    case "lab":
+      return "Open Lab Runs";
+    case "settings":
+      return "Open Settings";
+    case "setup":
+      return "Open Setup";
+    case "logs":
+      return "Open Logs";
+    case "tester":
+      return "Open QA & Feedback";
+    default:
+      return "Open Play";
+  }
+}
 
 function statusMeta(
   status: ProcessStatusPayload,
@@ -169,7 +201,7 @@ export function PlayView({
   onOpenWhatsNew,
   onDismissColdLaunchNotice,
   isVerifiedTester,
-  onApplyForTester,
+  onApplyForTester: _onApplyForTester,
   onSetHidePrereleaseWarning,
 }: PlayViewProps) {
   const [paneMode, setPaneMode] = useState<"releases" | "source">("releases");
@@ -712,112 +744,96 @@ export function PlayView({
         </div>
       )}
 
-      {/* MiniVI v2.0 Tester Recruitment Hero Card (Non-Testers) / Compact Early Access Bar (Testers) */}
-      {!dismissedV2Notice && (
-        <div className="v2-dev-notice-wrap">
-          {isVerifiedTester ? (
-            <section
-              className="v2-dev-notice-banner"
-              role="status"
-              aria-label="MiniXS v2.0 Early Access Active"
-            >
-              <div className="v2-dev-notice-main">
-                <div className="v2-dev-notice-head">
-                  <span className="v2-dev-notice-tag mono">
-                    <ShieldCheck size={12} strokeWidth={2} />
-                    <span>MINIXS V2.0 · EARLY ACCESS ACTIVE</span>
-                  </span>
-                  <strong className="v2-dev-notice-title">
-                    You have early access to MiniXS v2.0 pre-release builds in the version picker
-                    below.
-                  </strong>
-                </div>
-                <p className="v2-dev-notice-sub">
-                  Report bugs, crashes, or frame-pacing findings anytime in{" "}
-                  <strong>QA &amp; Feedback</strong>.
-                </p>
-              </div>
-              <div className="v2-dev-notice-actions">
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={() => onNavigate("tester")}
-                >
-                  Open QA &amp; Feedback
-                </button>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => onOpenExternalUrl(FLUXER_COMMUNITY_URL)}
-                  title="Join #testers on the official MiniXS Fluxer community"
-                >
-                  <ExternalLink size={12} />
-                  <span>Join #testers on Fluxer</span>
-                </button>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  onClick={() => setDismissedV2Notice(true)}
-                  title="Dismiss notice"
-                  aria-label="Dismiss MiniXS v2.0 early access notice"
-                >
-                  <X size={14} />
-                </button>
-              </div>
-            </section>
-          ) : (
+      {/* Top Purple Hero Banner — remotely overridable via advisories.json (`placement: "top"`) */}
+      {!dismissedV2Notice && (() => {
+        const remoteTop =
+          advisories?.global_banner?.placement === "top" &&
+          (advisories.global_banner.title?.trim() || advisories.global_banner.message?.trim())
+            ? advisories.global_banner
+            : null;
+
+        const heroBadge =
+          remoteTop?.badge?.trim() ||
+          (remoteTop ? "MINIXS · ANNOUNCEMENT" : "PORTWATCH LAB · HELP BENCHMARK MINIXS");
+        const heroHeadline = remoteTop
+          ? remoteTop.title?.trim() || remoteTop.message.trim()
+          : "MiniXS v2.0.0 is live! Help us climb the PortWatch leaderboard.";
+        const heroSubtitle = remoteTop
+          ? remoteTop.title?.trim()
+            ? remoteTop.message?.trim() || null
+            : null
+          : "Run a 1+ minute Lab Run and submit your results for MiniXS on PortWatch Lab so players can see real FPS, RAM & VRAM numbers on your GPU.";
+
+        const rawCtaUrl = remoteTop ? remoteTop.cta_url?.trim() || "" : PORTWATCH_LAB_URL;
+        const heroCtaUrl =
+          rawCtaUrl.startsWith("https://") || rawCtaUrl.startsWith("http://") ? rawCtaUrl : null;
+        const heroCtaLabel = remoteTop
+          ? remoteTop.cta_label?.trim() || (heroCtaUrl ? "Learn More" : null)
+          : "Open PortWatch Lab";
+
+        const heroSecondaryTab: NavTab | null = remoteTop
+          ? resolveNavTab(remoteTop.secondary_tab)
+          : "lab";
+        const heroSecondaryLabel = heroSecondaryTab
+          ? (remoteTop?.secondary_label?.trim() || defaultSecondaryTabLabel(heroSecondaryTab))
+          : null;
+
+        return (
+          <div className="v2-dev-notice-wrap">
             <section
               className="v2-hero-card"
               role="region"
-              aria-label="MiniXS v2.0 — Now Accepting Testers"
+              aria-label={heroHeadline}
             >
               <button
                 type="button"
                 className="icon-btn v2-hero-dismiss"
                 onClick={() => setDismissedV2Notice(true)}
-                title="Dismiss notice"
-                aria-label="Dismiss MiniXS v2.0 tester recruitment banner"
+                title="Dismiss banner"
+                aria-label="Dismiss top hero banner"
               >
                 <X size={15} />
               </button>
               <div className="v2-hero-body">
                 <span className="v2-hero-badge mono">
-                  <Sparkles size={13} strokeWidth={2.1} />
-                  <span>MINIXS V2.0 · NOW ACCEPTING TESTERS</span>
+                  {remoteTop ? (
+                    <Sparkles size={13} strokeWidth={2.1} />
+                  ) : (
+                    <FlaskConical size={13} strokeWidth={2.1} />
+                  )}
+                  <span>{heroBadge}</span>
                 </span>
-                <h2 className="v2-hero-headline">
-                  Help test MiniXS v2.0 — Early Access is open!
-                </h2>
-                <p className="v2-hero-subtitle">
-                  Featuring the new <strong className="mono">larp</strong> core, flat{" "}
-                  <strong>&lt;10 GB</strong> RAM leak fixes, smart VRAM auto-presets, 1st-class AMD
-                  RDNA 2/3/4 support, and async audio — while stable v1 stays untouched for everyone
-                  else.
-                </p>
-                <div className="v2-hero-actions">
-                  <button
-                    type="button"
-                    className="btn btn-primary v2-hero-cta-primary"
-                    onClick={onApplyForTester}
-                  >
-                    <Sparkles size={14} strokeWidth={2} />
-                    <span>Apply to Become a Tester</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="btn v2-hero-cta-secondary"
-                    onClick={() => onOpenExternalUrl(FLUXER_COMMUNITY_URL)}
-                    title="Join the official MiniXS Fluxer community for live support, v2.0 updates, and bug discussion"
-                  >
-                    <ExternalLink size={13} />
-                    <span>Join MiniXS on Fluxer</span>
-                  </button>
-                </div>
+                <h2 className="v2-hero-headline">{heroHeadline}</h2>
+                {heroSubtitle && <p className="v2-hero-subtitle">{heroSubtitle}</p>}
+                {(heroCtaUrl || heroSecondaryTab) && (
+                  <div className="v2-hero-actions">
+                    {heroCtaUrl && heroCtaLabel && (
+                      <button
+                        type="button"
+                        className="btn btn-primary v2-hero-cta-primary"
+                        onClick={() => onOpenExternalUrl(heroCtaUrl)}
+                      >
+                        <ExternalLink size={14} strokeWidth={2} />
+                        <span>{heroCtaLabel}</span>
+                      </button>
+                    )}
+                    {heroSecondaryTab && heroSecondaryLabel && (
+                      <button
+                        type="button"
+                        className="btn v2-hero-cta-secondary"
+                        onClick={() => onNavigate(heroSecondaryTab)}
+                      >
+                        <FlaskConical size={13} strokeWidth={1.9} />
+                        <span>{heroSecondaryLabel}</span>
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             </section>
-          )}
-        </div>
-      )}
+          </div>
+        );
+      })()}
 
       {/* Editorial Full-Bleed Launcher Cover */}
       <section className="play-cover">
@@ -1225,7 +1241,7 @@ export function PlayView({
         </div>
       )}
 
-      {advisories?.global_banner?.message && (
+      {advisories?.global_banner?.message && advisories.global_banner.placement !== "top" && (
         <div style={{ padding: "10px 24px 0" }}>
           <div
             className={`notice-strip ${
@@ -1642,7 +1658,7 @@ export function PlayView({
                     <div className="flat-row">
                       <div className="flat-row-main">
                         <span className="flat-row-title">
-                          No published v* releases yet on Androtim/MiniVI
+                          No published v* releases yet on Androtim/MiniXS
                         </span>
                         <span className="flat-row-sub">
                           Switch to Source to compile MiniXS.exe locally, or pick a local executable above.

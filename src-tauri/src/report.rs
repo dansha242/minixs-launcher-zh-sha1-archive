@@ -24,7 +24,7 @@ use crate::screenshots::{
     MAX_ZIP_SCREENSHOTS_BYTES,
 };
 
-pub const GITHUB_NEW_ISSUE_URL: &str = "https://github.com/Androtim/MiniVI/issues/new";
+pub const GITHUB_NEW_ISSUE_URL: &str = "https://github.com/Androtim/MiniXS/issues/new";
 
 /// Configurable public HTTPS report intake endpoint (e.g. a Cloudflare Worker / relay).
 /// Never embed webhook secrets or GitHub tokens in the launcher; overrideable in Settings.
@@ -393,7 +393,7 @@ pub fn generate_markdown_summary(input: &ReportInput<'_>, latest_victory_log: Op
     sanitize_text(&md, &input.sanitize_ctx)
 }
 
-/// Builds a pre-filled, title-neutral GitHub New Issue URL on `Androtim/MiniVI`.
+/// Builds a pre-filled, title-neutral GitHub New Issue URL on `Androtim/MiniXS`.
 pub fn build_github_issue_url(
     input: &ReportInput<'_>,
     sanitized_markdown: &str,
@@ -1018,7 +1018,7 @@ mod tests {
         assert!(result.included_files.contains(&"latest-victory.log".to_owned()));
         assert!(result
             .github_issue_url
-            .starts_with("https://github.com/Androtim/MiniVI/issues/new?title="));
+            .starts_with("https://github.com/Androtim/MiniXS/issues/new?title="));
         assert!(result
             .markdown_summary
             .contains("14.0 median / 12.1 min / 16.4 max across 3 windows"));

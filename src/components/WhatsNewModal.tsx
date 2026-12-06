@@ -60,13 +60,13 @@ export function WhatsNewModal({
     : `v${launcherVersion}`;
   const launcherReleaseUrl =
     latestLauncherRelease?.release_url ||
-    `https://github.com/Androtim/MiniVI-Launcher/releases/tag/v${launcherVersion}`;
+    `https://github.com/Androtim/MiniXS-Launcher/releases/tag/v${launcherVersion}`;
 
   const miniViParsed = parseWhatsNewBullets(latestMiniViRelease?.body, 6);
   const miniViTag = latestMiniViRelease?.tag_name ?? activeBuild?.version ?? null;
   const miniViDate = formatShortDate(latestMiniViRelease?.published_at);
   const miniViUrl =
-    latestMiniViRelease?.html_url || "https://github.com/Androtim/MiniVI/releases";
+    latestMiniViRelease?.html_url || "https://github.com/Androtim/MiniXS/releases";
 
   return (
     <div

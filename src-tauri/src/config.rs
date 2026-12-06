@@ -831,7 +831,7 @@ pub fn launcher_data_dir() -> PathBuf {
 }
 
 /// Returns the canonical shared MiniVI cache/saves/SDK/logs directory:
-/// `%LOCALAPPDATA%\victory` (respecting `VICTORY_HOME`), per Androtim/MiniVI PR #286.
+/// `%LOCALAPPDATA%\victory` (respecting `VICTORY_HOME`), per Androtim/MiniXS PR #286.
 pub fn victory_home_dir() -> PathBuf {
     if let Ok(home) = std::env::var("VICTORY_HOME") {
         if !home.trim().is_empty() {

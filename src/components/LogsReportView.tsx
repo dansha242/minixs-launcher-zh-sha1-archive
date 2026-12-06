@@ -694,7 +694,7 @@ export function LogsReportView({
                   type="button"
                   className={hasEndpoint ? "btn" : "btn btn-primary"}
                   onClick={onSubmitGithubIssue}
-                  title="Open a pre-filled GitHub issue on Androtim/MiniVI (attach your exported .zip)"
+                  title="Open a pre-filled GitHub issue on Androtim/MiniXS (attach your exported .zip)"
                 >
                   Open GitHub Issue
                 </button>
