@@ -13,7 +13,7 @@ import {
   Wrench,
 } from "lucide-react";
 
-const FLUXER_COMMUNITY_URL = "https://fluxer.gg/o5Ugo5X2";
+const FLUXER_COMMUNITY_URL = "https://fluxer.gg/uEV5HznW";
 import type {
   LauncherUpdateInfo,
   LauncherUpdateProgress,
@@ -252,7 +252,7 @@ export function Sidebar({
           type="button"
           className="rail-community-btn"
           onClick={() => onOpenExternalUrl(FLUXER_COMMUNITY_URL)}
-          title="Join the official MiniVI Fluxer community (https://fluxer.gg/o5Ugo5X2)"
+          title="Join the official MiniVI Fluxer community (https://fluxer.gg/uEV5HznW)"
         >
           <span className="rail-community-left">
             <Users size={13} strokeWidth={1.85} />

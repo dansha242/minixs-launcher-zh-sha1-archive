@@ -96,7 +96,7 @@ interface PlayViewProps {
   onApplyForTester: () => void;
 }
 
-const FLUXER_COMMUNITY_URL = "https://fluxer.gg/o5Ugo5X2";
+const FLUXER_COMMUNITY_URL = "https://fluxer.gg/uEV5HznW";
 
 function statusMeta(
   status: ProcessStatusPayload,
