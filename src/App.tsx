@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, Gamepad2, Keyboard, X } from "lucide-react";
+import {
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Gamepad2,
+  Keyboard,
+  X,
+} from "lucide-react";
 
 import { api } from "./api/tauri";
 import {
@@ -93,6 +102,13 @@ export default function App() {
 
   const [toast, setToast] = useState<{ message: string; tone: "info" | "error" } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const [claimedApproval, setClaimedApproval] = useState<{
+    key: string;
+    testerName: string;
+  } | null>(null);
+  const [copiedClaimKind, setCopiedClaimKind] = useState<"verify" | "key" | null>(null);
+  const claimInFlightRef = useRef(false);
+  const startupClaimCheckedRef = useRef(false);
   const [gameFolderError, setGameFolderError] = useState<string | null>(null);
   const [savingInputMode, setSavingInputMode] = useState(false);
 
@@ -586,6 +602,58 @@ export default function App() {
     setConsentPresence(false);
     setConsentTelemetry(false);
   }, [state]);
+
+  const checkAndAutoClaimTesterKey = useCallback(
+    async (opts?: { manual?: boolean }) => {
+      if (claimInFlightRef.current) return;
+      claimInFlightRef.current = true;
+      try {
+        const res = await api.claimTesterKey();
+        if (res.claim.ok && res.claim.claimed && res.claim.key && res.config) {
+          const testerName =
+            res.config.tester_name?.trim() || res.claim.tester_name?.trim() || "Tester";
+          setState((prev) => (prev ? { ...prev, config: res.config! } : prev));
+          setClaimedApproval({ key: res.claim.key, testerName });
+          setCopiedClaimKind(null);
+          refreshReleases();
+          showToast(`Approved! MiniVI v2.0 tester access activated for ${testerName}.`);
+        } else if (opts?.manual) {
+          const st = (res.claim.status || "").toLowerCase();
+          if (st === "pending") {
+            showToast("Application is still pending review — check back soon!");
+          } else if (st === "already_verified") {
+            showToast("Your tester key is already active.");
+          } else {
+            showToast("No approved tester key is ready to claim yet.");
+          }
+        }
+      } catch {
+        if (opts?.manual) {
+          showToast("Could not reach the tester approval server right now.", "error");
+        }
+      } finally {
+        claimInFlightRef.current = false;
+      }
+    },
+    [refreshReleases, showToast]
+  );
+
+  // Zero-DM tester auto-claim: check once on launcher startup if no tester key is saved yet.
+  useEffect(() => {
+    if (!state || startupClaimCheckedRef.current) return;
+    startupClaimCheckedRef.current = true;
+    if (!state.config.tester_key?.trim()) {
+      void checkAndAutoClaimTesterKey();
+    }
+  }, [state, checkAndAutoClaimTesterKey]);
+
+  // Also check on-demand when opening the QA & Feedback tab while no tester key is saved yet.
+  useEffect(() => {
+    if (activeTab !== "tester" || !state) return;
+    if (!state.config.tester_key?.trim()) {
+      void checkAndAutoClaimTesterKey();
+    }
+  }, [activeTab, state?.config.tester_key, checkAndAutoClaimTesterKey]);
 
   useEffect(() => {
     if (!state) return;
@@ -1249,6 +1317,80 @@ export default function App() {
         />
 
         <main className="viewport">
+          {claimedApproval && (
+            <div className="tester-claim-banner-wrap">
+              <div className="tester-claim-banner" role="status" aria-live="polite">
+                <div className="tester-claim-banner-main">
+                  <CheckCircle2 size={18} className="tester-claim-icon" />
+                  <div className="tester-claim-copy">
+                    <div className="tester-claim-title">
+                      <strong>
+                        You&apos;re approved! Welcome to MiniVI v2.0 Early Access,{" "}
+                        <span className="mono">{claimedApproval.testerName}</span>
+                      </strong>
+                      <span className="lab-badge ok">Key Activated</span>
+                    </div>
+                    <p className="tester-claim-sub">
+                      Your tester invite key was automatically saved and v2.0 pre-releases are now
+                      unlocked. DM <strong className="mono">MiniVI_Bot</strong> with{" "}
+                      <span className="mono">!verify &lt;key&gt;</span> to get your Discord/Fluxer
+                      tester role.
+                    </p>
+                  </div>
+                </div>
+                <div className="tester-claim-actions">
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => {
+                      navigator.clipboard
+                        .writeText(`!verify ${claimedApproval.key}`)
+                        .then(() => {
+                          setCopiedClaimKind("verify");
+                          showToast("Copied !verify command — paste it in a DM to MiniVI_Bot.");
+                        })
+                        .catch(() => {
+                          showToast("Could not copy to clipboard.", "error");
+                        });
+                    }}
+                  >
+                    {copiedClaimKind === "verify" ? <Check size={13} /> : <Copy size={13} />}
+                    <span>
+                      {copiedClaimKind === "verify" ? "Copied !verify" : "Copy !verify Command"}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      navigator.clipboard
+                        .writeText(claimedApproval.key)
+                        .then(() => {
+                          setCopiedClaimKind("key");
+                          showToast("Tester invite key copied to clipboard.");
+                        })
+                        .catch(() => {
+                          showToast("Could not copy key to clipboard.", "error");
+                        });
+                    }}
+                  >
+                    {copiedClaimKind === "key" ? <Check size={13} /> : <Copy size={13} />}
+                    <span>{copiedClaimKind === "key" ? "Copied Key" : "Copy Key"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title="Dismiss approval banner"
+                    aria-label="Dismiss approval banner"
+                    onClick={() => setClaimedApproval(null)}
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           {activeTab === "play" && (
             <PlayView
               hardware={state.hardware}
@@ -1727,9 +1869,11 @@ export default function App() {
                       : prev
                   );
                   showToast("Tester application submitted — pending review.");
+                  void checkAndAutoClaimTesterKey();
                 }
                 return res;
               }}
+              onCheckTesterClaim={() => checkAndAutoClaimTesterKey({ manual: true })}
               onSaveShowNameDefault={async (showName) => {
                 const config = await api.setTesterShowNameDefault(showName);
                 setState((prev) => (prev ? { ...prev, config } : prev));

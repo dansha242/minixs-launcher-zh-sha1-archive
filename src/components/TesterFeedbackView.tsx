@@ -55,6 +55,7 @@ interface TesterFeedbackViewProps {
   onClearTesterKey: () => Promise<void>;
   onUpdateTesterName: (name: string) => Promise<void>;
   onSubmitTesterApplication: (input: TesterApplicationInput) => Promise<TesterApplicationResult>;
+  onCheckTesterClaim?: () => Promise<void>;
   onSaveShowNameDefault: (showName: boolean) => Promise<void>;
   onFetchPublicFeed: () => Promise<PublicQaFeedResult>;
   onFetchMyReports: () => Promise<TesterMyReportsResult>;
@@ -238,6 +239,7 @@ export function TesterFeedbackView({
   onClearTesterKey,
   onUpdateTesterName,
   onSubmitTesterApplication,
+  onCheckTesterClaim,
   onSaveShowNameDefault,
   onFetchPublicFeed,
   onFetchMyReports,
@@ -829,11 +831,24 @@ export function TesterFeedbackView({
                     </span>
                   </div>
                   <p className="qa-apply-confirmed-sub">
-                    Thanks for applying! Your application is in review. If selected, the dev will
-                    reach out via your contact username with your{" "}
-                    <span className="mono">mvi_t_...</span> invite key — once you have it, switch to{" "}
-                    <strong>Enter Invite Key</strong> above.
+                    Thanks for applying! Your application is in review. Once approved, MiniVI
+                    Launcher will automatically claim and activate your invite key the next time you
+                    open the launcher or this tab — no DM needed. You can also paste a key manually
+                    under <strong>Enter Invite Key</strong> above.
                   </p>
+                  {onCheckTesterClaim && (
+                    <div style={{ marginTop: 8 }}>
+                      <button
+                        type="button"
+                        className="btn"
+                        style={{ height: 26, padding: "0 10px", fontSize: 11.5 }}
+                        onClick={() => void onCheckTesterClaim()}
+                      >
+                        <RefreshCw size={11} />
+                        <span>Check Approval Now</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
             ) : (

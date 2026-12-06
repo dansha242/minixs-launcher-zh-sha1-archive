@@ -39,6 +39,7 @@ import type {
   TelemetryPreview,
   TesterApplicationInput,
   TesterApplicationResult,
+  TesterClaimCommandResult,
   TesterFeedbackInput,
   TesterFeedbackSubmitResult,
   TesterMyReportsResult,
@@ -224,6 +225,7 @@ export const api = {
     invoke<LauncherConfig>("update_tester_name", { name }),
   submitTesterApplication: (input: TesterApplicationInput) =>
     invoke<TesterApplicationResult>("submit_tester_application", { input }),
+  claimTesterKey: () => invoke<TesterClaimCommandResult>("claim_tester_key"),
   fetchPublicQaFeed: () => invoke<PublicQaFeedResult>("fetch_public_qa_feed"),
   listFeedbackLogChoices: () => invoke<FeedbackLogChoice[]>("list_feedback_log_choices"),
   submitTesterFeedback: (input: TesterFeedbackInput) =>

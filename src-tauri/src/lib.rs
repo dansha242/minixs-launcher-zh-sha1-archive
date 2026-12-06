@@ -74,7 +74,7 @@ use crate::screenshots::{
 use crate::telemetry::{
     assemble_perf_log_source, build_perf_log_report_payload, build_telemetry_preview,
     build_tester_application_payload, build_tester_feedback_payload_with_selected,
-    canonical_perf_log_key, classify_exit_status, dispatch_telemetry_ping,
+    canonical_perf_log_key, claim_tester_key_remote, classify_exit_status, dispatch_telemetry_ping,
     ensure_telemetry_install_id, extract_crash_diagnostics, extract_lab_run_metadata,
     extract_selected_log_metadata, fetch_my_tester_reports_remote, fetch_online_count,
     fetch_public_qa_feed_remote, generate_uuid_v4, send_telemetry_ping,
@@ -82,7 +82,7 @@ use crate::telemetry::{
     update_tester_name_remote, upload_performance_log_report, verify_tester_key_remote,
     FeedbackLogChoice, PerfLogPromptCandidate, PublicQaFeedResult, SelectedRunMetadata,
     SharePerfLogResult, TelemetryEventKind, TelemetryPreview, TesterApplicationInput,
-    TesterApplicationResult, TesterFeedbackInput, TesterFeedbackSubmitResult,
+    TesterApplicationResult, TesterClaimResult, TesterFeedbackInput, TesterFeedbackSubmitResult,
     TesterMyReportsResult, TesterVerifyResult, ONLINE_POLL_INTERVAL_SECS,
     TELEMETRY_HEARTBEAT_INTERVAL_SECS,
 };
@@ -1988,6 +1988,93 @@ async fn submit_tester_application(
     Ok(res)
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct TesterClaimCommandResult {
+    claim: TesterClaimResult,
+    config: Option<LauncherConfig>,
+}
+
+#[tauri::command]
+async fn claim_tester_key(state: State<'_, AppState>) -> Result<TesterClaimCommandResult, String> {
+    let cfg_snapshot = {
+        let mut cfg = state.config.lock().await;
+        if cfg
+            .tester_key
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|k| !k.is_empty())
+        {
+            return Ok(TesterClaimCommandResult {
+                claim: TesterClaimResult {
+                    ok: true,
+                    status: "already_verified".to_owned(),
+                    claimed: false,
+                    key: None,
+                    tester_name: cfg.tester_name.clone(),
+                    role: None,
+                    error: None,
+                },
+                config: None,
+            });
+        }
+        if cfg.telemetry_install_id.trim().is_empty() {
+            ensure_telemetry_install_id(&mut cfg);
+            let _ = save_config_to(&config_file_path(), &cfg);
+        }
+        cfg.clone()
+    };
+
+    let mut claim = claim_tester_key_remote(&cfg_snapshot, env!("CARGO_PKG_VERSION"))
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+
+    if !(claim.ok && claim.claimed && claim.status.eq_ignore_ascii_case("approved")) {
+        return Ok(TesterClaimCommandResult {
+            claim,
+            config: None,
+        });
+    }
+    let Some(claimed_key) = claim.key.clone().filter(|k| !k.trim().is_empty()) else {
+        claim.claimed = false;
+        return Ok(TesterClaimCommandResult {
+            claim,
+            config: None,
+        });
+    };
+
+    // Best-effort verify so hardware metadata registers with the Worker and canonical tester_name/role
+    // populate even if /tester/claim only returned the key.
+    let verified = verify_tester_key_remote(
+        &cfg_snapshot,
+        &state.hardware,
+        env!("CARGO_PKG_VERSION"),
+        &claimed_key,
+    )
+    .await
+    .ok()
+    .filter(|v| v.ok);
+
+    let resolved_name = verified
+        .as_ref()
+        .and_then(|v| v.tester_name.clone())
+        .or_else(|| claim.tester_name.clone())
+        .unwrap_or_else(|| "Tester".to_owned());
+    if claim.role.is_none() {
+        claim.role = verified.as_ref().and_then(|v| v.role.clone());
+    }
+    claim.tester_name = Some(resolved_name.clone());
+
+    let mut cfg = state.config.lock().await;
+    cfg.tester_key = Some(claimed_key);
+    cfg.tester_name = Some(resolved_name);
+    save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+
+    Ok(TesterClaimCommandResult {
+        claim,
+        config: Some(cfg.clone()),
+    })
+}
+
 #[tauri::command]
 async fn fetch_public_qa_feed(state: State<'_, AppState>) -> Result<PublicQaFeedResult, String> {
     let cfg_snapshot = state.config.lock().await.clone();
@@ -2783,6 +2870,7 @@ pub fn run() {
             set_tester_show_name_default,
             update_tester_name,
             submit_tester_application,
+            claim_tester_key,
             fetch_public_qa_feed,
             list_feedback_log_choices,
             submit_tester_feedback,

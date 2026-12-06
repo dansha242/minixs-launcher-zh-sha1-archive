@@ -1439,6 +1439,7 @@ pub fn normalize_telemetry_base_url(endpoint: &str) -> Option<String> {
         .or_else(|| trimmed.strip_suffix("/tester/my-reports"))
         .or_else(|| trimmed.strip_suffix("/tester/profile"))
         .or_else(|| trimmed.strip_suffix("/tester/apply"))
+        .or_else(|| trimmed.strip_suffix("/tester/claim"))
         .or_else(|| trimmed.strip_suffix("/tester/public-feed"))
         .unwrap_or(trimmed);
     Some(base.trim_end_matches('/').to_owned())
@@ -2126,6 +2127,97 @@ pub struct TesterApplicationResult {
     pub id: Option<u64>,
     pub status: Option<String>,
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TesterClaimResult {
+    pub ok: bool,
+    pub status: String,
+    pub claimed: bool,
+    pub key: Option<String>,
+    pub tester_name: Option<String>,
+    pub role: Option<String>,
+    pub error: Option<String>,
+}
+
+pub fn parse_tester_claim_response(status_code: u16, body: &str) -> TesterClaimResult {
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(body) {
+        let ok = (200..300).contains(&status_code)
+            && v.get("ok").and_then(|b| b.as_bool()).unwrap_or(false);
+        let status = v
+            .get("status")
+            .and_then(|s| s.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(if ok { "pending" } else { "none" })
+            .to_owned();
+        let raw_claimed = v.get("claimed").and_then(|b| b.as_bool()).unwrap_or(false);
+        let raw_key = v
+            .get("key")
+            .and_then(|s| s.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let tester_name = v
+            .get("tester_name")
+            .and_then(|s| s.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let role = v
+            .get("role")
+            .and_then(|s| s.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+
+        let is_approved_claim = ok && raw_claimed && status.eq_ignore_ascii_case("approved") && raw_key.is_some();
+        if is_approved_claim {
+            return TesterClaimResult {
+                ok: true,
+                status,
+                claimed: true,
+                key: raw_key,
+                tester_name,
+                role,
+                error: None,
+            };
+        }
+
+        if ok {
+            return TesterClaimResult {
+                ok: true,
+                status,
+                claimed: false,
+                key: None,
+                tester_name,
+                role,
+                error: None,
+            };
+        }
+    }
+
+    if status_code == 404 {
+        return TesterClaimResult {
+            ok: false,
+            status: "none".to_owned(),
+            claimed: false,
+            key: None,
+            tester_name: None,
+            role: None,
+            error: None,
+        };
+    }
+
+    TesterClaimResult {
+        ok: false,
+        status: "error".to_owned(),
+        claimed: false,
+        key: None,
+        tester_name: None,
+        role: None,
+        error: Some(format_tester_api_error(status_code, body)),
+    }
 }
 
 /// Validates and builds the `POST /tester/apply` payload, automatically attaching non-sensitive
@@ -3081,6 +3173,44 @@ pub async fn submit_tester_application_remote(
     let status_code = resp.status().as_u16();
     let body = resp.text().await.unwrap_or_default();
     Ok(parse_tester_application_response(status_code, &body))
+}
+
+/// Calls `POST {base}/tester/claim` with `{ "install_id": "<uuid>" }` to check whether a
+/// previously submitted tester application has been approved and claim the issued invite key
+/// automatically without requiring a manual DM (10s timeout, strictly on-demand).
+pub async fn claim_tester_key_remote(
+    cfg: &LauncherConfig,
+    app_version: &str,
+) -> anyhow::Result<TesterClaimResult> {
+    let install_id = sanitize_telemetry_field(&cfg.telemetry_install_id, 64);
+    if install_id.is_empty() {
+        return Ok(TesterClaimResult {
+            ok: false,
+            status: "none".to_owned(),
+            claimed: false,
+            key: None,
+            tester_name: None,
+            role: None,
+            error: None,
+        });
+    }
+    let url = resolve_tester_endpoint_url(cfg, "tester/claim").ok_or_else(|| {
+        anyhow::anyhow!("Telemetry endpoint URL is not configured (must start with https://).")
+    })?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(TESTER_API_TIMEOUT_SECS))
+        .user_agent(format!("MiniVI-Launcher/{app_version}"))
+        .build()?;
+
+    let resp = client
+        .post(&url)
+        .json(&serde_json::json!({ "install_id": install_id }))
+        .send()
+        .await
+        .map_err(|e| anyhow::anyhow!("Could not reach tester claim server: {e}"))?;
+    let status_code = resp.status().as_u16();
+    let body = resp.text().await.unwrap_or_default();
+    Ok(parse_tester_claim_response(status_code, &body))
 }
 
 /// Calls `PATCH {base}/tester/profile` with header `X-Tester-Key` and `{ "tester_name": ... }`
@@ -4436,5 +4566,65 @@ mod tests {
             .as_deref()
             .unwrap_or("")
             .contains("reason must be at least 10 characters"));
+    }
+
+    #[test]
+    fn tester_claim_normalizes_endpoint_and_parses_approved_pending_and_edge_responses() {
+        // 1. Endpoint normalization strips /tester/claim cleanly
+        assert_eq!(
+            normalize_telemetry_base_url("https://api.minixs.dev/tester/claim/").as_deref(),
+            Some("https://api.minixs.dev")
+        );
+        let cfg = LauncherConfig::default();
+        assert_eq!(
+            resolve_tester_endpoint_url(&cfg, "tester/claim").as_deref(),
+            Some("https://api.minixs.dev/tester/claim")
+        );
+
+        // 2. Approved & claimed response returns key + tester metadata
+        let approved = parse_tester_claim_response(
+            200,
+            r#"{"ok":true,"status":"approved","claimed":true,"key":"mvi_t_ClaimedKey42","tester_name":"Ada","role":"tester"}"#,
+        );
+        assert!(approved.ok);
+        assert_eq!(approved.status, "approved");
+        assert!(approved.claimed);
+        assert_eq!(approved.key.as_deref(), Some("mvi_t_ClaimedKey42"));
+        assert_eq!(approved.tester_name.as_deref(), Some("Ada"));
+        assert_eq!(approved.role.as_deref(), Some("tester"));
+        assert!(approved.error.is_none());
+
+        // 3. Pending response does not claim or leak a key
+        let pending = parse_tester_claim_response(
+            200,
+            r#"{"ok":true,"status":"pending","claimed":false}"#,
+        );
+        assert!(pending.ok);
+        assert_eq!(pending.status, "pending");
+        assert!(!pending.claimed);
+        assert!(pending.key.is_none());
+
+        // 4. 404 / no application returns quiet non-error "none"
+        let missing = parse_tester_claim_response(404, r#"{"ok":false,"status":"none"}"#);
+        assert!(!missing.ok);
+        assert_eq!(missing.status, "none");
+        assert!(!missing.claimed);
+        assert!(missing.key.is_none());
+        assert!(missing.error.is_none());
+
+        // 5. Missing key or non-approved status cannot claim even if `claimed: true`
+        let missing_key = parse_tester_claim_response(
+            200,
+            r#"{"ok":true,"status":"approved","claimed":true,"key":"   "}"#,
+        );
+        assert!(!missing_key.claimed);
+        assert!(missing_key.key.is_none());
+
+        let unapproved = parse_tester_claim_response(
+            200,
+            r#"{"ok":true,"status":"pending","claimed":true,"key":"mvi_t_ShouldNotClaim"}"#,
+        );
+        assert!(!unapproved.claimed);
+        assert!(unapproved.key.is_none());
     }
 }

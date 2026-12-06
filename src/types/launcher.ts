@@ -683,4 +683,19 @@ export interface PublicQaFeedResult {
   error: string | null;
 }
 
+export interface TesterClaimResult {
+  ok: boolean;
+  status: string;
+  claimed: boolean;
+  key: string | null;
+  tester_name: string | null;
+  role: string | null;
+  error: string | null;
+}
+
+export interface TesterClaimCommandResult {
+  claim: TesterClaimResult;
+  config: LauncherConfig | null;
+}
+
 export type NavTab = "play" | "setup" | "settings" | "lab" | "logs" | "tester";

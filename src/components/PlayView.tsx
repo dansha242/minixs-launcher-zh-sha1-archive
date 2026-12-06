@@ -265,9 +265,17 @@ export function PlayView({
     return null;
   })();
 
+  const isTestPrereleaseTag = (tag?: string | null): boolean =>
+    Boolean(tag && /-test\.\d+/i.test(tag));
+
+  const isActiveTestPrerelease =
+    activeBuild != null &&
+    (isTestPrereleaseTag(activeBuild.version) || Boolean(installedActiveRelease?.prerelease));
+
   const activeBuildWarningText = activeShaWarning ?? installedActiveRelease?.warning ?? null;
   const isActiveBuildWarnedOrPrerelease =
     activeBuild != null &&
+    !(isVerifiedTester && isActiveTestPrerelease) &&
     (Boolean(activeBuildWarningText) || Boolean(installedActiveRelease?.prerelease));
 
   const launcherSelfWarning =
@@ -823,10 +831,15 @@ export function PlayView({
         </svg>
 
         <div className="cover-top">
-          <span className="cover-tag">
-            <span className={`dot ${st.dot}`} />
-            <span>{st.label}</span>
-          </span>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <span className="cover-tag">
+              <span className={`dot ${st.dot}`} />
+              <span>{st.label}</span>
+            </span>
+            {isVerifiedTester && isActiveTestPrerelease && (
+              <span className="lab-badge accent">Pre-release test build</span>
+            )}
+          </div>
           <button
             type="button"
             className="whats-new-top-btn"
@@ -1316,12 +1329,13 @@ export function PlayView({
                       >
                         {effectiveReleases.map((r) => {
                           const isRec = recommendedRelease?.tag_name === r.tag_name;
+                          const isTesterPre = r.prerelease || isTestPrereleaseTag(r.tag_name);
                           const suffix = isRec
                             ? " (recommended)"
+                            : isTesterPre
+                            ? " (tester pre-release)"
                             : r.warning
                             ? " (warning)"
-                            : r.prerelease
-                            ? " (tester pre-release)"
                             : "";
                           return (
                             <option key={r.tag_name} value={r.tag_name}>
@@ -1413,37 +1427,54 @@ export function PlayView({
                     </div>
                   )}
 
-                  {(activeRelease.warning || activeRelease.prerelease) && (
+                  {isVerifiedTester &&
+                  (activeRelease.prerelease || isTestPrereleaseTag(activeRelease.tag_name)) ? (
                     <div
-                      className={`notice-strip ${activeRelease.warning ? "err" : "warn"}`}
                       style={{
-                        flexDirection: "column",
-                        alignItems: "flex-start",
-                        gap: 6,
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 8,
+                        flexWrap: "wrap",
                       }}
                     >
-                      <strong>
-                        {activeRelease.warning
-                          ? `Hold Off / Warning on ${activeRelease.tag_name}`
-                          : `Pre-release build (${activeRelease.tag_name})`}
-                      </strong>
-                      <span style={{ color: "var(--text-secondary)", fontSize: 12 }}>
-                        {activeRelease.warning ??
-                          "This release is marked as a pre-release and is not auto-recommended."}
+                      <span className="lab-badge accent">Pre-release test build</span>
+                      <span style={{ color: "var(--text-muted)", fontSize: 11.5 }}>
+                        Early-access test build for verified testers.
                       </span>
-                      {recommendedRelease &&
-                        recommendedRelease.tag_name !== activeRelease.tag_name && (
-                          <button
-                            type="button"
-                            className="btn btn-primary"
-                            style={{ height: 26, padding: "0 10px", fontSize: 11.5 }}
-                            disabled={isBusy || buildProgress != null}
-                            onClick={handleSwitchToRecommended}
-                          >
-                            Switch to Recommended ({recommendedRelease.tag_name})
-                          </button>
-                        )}
                     </div>
+                  ) : (
+                    (activeRelease.warning || activeRelease.prerelease) && (
+                      <div
+                        className={`notice-strip ${activeRelease.warning ? "err" : "warn"}`}
+                        style={{
+                          flexDirection: "column",
+                          alignItems: "flex-start",
+                          gap: 6,
+                        }}
+                      >
+                        <strong>
+                          {activeRelease.warning
+                            ? `Hold Off / Warning on ${activeRelease.tag_name}`
+                            : `Pre-release build (${activeRelease.tag_name})`}
+                        </strong>
+                        <span style={{ color: "var(--text-secondary)", fontSize: 12 }}>
+                          {activeRelease.warning ??
+                            "This release is marked as a pre-release and is not auto-recommended."}
+                        </span>
+                        {recommendedRelease &&
+                          recommendedRelease.tag_name !== activeRelease.tag_name && (
+                            <button
+                              type="button"
+                              className="btn btn-primary"
+                              style={{ height: 26, padding: "0 10px", fontSize: 11.5 }}
+                              disabled={isBusy || buildProgress != null}
+                              onClick={handleSwitchToRecommended}
+                            >
+                              Switch to Recommended ({recommendedRelease.tag_name})
+                            </button>
+                          )}
+                      </div>
+                    )
                   )}
 
                   {(versionPickerOpen || !isReleaseInstalled || activeRelease.tag_name !== activeBuild?.version) && (
