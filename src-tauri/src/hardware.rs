@@ -334,17 +334,88 @@ pub fn make_gpu_info(
     }
 }
 
+/// Extracts a 4-digit numeric GPU model following `token` (e.g. `"RTX"` -> `4060`, `"RX"` -> `7600`).
+fn extract_4digit_gpu_model(upper_name: &str, token: &str) -> Option<u32> {
+    let at = upper_name.find(token)?;
+    let digits: String = upper_name[at + token.len()..]
+        .trim_start()
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    if digits.len() == 4 {
+        digits.parse::<u32>().ok()
+    } else {
+        None
+    }
+}
+
+/// Returns `true` when a `<= 8 GB` card is a modern mainstream/upper-midrange 8 GB GPU
+/// (e.g. RTX 3060 Ti / 3070 / 4060 / 4060 Ti / 5060, RX 6600 XT / 6650 XT / 7600 / 9060,
+/// Intel Arc A750 / B570+) that comfortably runs 1080p + Quality upscaling with RT Off
+/// (v2.0 automatically applies `--stream-budget 2500` to hold VRAM around ~5.6–5.9 GB).
+/// Cards with `<= 6.5 GB` VRAM (6 GB / 4 GB) or older/entry 8 GB cards (RTX 2060/2070/3050,
+/// RX 6500 XT / 6600 non-XT) stay on the conservative 720p/900p + Balanced tier.
+pub fn gpu_is_modern_8gb_class(gpu: &GpuAdapterInfo) -> bool {
+    if gpu.vram_mb <= 6656 {
+        return false;
+    }
+    let upper = gpu.name.to_ascii_uppercase();
+    match gpu.vendor {
+        GpuVendor::Nvidia => {
+            if let Some(model) = extract_4digit_gpu_model(&upper, "RTX") {
+                if (4060..5000).contains(&model) || model >= 5060 {
+                    return true;
+                }
+                if (3070..4000).contains(&model) {
+                    return true;
+                }
+                if model == 3060 && upper.contains("TI") {
+                    return true;
+                }
+            }
+            false
+        }
+        GpuVendor::Amd => {
+            if let Some(model) = extract_4digit_gpu_model(&upper, "RX") {
+                if model >= 7600 {
+                    return true;
+                }
+                if (6650..7000).contains(&model) {
+                    return true;
+                }
+                if model == 6600 && upper.contains("XT") {
+                    return true;
+                }
+            }
+            false
+        }
+        GpuVendor::Intel => {
+            upper.contains("ARC")
+                && (upper.contains("A750")
+                    || upper.contains("A770")
+                    || upper.contains("B570")
+                    || upper.contains("B580")
+                    || upper.contains("B7"))
+        }
+        GpuVendor::Unknown => false,
+    }
+}
+
 /// Computes smart, safe default settings tailored to the detected GPU vendor and VRAM tier.
-/// Guarantees one general build: never forces 8 GB compromises onto 10-12 GB or 16 GB+ cards.
+/// Guarantees one general build: never forces 8 GB compromises onto 10-12 GB or 16 GB+ cards,
+/// and never lumps modern 8 GB GPUs (RTX 3060 Ti / 3070 / 4060 / 4060 Ti / 5060 / RX 7600+)
+/// into the same conservative 720p/Balanced bucket as 6 GB or older/entry 8 GB cards.
 pub fn recommend_settings(hw: &HardwareInfo) -> HardwareRecommendation {
     let gpu = &hw.gpu;
     let mut settings = LaunchSettings::default();
     let mut notes = Vec::new();
+    let modern_8gb = gpu.vram_tier == VramTier::Low8Gb && gpu_is_modern_8gb_class(gpu);
 
     // Upscaler selection by vendor/generation
     if gpu.supports_dlss {
         settings.upscaler = "dlss".to_owned();
         settings.dlss_mode = match gpu.vram_tier {
+            VramTier::Low8Gb if modern_8gb => "quality".to_owned(),
             VramTier::Low8Gb => "balanced".to_owned(),
             VramTier::Mid10To12Gb | VramTier::High16GbPlus => "quality".to_owned(),
         };
@@ -355,16 +426,41 @@ pub fn recommend_settings(hw: &HardwareInfo) -> HardwareRecommendation {
 
     // Console profile & resolution by VRAM tier
     match gpu.vram_tier {
-        VramTier::Low8Gb => {
+        VramTier::Low8Gb if modern_8gb => {
             settings.console_profile = "series-s".to_owned();
             settings.resolution = "1080to1440".to_owned();
-            settings.series_s_res = "720".to_owned();
+            settings.series_s_res = "1080".to_owned();
             settings.frame_gen = "off".to_owned();
             settings.ray_tracing = false;
+            settings.ray_tracing_mode = "off".to_owned();
             notes.push(
-                "8 GB VRAM tier detected: Series S profile recommended for steady frame pacing and safe VRAM headroom."
+                "Modern 8 GB GPU detected: Series S at 1080p with Quality upscaling and RT Off (MiniVI v2.0 automatically applies a 2500 MB stream budget to keep VRAM around ~5.6-5.9 GB)."
                     .to_owned(),
             );
+            notes.push(
+                "You can switch to Series X (1080p -> 1440p) anytime; MiniVI v2.0 automatically keeps 8 GB VRAM headroom safe."
+                    .to_owned(),
+            );
+        }
+        VramTier::Low8Gb => {
+            let is_6gb_or_less = gpu.vram_mb <= 6656;
+            settings.console_profile = "series-s".to_owned();
+            settings.resolution = "1080to1440".to_owned();
+            settings.series_s_res = if is_6gb_or_less { "720" } else { "900" }.to_owned();
+            settings.frame_gen = "off".to_owned();
+            settings.ray_tracing = false;
+            settings.ray_tracing_mode = "off".to_owned();
+            if is_6gb_or_less {
+                notes.push(
+                    "6 GB or lower VRAM detected: Series S at 720p with Balanced upscaling and RT Off recommended for safe VRAM headroom."
+                        .to_owned(),
+                );
+            } else {
+                notes.push(
+                    "Older/entry 8 GB GPU detected: Series S at 900p with Balanced upscaling and RT Off recommended for steady frame pacing and safe VRAM headroom."
+                        .to_owned(),
+                );
+            }
             notes.push(
                 "You can switch to Series X (1080p -> 1440p) anytime; MiniVI automatically applies 8 GB headroom guards."
                     .to_owned(),
@@ -375,6 +471,7 @@ pub fn recommend_settings(hw: &HardwareInfo) -> HardwareRecommendation {
             settings.resolution = "1440".to_owned();
             settings.frame_gen = "off".to_owned();
             settings.ray_tracing = false;
+            settings.ray_tracing_mode = "off".to_owned();
             notes.push(
                 "10-12 GB VRAM tier detected: Series X at native 1440p with full stock texture settings."
                     .to_owned(),
@@ -385,6 +482,7 @@ pub fn recommend_settings(hw: &HardwareInfo) -> HardwareRecommendation {
             settings.resolution = "1440".to_owned();
             settings.frame_gen = "off".to_owned();
             settings.ray_tracing = false;
+            settings.ray_tracing_mode = "off".to_owned();
             notes.push(
                 "16 GB+ VRAM tier detected: Series X at native 1440p with unrestricted texture pools (no 8 GB compromises)."
                     .to_owned(),
@@ -572,7 +670,7 @@ pub fn classify_rt_mode(settings: &LaunchSettings) -> &'static str {
         }
         let k = ov.key.trim().to_ascii_uppercase();
         let v = ov.value.trim().to_ascii_lowercase();
-        ((k == "VICTORY_HW_RT" || k == "MINIVI_HW_RT") && v == "1")
+        ((k == "VICTORY_HW_RT" || k == "MINIVI_HW_RT" || k == "LARP_HW_RT") && v == "1")
             || ((k == "VICTORY_RT_MODE" || k == "MINIVI_RT_MODE") && v == "hw")
     });
     if hw_override {
@@ -950,15 +1048,59 @@ mod tests {
     }
 
     #[test]
-    fn recommend_8gb_nvidia_uses_safe_series_s_defaults() {
-        let hw = fake_hw("NVIDIA GeForce RTX 3070", 0x10DE, 7949, 26100);
-        let rec = recommend_settings(&hw);
-        assert_eq!(hw.gpu.vram_tier, VramTier::Low8Gb);
-        assert_eq!(rec.settings.console_profile, "series-s");
-        assert_eq!(rec.settings.upscaler, "dlss");
-        assert_eq!(rec.settings.dlss_mode, "balanced");
-        assert!(hw.gpu.older_rtx);
-        assert!(!hw.gpu.supports_dlss_fg);
+    fn recommend_8gb_splits_modern_8gb_from_6gb_and_entry_8gb() {
+        // Modern 8 GB NVIDIA GPUs -> Series S 1080p + DLSS Quality + RT Off
+        for (name, vram_mb, expected_dlss_fg, expected_older_rtx) in [
+            ("NVIDIA GeForce RTX 3060 Ti", 8192, false, true),
+            ("NVIDIA GeForce RTX 3070", 7949, false, true),
+            ("NVIDIA GeForce RTX 4060", 8188, true, false),
+            ("NVIDIA GeForce RTX 4060 Ti", 8188, true, false),
+            ("NVIDIA GeForce RTX 5060", 8192, true, false),
+        ] {
+            let hw = fake_hw(name, 0x10DE, vram_mb, 26100);
+            let rec = recommend_settings(&hw);
+            assert_eq!(hw.gpu.vram_tier, VramTier::Low8Gb, "{name}");
+            assert!(gpu_is_modern_8gb_class(&hw.gpu), "{name}");
+            assert_eq!(rec.settings.console_profile, "series-s", "{name}");
+            assert_eq!(rec.settings.series_s_res, "1080", "{name}");
+            assert_eq!(rec.settings.resolution, "1080to1440", "{name}");
+            assert_eq!(rec.settings.upscaler, "dlss", "{name}");
+            assert_eq!(rec.settings.dlss_mode, "quality", "{name}");
+            assert!(!rec.settings.ray_tracing, "{name}");
+            assert_eq!(rec.settings.ray_tracing_mode, "off", "{name}");
+            assert_eq!(hw.gpu.supports_dlss_fg, expected_dlss_fg, "{name}");
+            assert_eq!(hw.gpu.older_rtx, expected_older_rtx, "{name}");
+        }
+
+        // Modern 8 GB AMD GPU (RX 7600) -> Series S 1080p + FSR + RT Off
+        let rx7600 = fake_hw("AMD Radeon RX 7600", 0x1002, 8176, 26100);
+        let rx7600_rec = recommend_settings(&rx7600);
+        assert!(gpu_is_modern_8gb_class(&rx7600.gpu));
+        assert_eq!(rx7600_rec.settings.console_profile, "series-s");
+        assert_eq!(rx7600_rec.settings.series_s_res, "1080");
+        assert_eq!(rx7600_rec.settings.upscaler, "fsr");
+        assert_eq!(rx7600_rec.settings.dlss_mode, "off");
+        assert!(!rx7600_rec.settings.ray_tracing);
+
+        // <= 6 GB VRAM (RTX 2060 6 GB) -> Series S 720p + DLSS Balanced + RT Off
+        let rtx2060 = fake_hw("NVIDIA GeForce RTX 2060", 0x10DE, 6144, 26100);
+        let rtx2060_rec = recommend_settings(&rtx2060);
+        assert!(!gpu_is_modern_8gb_class(&rtx2060.gpu));
+        assert_eq!(rtx2060_rec.settings.console_profile, "series-s");
+        assert_eq!(rtx2060_rec.settings.series_s_res, "720");
+        assert_eq!(rtx2060_rec.settings.upscaler, "dlss");
+        assert_eq!(rtx2060_rec.settings.dlss_mode, "balanced");
+        assert!(!rtx2060_rec.settings.ray_tracing);
+
+        // Older / entry 8 GB (RTX 3050 8 GB) -> Series S 900p + DLSS Balanced + RT Off
+        let rtx3050 = fake_hw("NVIDIA GeForce RTX 3050", 0x10DE, 8192, 26100);
+        let rtx3050_rec = recommend_settings(&rtx3050);
+        assert!(!gpu_is_modern_8gb_class(&rtx3050.gpu));
+        assert_eq!(rtx3050_rec.settings.console_profile, "series-s");
+        assert_eq!(rtx3050_rec.settings.series_s_res, "900");
+        assert_eq!(rtx3050_rec.settings.upscaler, "dlss");
+        assert_eq!(rtx3050_rec.settings.dlss_mode, "balanced");
+        assert!(!rtx3050_rec.settings.ray_tracing);
     }
 
     #[test]

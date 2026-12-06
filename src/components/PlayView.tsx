@@ -323,6 +323,7 @@ export function PlayView({
     config.builds.some((b) => b.version === activeRelease.tag_name && b.source === "github");
 
   const s = config.launch_settings;
+  const isV2Build = Boolean(preflight.is_v2_build);
   const summaryParts = [
     s.console_profile === "series-s"
       ? `Series S (${s.series_s_res}p)`
@@ -335,11 +336,15 @@ export function PlayView({
     s.frame_gen === "off" ? "FG Off" : `FG ${s.frame_gen}`,
     s.ray_tracing_mode === "hw"
       ? "HW-RT (DXR 1.1)"
-      : s.ray_tracing_mode === "sw" || (s.ray_tracing && s.ray_tracing_mode !== "off")
+      : !isV2Build && (s.ray_tracing_mode === "sw" || (s.ray_tracing && s.ray_tracing_mode !== "off"))
       ? "SW-RT"
       : "RT Off",
     s.fps_limit >= 1000 ? "Uncapped" : `${s.fps_limit} FPS`,
-    s.mouse_keyboard ? "Keyboard + Mouse" : "Controller",
+    isV2Build
+      ? "Controller + M&K"
+      : s.mouse_keyboard
+      ? "Keyboard + Mouse"
+      : "Controller",
   ];
 
   const cleanReleaseNotes = (raw: string): string[] => {

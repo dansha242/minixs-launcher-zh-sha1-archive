@@ -187,8 +187,8 @@ export function parseWhatsNewBullets(
 }
 
 export const FALLBACK_LAUNCHER_HIGHLIGHTS: string[] = [
-  "Auto-provisions DirectX 12 Agility SDK 1.620+ for every MiniVI v2.0 build folder (from a shared cache, sibling builds, or automatic get-d3d12) to prevent 0x887E0003 crashes when updating between test builds.",
-  "Added native CapFrameX (.json) capture support alongside PresentMon (.csv), including UTF-8 BOM and EU semicolon CSV exports, with 1-to-1 Lab Runs metric parity.",
-  "Upgraded the Play screen with a prominent MiniVI v2.0 — Now Accepting Testers hero card and updated all community links to the permanent Fluxer invite.",
-  "Missing or outdated Agility SDK 1.620+ on MiniVI v2.0 builds is now surfaced as a clear blocking preflight check if automatic setup cannot complete.",
+  "Switched the built-in telemetry, tester QA, and log-reporting API endpoint to https://api.minixs.dev (auto-migrating saved legacy workers.dev URLs) so users in China connect out of the box.",
+  "Fixed MiniVI v2.0 launch compatibility: explicitly passes VICTORY_HW_RT=0 / LARP_HW_RT=0 when Ray Tracing is Off, passes --res 1080p/900p/720p for Series S, routes both VICTORY_* and LARP_* cache/data directories, shows simultaneous Controller + Mouse & Keyboard support, and hides/tags v1-only flags.",
+  "Smarter recommended defaults for modern 8 GB GPUs (RTX 3060 Ti / 3070 / 4060 / 4060 Ti / 5060 / RX 7600+): recommends Series S at 1080p with Quality upscaling instead of lumping them with 6 GB or entry cards.",
+  "Added a 1-click Configure NVIDIA Shader Heap (2048 MB) helper in Setup & Preflight for NVIDIA GPUs on MiniVI v2.0 builds (with a Revert button running nv-profile --remove).",
 ];

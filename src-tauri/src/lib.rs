@@ -20,7 +20,7 @@ use tauri_plugin_opener::OpenerExt;
 use tokio::sync::Mutex;
 
 use crate::config::{
-    apply_launch_settings_to_config, build_play_args_with_prefix, build_play_env,
+    apply_launch_settings_to_config, build_play_args_for_build, build_play_env,
     config_file_path, default_cache_dir, default_data_dir, discover_save_folders,
     effective_env_prefix, ensure_builtin_profiles, is_builtin_profile_id,
     is_shader_cache_cold_for_build, load_config_from, migrate_config_rt_modes,
@@ -857,7 +857,9 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
     }
     let prefix = effective_env_prefix(&cfg.launch_settings, &runtime_home);
 
-    let play_args = build_play_args_with_prefix(&title_exe, &cfg.launch_settings, prefix);
+    let is_v2_build = build_requires_agility_sdk_620(Some(&build.version), Some(&build_exe));
+    let play_args =
+        build_play_args_for_build(&title_exe, &cfg.launch_settings, prefix, is_v2_build);
     let extra_env = build_play_env(&runtime_home, &cfg.launch_settings);
     let play_label = format!("MiniVI ({})", build.version);
 
@@ -1095,6 +1097,22 @@ async fn run_helper(
             vec!["get-mfg".to_owned()],
             ProcessPhase::HelperRunning,
             "MiniVI.exe get-mfg".to_owned(),
+        ),
+        "nv-profile" => (
+            vec![
+                "nv-profile".to_owned(),
+                "--mb".to_owned(),
+                "2048".to_owned(),
+                "--exe".to_owned(),
+                "MiniVI.exe".to_owned(),
+            ],
+            ProcessPhase::HelperRunning,
+            "Configure NVIDIA Shader Heap (2048 MB)".to_owned(),
+        ),
+        "nv-profile-remove" => (
+            vec!["nv-profile".to_owned(), "--remove".to_owned()],
+            ProcessPhase::HelperRunning,
+            "Revert NVIDIA Shader Heap Profile".to_owned(),
         ),
         other => return Err(format!("Unsupported helper action: {other}")),
     };

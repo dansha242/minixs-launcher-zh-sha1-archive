@@ -44,7 +44,7 @@ pub struct PreflightItem {
     pub status: CheckStatus,
     pub summary: String,
     pub detail: String,
-    pub helper_action: Option<String>, // "get-dlss" | "get-fsr" | "get-d3d12" | "get-mfg" | "preload"
+    pub helper_action: Option<String>, // "get-dlss" | "get-fsr" | "get-d3d12" | "get-mfg" | "preload" | "nv-profile"
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -53,6 +53,8 @@ pub struct PreflightReport {
     pub title_dir_valid: bool,
     pub build_valid: bool,
     pub victory_home_exists: bool,
+    #[serde(default)]
+    pub is_v2_build: bool,
     pub items: Vec<PreflightItem>,
     pub mod_proxy_dlls: Vec<String>,
 }
@@ -1022,6 +1024,18 @@ pub fn run_preflight_with_home_console_and_version(
         helper_action: Some("preload".to_owned()),
     });
 
+    // 6b. NVIDIA Shader Heap driver profile helper (NVIDIA GPUs + MiniVI v2.0 builds only)
+    if hw.gpu.vendor == crate::hardware::GpuVendor::Nvidia && needs_agility_620 {
+        items.push(PreflightItem {
+            id: "nv_shader_heap".to_owned(),
+            label: "NVIDIA Shader Heap (2048 MB)".to_owned(),
+            status: CheckStatus::Optional,
+            summary: "Optional NVIDIA driver profile tuning for MiniVI v2.0".to_owned(),
+            detail: "Raises NVIDIA's default shader heap to 2048 MB via MiniVI.exe nv-profile --mb 2048 --exe MiniVI.exe to cut pipeline compilation stuttering. Safe to revert anytime with Revert (nv-profile --remove).".to_owned(),
+            helper_action: Some("nv-profile".to_owned()),
+        });
+    }
+
     // 7. Mod proxy DLLs beside executable (informational)
     let mod_proxy_dlls = build_dir
         .map(|bd| {
@@ -1038,6 +1052,7 @@ pub fn run_preflight_with_home_console_and_version(
         title_dir_valid,
         build_valid,
         victory_home_exists: victory_home.is_dir(),
+        is_v2_build: needs_agility_620,
         items,
         mod_proxy_dlls,
     }
@@ -1492,5 +1507,80 @@ mod tests {
         std::fs::write(&pe_path, &pe).unwrap();
         assert_eq!(read_exe_d3d12_sdk_version(&pe_path), Some(620));
         assert!(build_requires_agility_sdk_620(Some("local-abc123"), Some(&pe_path)));
+    }
+
+    #[test]
+    fn nv_shader_heap_preflight_item_shows_only_for_nvidia_on_v2_builds() {
+        let temp = tempfile::tempdir().unwrap();
+        let build_dir = temp.path().join("build");
+        std::fs::create_dir_all(build_dir.join("D3D12")).unwrap();
+        let build_exe = build_dir.join("MiniVI.exe");
+        std::fs::write(&build_exe, b"MZfake").unwrap();
+
+        let title_dir = temp.path().join("game");
+        std::fs::create_dir_all(&title_dir).unwrap();
+        std::fs::write(title_dir.join("sample_game.exe"), b"MZgame").unwrap();
+
+        let mut dll_620 = vec![0u8; 4096];
+        dll_620[0..2].copy_from_slice(b"MZ");
+        dll_620[128..132].copy_from_slice(&0xFEEF_04BD_u32.to_le_bytes());
+        dll_620[136..140].copy_from_slice(&((1u32 << 16) | 620u32).to_le_bytes());
+        std::fs::write(build_dir.join("D3D12").join("D3D12Core.dll"), &dll_620).unwrap();
+
+        let home = temp.path().join("victory");
+        let nv_hw = sample_hw(false);
+
+        // 1. NVIDIA + MiniVI v2.0 -> shows optional nv_shader_heap helper, does not block ready_to_play
+        let report_nv_v2 = run_preflight_with_home_console_and_version(
+            Some(title_dir.to_str().unwrap()),
+            None,
+            Some(build_exe.to_str().unwrap()),
+            Some("v2026.12.06.02-test.2"),
+            &nv_hw,
+            &home,
+            "series-x",
+            None,
+        );
+        assert!(report_nv_v2.is_v2_build);
+        assert!(report_nv_v2.ready_to_play);
+        let nv_item = report_nv_v2
+            .items
+            .iter()
+            .find(|i| i.id == "nv_shader_heap")
+            .expect("NVIDIA + v2.0 should include nv_shader_heap preflight item");
+        assert_eq!(nv_item.status, CheckStatus::Optional);
+        assert_eq!(nv_item.helper_action.as_deref(), Some("nv-profile"));
+        assert!(nv_item.detail.contains("nv-profile --mb 2048 --exe MiniVI.exe"));
+        assert!(nv_item.detail.contains("nv-profile --remove"));
+
+        // 2. NVIDIA + MiniVI v1 -> does NOT show nv_shader_heap
+        let report_nv_v1 = run_preflight_with_home_console_and_version(
+            Some(title_dir.to_str().unwrap()),
+            None,
+            Some(build_exe.to_str().unwrap()),
+            Some("v2026.12.04.10"),
+            &nv_hw,
+            &home,
+            "series-x",
+            None,
+        );
+        assert!(!report_nv_v1.is_v2_build);
+        assert!(!report_nv_v1.items.iter().any(|i| i.id == "nv_shader_heap"));
+
+        // 3. AMD + MiniVI v2.0 -> sets is_v2_build = true, does NOT show NVIDIA-only nv_shader_heap
+        let mut amd_hw = nv_hw.clone();
+        amd_hw.gpu = make_gpu_info("AMD Radeon RX 7800 XT".to_owned(), 0x1002, 0, 16384, 8192);
+        let report_amd_v2 = run_preflight_with_home_console_and_version(
+            Some(title_dir.to_str().unwrap()),
+            None,
+            Some(build_exe.to_str().unwrap()),
+            Some("v2026.12.06.02-test.2"),
+            &amd_hw,
+            &home,
+            "series-x",
+            None,
+        );
+        assert!(report_amd_v2.is_v2_build);
+        assert!(!report_amd_v2.items.iter().any(|i| i.id == "nv_shader_heap"));
     }
 }

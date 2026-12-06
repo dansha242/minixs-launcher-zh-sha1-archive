@@ -16,6 +16,7 @@ interface SettingsViewProps {
   hardware: HardwareInfo;
   recommendation: HardwareRecommendation;
   activeBuildVersion: string | null;
+  activeBuildIsV2?: boolean;
   settings: LaunchSettings;
   profiles: LaunchProfile[];
   activeProfileId: string;
@@ -81,10 +82,68 @@ const QUICK_OVERRIDES: { key: string; value: string; label: string }[] = [
   { key: "VICTORY_NO_WATCHDOG", value: "1", label: "Disable watchdog" },
 ];
 
+const V1_ONLY_OVERRIDE_SUFFIXES = new Set([
+  "RAYS",
+  "BVH_BUILDER",
+  "AMBIENT_RT",
+  "WAVE_WIDE",
+  "FIRSTLANE_OWN",
+  "MNK",
+  "MENU_S_RES",
+]);
+
+function isMiniViV2VersionTag(version: string | null): boolean {
+  const raw = (version ?? "").trim().toLowerCase();
+  if (!raw) return false;
+  if (raw.startsWith("v2.") || raw.startsWith("2.")) return true;
+  const stripped = raw.replace(/^v/, "").split(/[-+]/)[0] ?? "";
+  const parts = stripped.split(".").slice(0, 3).map((n) => Number.parseInt(n, 10));
+  if (parts.length === 3 && parts.every((n) => Number.isFinite(n))) {
+    const [y, m, d] = parts;
+    if (y >= 2026 && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      return y > 2026 || (y === 2026 && (m > 12 || (m === 12 && d >= 6)));
+    }
+  }
+  return false;
+}
+
+function isV1OnlyOverrideKey(key: string): boolean {
+  const upper = key.trim().toUpperCase();
+  const suffix = upper.startsWith("VICTORY_")
+    ? upper.slice("VICTORY_".length)
+    : upper.startsWith("MINIVI_")
+    ? upper.slice("MINIVI_".length)
+    : "";
+  return suffix.length > 0 && V1_ONLY_OVERRIDE_SUFFIXES.has(suffix);
+}
+
+function seriesSResToV2Preset(seriesSRes: string): string {
+  switch (seriesSRes.trim().toLowerCase()) {
+    case "4k":
+    case "2160":
+    case "2160p":
+      return "4k";
+    case "1440":
+    case "1440p":
+      return "1440p";
+    case "1080to1440":
+      return "1080to1440";
+    case "1080":
+    case "1080p":
+      return "1080p";
+    case "900":
+    case "900p":
+      return "900p";
+    default:
+      return "720p";
+  }
+}
+
 export function SettingsView({
   hardware,
   recommendation,
   activeBuildVersion,
+  activeBuildIsV2,
   settings,
   profiles,
   activeProfileId,
@@ -167,9 +226,12 @@ export function SettingsView({
     if (
       cleanKey.includes("=") ||
       /\s/.test(cleanKey) ||
-      (!cleanKey.startsWith("VICTORY_") && !cleanKey.startsWith("MINIVI_")) ||
+      (!cleanKey.startsWith("VICTORY_") &&
+        !cleanKey.startsWith("MINIVI_") &&
+        !cleanKey.startsWith("LARP_")) ||
       cleanKey === "VICTORY_" ||
-      cleanKey === "MINIVI_"
+      cleanKey === "MINIVI_" ||
+      cleanKey === "LARP_"
     ) {
       return;
     }
@@ -194,7 +256,10 @@ export function SettingsView({
       ? "sw"
       : "off";
 
+  const isV2Build = Boolean(activeBuildIsV2) || isMiniViV2VersionTag(activeBuildVersion);
+
   const versionSupportsHwRt = (() => {
+    if (isV2Build) return true;
     const raw = (activeBuildVersion ?? "").trim().toLowerCase();
     if (!raw) return true;
     if (raw === "local" || raw.startsWith("source") || raw === "dev") return true;
@@ -217,8 +282,14 @@ export function SettingsView({
 
   const cliPreview = (() => {
     const parts = ["MiniVI.exe play <TITLE_EXE>"];
-    if (settings.console_profile === "series-s") parts.push("--series-s");
-    else parts.push("--res", settings.resolution);
+    if (settings.console_profile === "series-s") {
+      parts.push("--series-s");
+      if (isV2Build) {
+        parts.push("--res", seriesSResToV2Preset(settings.series_s_res));
+      }
+    } else {
+      parts.push("--res", settings.resolution);
+    }
     parts.push("--dlss", settings.upscaler === "dlss" ? settings.dlss_mode : "off");
     if (settings.frame_gen !== "off") {
       parts.push(
@@ -232,9 +303,15 @@ export function SettingsView({
     parts.push("--fps", String(settings.fps_limit));
     if (settings.preload_before_launch) parts.push("--preload");
     if (effectiveRtMode === "hw") {
-      parts.push(`--set ${prefix}HW_RT=1 --set ${prefix}RAYS=1`);
+      parts.push(isV2Build ? `--set ${prefix}HW_RT=1` : `--set ${prefix}HW_RT=1 --set ${prefix}RAYS=1`);
     } else if (effectiveRtMode === "sw") {
-      parts.push(`--set ${prefix}BVH_BUILDER=1 --set ${prefix}RAYS=1`);
+      parts.push(
+        isV2Build
+          ? `--set ${prefix}HW_RT=0 --set LARP_HW_RT=0`
+          : `--set ${prefix}BVH_BUILDER=1 --set ${prefix}RAYS=1`
+      );
+    } else {
+      parts.push(isV2Build ? `--set ${prefix}HW_RT=0 --set LARP_HW_RT=0` : `--set ${prefix}HW_RT=0`);
     }
     if (settings.fullscreen) parts.push(`--set ${prefix}FULLSCREEN=1`);
     if (settings.stats_overlay) parts.push(`--set ${prefix}OVERLAY=1`);
@@ -242,8 +319,16 @@ export function SettingsView({
     if (settings.log_level !== "info") parts.push(`--set ${prefix}LOG=${settings.log_level}`);
     if (settings.gpu_adapter) parts.push(`--set ${prefix}ADAPTER="${settings.gpu_adapter}"`);
     if (settings.skip_intro) parts.push(`--set ${prefix}SKIP_BINK=1`);
-    if (settings.cache_dir) parts.push(`--set VICTORY_CACHE_DIR="${settings.cache_dir}"`);
-    if (settings.data_dir) parts.push(`--set VICTORY_DATA_DIR="${settings.data_dir}"`);
+    if (settings.cache_dir) {
+      parts.push(
+        `--set VICTORY_CACHE_DIR="${settings.cache_dir}" --set LARP_CACHE_DIR="${settings.cache_dir}"`
+      );
+    }
+    if (settings.data_dir) {
+      parts.push(
+        `--set VICTORY_DATA_DIR="${settings.data_dir}" --set LARP_DATA_DIR="${settings.data_dir}"`
+      );
+    }
     for (const v of settings.extra_vars) {
       if (v.enabled && v.key.trim()) parts.push(`--set ${v.key.trim()}=${v.value.trim()}`);
     }
@@ -578,18 +663,33 @@ export function SettingsView({
           ) : (
             <div className="flat-row">
               <div className="flat-row-main">
-                <span className="flat-row-title">Series S Scene Height</span>
-                <span className="flat-row-sub">Paired with DLSS mode when DLSS is enabled.</span>
+                <span className="flat-row-title">
+                  {isV2Build ? "Series S Resolution" : "Series S Scene Height"}
+                </span>
+                <span className="flat-row-sub">
+                  {isV2Build
+                    ? "Passed as --res 1080p / 900p / 720p on MiniVI v2.0 (VICTORY_MENU_S_RES is v1-only)."
+                    : "Paired with DLSS mode when DLSS is enabled."}
+                </span>
               </div>
               <select
                 className="select"
                 value={settings.series_s_res}
                 onChange={(e) => patch({ series_s_res: e.target.value })}
               >
-                <option value="1080">1080p (DLAA)</option>
-                <option value="720">720p (Quality)</option>
-                <option value="626">626p (Balanced)</option>
-                <option value="540">540p (Performance)</option>
+                <option value="1080">{isV2Build ? "1080p" : "1080p (DLAA)"}</option>
+                <option value="900">900p</option>
+                <option value="720">{isV2Build ? "720p" : "720p (Quality)"}</option>
+                {(!isV2Build || settings.series_s_res === "626") && (
+                  <option value="626">
+                    {isV2Build ? "626p (v1 only -> 720p)" : "626p (Balanced)"}
+                  </option>
+                )}
+                {(!isV2Build || settings.series_s_res === "540") && (
+                  <option value="540">
+                    {isV2Build ? "540p (v1 only -> 720p)" : "540p (Performance)"}
+                  </option>
+                )}
               </select>
             </div>
           )}
@@ -672,7 +772,13 @@ export function SettingsView({
             <div className="flat-row-main">
               <span className="flat-row-title">Ray Tracing</span>
               <span className="flat-row-sub">
-                {effectiveRtMode === "hw"
+                {isV2Build
+                  ? effectiveRtMode === "hw"
+                    ? "Hardware RT (DXR 1.1) — uses dedicated RT cores on MiniVI v2.0 (RTX / RDNA 2+ / Arc)."
+                    : effectiveRtMode === "sw"
+                    ? "Software RT is v1-only — MiniVI v2.0 runs with Ray Tracing Off unless Hardware RT (DXR 1.1) is selected."
+                    : "Ray Tracing Off — explicitly sends VICTORY_HW_RT=0 / LARP_HW_RT=0 so v2.0 does not enable Hardware RT by default."
+                  : effectiveRtMode === "hw"
                   ? "Hardware RT (DXR 1.1) — uses dedicated RT cores (RTX / RDNA 2+ / Arc; requires MiniVI v2026.12.03.08+)."
                   : effectiveRtMode === "sw"
                   ? "Software RT — compute BVH ray-traced lighting (works on all GPUs; heavier GPU load)."
@@ -686,19 +792,30 @@ export function SettingsView({
             <div className="seg">
               <button
                 type="button"
-                className={effectiveRtMode === "off" ? "active" : ""}
+                className={
+                  effectiveRtMode === "off" || (isV2Build && effectiveRtMode === "sw")
+                    ? "active"
+                    : ""
+                }
                 onClick={() => patch({ ray_tracing: false, ray_tracing_mode: "off" })}
+                title={
+                  isV2Build
+                    ? "Explicitly disables Hardware RT on v2.0 (VICTORY_HW_RT=0, LARP_HW_RT=0)"
+                    : "Disable Ray Tracing (VICTORY_HW_RT=0)"
+                }
               >
                 Off
               </button>
-              <button
-                type="button"
-                className={effectiveRtMode === "sw" ? "active" : ""}
-                onClick={() => patch({ ray_tracing: true, ray_tracing_mode: "sw" })}
-                title="Software RT (VICTORY_BVH_BUILDER=1, VICTORY_RAYS=1)"
-              >
-                Software RT
-              </button>
+              {!isV2Build && (
+                <button
+                  type="button"
+                  className={effectiveRtMode === "sw" ? "active" : ""}
+                  onClick={() => patch({ ray_tracing: true, ray_tracing_mode: "sw" })}
+                  title="Software RT (v1 only: VICTORY_BVH_BUILDER=1, VICTORY_RAYS=1)"
+                >
+                  Software RT
+                </button>
+              )}
               <button
                 type="button"
                 className={effectiveRtMode === "hw" ? "active" : ""}
@@ -706,7 +823,9 @@ export function SettingsView({
                 onClick={() => patch({ ray_tracing: true, ray_tracing_mode: "hw" })}
                 title={
                   supportsDxr11
-                    ? "Hardware RT DXR 1.1 (VICTORY_HW_RT=1, VICTORY_RAYS=1 — MiniVI v2026.12.03.08+)"
+                    ? isV2Build
+                      ? "Hardware RT DXR 1.1 (VICTORY_HW_RT=1)"
+                      : "Hardware RT DXR 1.1 (VICTORY_HW_RT=1, VICTORY_RAYS=1 — MiniVI v2026.12.03.08+)"
                     : "Requires NVIDIA RTX, AMD RDNA 2+ (RX 6000+), or Intel Arc GPU"
                 }
               >
@@ -774,22 +893,37 @@ export function SettingsView({
             </select>
           </div>
 
-          <div className="flat-row">
-            <div className="flat-row-main">
-              <span className="flat-row-title">Mouse &amp; Keyboard Input</span>
-              <span className="flat-row-sub">
-                Temporarily disables physical controllers until coexistence ships. Enable for Keyboard + Mouse (VICTORY_MNK=1), or leave off for controllers (synced to victory-settings.txt so in-game F1 toggles also work).
+          {isV2Build ? (
+            <div className="flat-row">
+              <div className="flat-row-main">
+                <span className="flat-row-title">Controller &amp; Mouse + Keyboard Input</span>
+                <span className="flat-row-sub">
+                  Controller + Mouse &amp; Keyboard are both active simultaneously on v2.0 &mdash; no
+                  exclusive toggle needed (<span className="mono">VICTORY_MNK</span> is v1-only).
+                </span>
+              </div>
+              <span className="lab-badge ok" style={{ whiteSpace: "nowrap" }}>
+                Both Active (v2.0)
               </span>
             </div>
-            <label className="switch">
-              <input
-                type="checkbox"
-                checked={settings.mouse_keyboard}
-                onChange={(e) => patch({ mouse_keyboard: e.target.checked })}
-              />
-              <span className="switch-track"><span className="switch-thumb" /></span>
-            </label>
-          </div>
+          ) : (
+            <div className="flat-row">
+              <div className="flat-row-main">
+                <span className="flat-row-title">Mouse &amp; Keyboard Input</span>
+                <span className="flat-row-sub">
+                  Temporarily disables physical controllers until coexistence ships. Enable for Keyboard + Mouse (VICTORY_MNK=1), or leave off for controllers (synced to victory-settings.txt so in-game F1 toggles also work).
+                </span>
+              </div>
+              <label className="switch">
+                <input
+                  type="checkbox"
+                  checked={settings.mouse_keyboard}
+                  onChange={(e) => patch({ mouse_keyboard: e.target.checked })}
+                />
+                <span className="switch-track"><span className="switch-thumb" /></span>
+              </label>
+            </div>
+          )}
 
           <div className="flat-row">
             <div className="flat-row-main">
@@ -824,7 +958,9 @@ export function SettingsView({
         <div className="flat-list">
           <div className="flat-row" style={{ alignItems: "flex-start" }}>
             <div className="flat-row-main">
-              <span className="flat-row-title">Save Profile / Saves Folder (VICTORY_DATA_DIR)</span>
+              <span className="flat-row-title">
+                Save Profile / Saves Folder (VICTORY_DATA_DIR / LARP_DATA_DIR)
+              </span>
               <span className="flat-row-sub">
                 Defaults to <span className="mono">{defaultDataDir}</span> so saves from other forks carry over automatically.
               </span>
@@ -879,7 +1015,9 @@ export function SettingsView({
 
           <div className="flat-row" style={{ alignItems: "flex-start" }}>
             <div className="flat-row-main">
-              <span className="flat-row-title">Cache Folder (VICTORY_CACHE_DIR)</span>
+              <span className="flat-row-title">
+                Cache Folder (VICTORY_CACHE_DIR / LARP_CACHE_DIR)
+              </span>
               <span className="flat-row-sub">
                 Translated shaders and pipeline caches. Move to another drive if C: is low on space.
               </span>
@@ -1405,7 +1543,7 @@ export function SettingsView({
         >
           <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
             {advancedOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-            <span>Advanced Environment Overrides (VICTORY_* / MINIVI_*)</span>
+            <span>Advanced Environment Overrides (VICTORY_* / LARP_* / MINIVI_*)</span>
           </span>
           <span className="mono" style={{ fontSize: 12, color: "var(--text-muted)", fontWeight: 400 }}>
             {settings.extra_vars.filter((v) => v.enabled).length} active
@@ -1458,7 +1596,7 @@ export function SettingsView({
                       addOverride(newKey, newVal);
                     }
                   }}
-                  placeholder="VICTORY_WAVE_WIDE"
+                  placeholder={isV2Build ? "LARP_STREAM_BUDGET" : "VICTORY_WAVE_WIDE"}
                 />
               </label>
               <label style={{ display: "flex", flexDirection: "column", gap: 3, flex: 1 }}>
@@ -1507,6 +1645,14 @@ export function SettingsView({
                       <span className="mono" style={{ fontSize: 12.5 }}>
                         {ov.key}={ov.value}
                       </span>
+                      {isV2Build && isV1OnlyOverrideKey(ov.key) && (
+                        <span
+                          className="lab-badge warn"
+                          title="This flag is ignored by MiniVI v2.0 (larp)"
+                        >
+                          v1 only
+                        </span>
+                      )}
                     </label>
                     <button
                       type="button"

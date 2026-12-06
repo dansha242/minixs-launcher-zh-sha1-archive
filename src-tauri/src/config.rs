@@ -528,12 +528,43 @@ pub fn effective_ray_tracing_mode(settings: &LaunchSettings) -> &'static str {
     }
 }
 
-/// Returns `true` if `version` is `v2026.12.03.08` or newer (or a local/source build where
-/// Hardware RT DXR 1.1 is supported).
+/// Returns `true` if `version` is a MiniVI v2.0 (`larp` base) release tag:
+/// - `v2.*` / `2.*` SemVer tags, OR
+/// - CalVer tags `>= v2026.12.06` (e.g. `v2026.12.06.01-test.1`, `v2026.12.08.01`).
+pub fn is_minivi_v2_version(version: Option<&str>) -> bool {
+    let Some(raw) = version.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let lower = raw.to_ascii_lowercase();
+    if lower.starts_with("v2.") || lower.starts_with("2.") {
+        return true;
+    }
+    let stripped = lower.strip_prefix('v').unwrap_or(&lower);
+    let numeric_head = stripped.split(['-', '+']).next().unwrap_or(stripped);
+    let mut parts = numeric_head.split('.');
+    if let (Some(y_str), Some(m_str), Some(d_str)) = (parts.next(), parts.next(), parts.next()) {
+        if let (Ok(year), Ok(month), Ok(day)) = (
+            y_str.parse::<u32>(),
+            m_str.parse::<u32>(),
+            d_str.parse::<u32>(),
+        ) {
+            if year >= 2026 && (1..=12).contains(&month) && (1..=31).contains(&day) {
+                return (year, month, day) >= (2026, 12, 6);
+            }
+        }
+    }
+    false
+}
+
+/// Returns `true` if `version` is `v2026.12.03.08` or newer (including `v2.*` or local/source
+/// builds where Hardware RT DXR 1.1 is supported).
 pub fn version_supports_hw_rt(version: &str) -> bool {
     let trimmed = version.trim();
     if trimmed.is_empty() {
         return false;
+    }
+    if is_minivi_v2_version(Some(trimmed)) {
+        return true;
     }
     let lower = trimmed.to_ascii_lowercase();
     if lower == "local" || lower.starts_with("source") || lower == "dev" {
@@ -838,16 +869,16 @@ pub fn resolve_data_dir(runtime_home: &Path, settings: &LaunchSettings) -> PathB
         .unwrap_or_else(|| default_data_dir(runtime_home))
 }
 
-/// Builds environment variables for cache/save folder routing (`VICTORY_CACHE_DIR`, `VICTORY_DATA_DIR`).
-/// Always sets `VICTORY_DATA_DIR` to the resolved saves folder (defaulting to `%LOCALAPPDATA%\victory\data`)
-/// so users coming from other forks keep their saves automatically.
+/// Builds environment variables for cache/save folder routing (`VICTORY_CACHE_DIR` / `LARP_CACHE_DIR`,
+/// `VICTORY_DATA_DIR` / `LARP_DATA_DIR`).
+/// Always sets both `VICTORY_DATA_DIR` and `LARP_DATA_DIR` to the resolved saves folder (defaulting
+/// to `%LOCALAPPDATA%\victory\data`) so saves work seamlessly across MiniVI v1 and v2.0.
 pub fn build_storage_env(runtime_home: &Path, settings: &LaunchSettings) -> Vec<(String, String)> {
     let mut env = Vec::new();
     let data_dir = resolve_data_dir(runtime_home, settings);
-    env.push((
-        "VICTORY_DATA_DIR".to_owned(),
-        data_dir.to_string_lossy().into_owned(),
-    ));
+    let data_str = data_dir.to_string_lossy().into_owned();
+    env.push(("VICTORY_DATA_DIR".to_owned(), data_str.clone()));
+    env.push(("LARP_DATA_DIR".to_owned(), data_str));
     if let Some(cache) = settings
         .cache_dir
         .as_deref()
@@ -855,6 +886,7 @@ pub fn build_storage_env(runtime_home: &Path, settings: &LaunchSettings) -> Vec<
         .filter(|s| !s.is_empty())
     {
         env.push(("VICTORY_CACHE_DIR".to_owned(), cache.to_owned()));
+        env.push(("LARP_CACHE_DIR".to_owned(), cache.to_owned()));
     }
     env
 }
@@ -1126,9 +1158,12 @@ pub fn normalize_env_override(raw_key: &str, raw_value: &str) -> Option<(String,
     if clean_key.is_empty()
         || clean_key == "VICTORY_"
         || clean_key == "MINIVI_"
+        || clean_key == "LARP_"
         || clean_key.contains('=')
         || clean_key.chars().any(char::is_whitespace)
-        || !(clean_key.starts_with("VICTORY_") || clean_key.starts_with("MINIVI_"))
+        || !(clean_key.starts_with("VICTORY_")
+            || clean_key.starts_with("MINIVI_")
+            || clean_key.starts_with("LARP_"))
     {
         return None;
     }
@@ -1151,15 +1186,39 @@ pub fn sanitize_extra_vars(vars: &[EnvOverride]) -> Vec<EnvOverride> {
     out
 }
 
+/// Maps a Series S scene height setting (`"1080"`, `"900"`, `"720"`, `"626"`, `"540"`) into a
+/// clean MiniVI v2.0 `--res <preset>` argument (`"1080p"`, `"900p"`, `"720p"`, etc.).
+pub fn series_s_res_to_v2_preset(series_s_res: &str) -> &'static str {
+    match series_s_res.trim().to_ascii_lowercase().as_str() {
+        "4k" | "2160" | "2160p" => "4k",
+        "1440" | "1440p" => "1440p",
+        "1080to1440" => "1080to1440",
+        "1080" | "1080p" => "1080p",
+        "900" | "900p" => "900p",
+        _ => "720p",
+    }
+}
+
 /// Translates `LaunchSettings` into exact `MiniVI.exe play` CLI arguments.
 pub fn build_play_args(title_exe: &Path, settings: &LaunchSettings) -> Vec<String> {
-    build_play_args_with_prefix(title_exe, settings, "VICTORY_")
+    build_play_args_for_build(title_exe, settings, "VICTORY_", false)
 }
 
 pub fn build_play_args_with_prefix(
     title_exe: &Path,
     settings: &LaunchSettings,
     prefix: &str,
+) -> Vec<String> {
+    build_play_args_for_build(title_exe, settings, prefix, false)
+}
+
+/// Translates `LaunchSettings` into exact `MiniVI.exe play` CLI arguments for either a MiniVI v1
+/// or MiniVI v2.0 (`larp` base) build.
+pub fn build_play_args_for_build(
+    title_exe: &Path,
+    settings: &LaunchSettings,
+    prefix: &str,
+    is_v2_build: bool,
 ) -> Vec<String> {
     let mut args = vec![
         "play".to_owned(),
@@ -1168,6 +1227,10 @@ pub fn build_play_args_with_prefix(
 
     if settings.console_profile == "series-s" {
         args.push("--series-s".to_owned());
+        if is_v2_build {
+            args.push("--res".to_owned());
+            args.push(series_s_res_to_v2_preset(&settings.series_s_res).to_owned());
+        }
     } else {
         args.push("--res".to_owned());
         args.push(settings.resolution.clone());
@@ -1231,15 +1294,33 @@ pub fn build_play_args_with_prefix(
     match effective_ray_tracing_mode(settings) {
         "hw" => {
             push_set("HW_RT", "1");
-            push_set("RAYS", "1");
+            if !is_v2_build {
+                push_set("RAYS", "1");
+            }
         }
         "sw" => {
-            push_set("BVH_BUILDER", "1");
-            push_set("RAYS", "1");
-            push_set("FIRSTLANE_OWN", "1");
-            push_set("AMBIENT_RT", "0.5,2.0,0.8");
+            if is_v2_build {
+                // Software RT flags (VICTORY_BVH_BUILDER / VICTORY_RAYS / VICTORY_AMBIENT_RT /
+                // VICTORY_FIRSTLANE_OWN) are v1-only; disable v2.0 default HW RT explicitly.
+                push_set("HW_RT", "0");
+                args.push("--set".to_owned());
+                args.push("LARP_HW_RT=0".to_owned());
+            } else {
+                push_set("BVH_BUILDER", "1");
+                push_set("RAYS", "1");
+                push_set("FIRSTLANE_OWN", "1");
+                push_set("AMBIENT_RT", "0.5,2.0,0.8");
+            }
         }
-        _ => {}
+        _ => {
+            // CRITICAL: MiniVI v2.0 (larp) enables Hardware Ray Tracing BY DEFAULT unless
+            // VICTORY_HW_RT=0 / LARP_HW_RT=0 is explicitly passed. v1 safely treats HW_RT=0 as off.
+            push_set("HW_RT", "0");
+            if is_v2_build {
+                args.push("--set".to_owned());
+                args.push("LARP_HW_RT=0".to_owned());
+            }
+        }
     }
 
     if settings.fullscreen {
@@ -1278,6 +1359,8 @@ pub fn build_play_args_with_prefix(
     {
         args.push("--set".to_owned());
         args.push(format!("VICTORY_CACHE_DIR={cache}"));
+        args.push("--set".to_owned());
+        args.push(format!("LARP_CACHE_DIR={cache}"));
     }
 
     if let Some(data) = settings
@@ -1288,6 +1371,8 @@ pub fn build_play_args_with_prefix(
     {
         args.push("--set".to_owned());
         args.push(format!("VICTORY_DATA_DIR={data}"));
+        args.push("--set".to_owned());
+        args.push(format!("LARP_DATA_DIR={data}"));
     }
 
     for ov in &settings.extra_vars {
@@ -1465,7 +1550,9 @@ mod tests {
             "VICTORY_MNK must not be pinned on CLI so F1 in-game input toggle works across restarts"
         );
         assert!(args.contains(&r"VICTORY_CACHE_DIR=E:\MiniVI-Cache".to_owned()));
+        assert!(args.contains(&r"LARP_CACHE_DIR=E:\MiniVI-Cache".to_owned()));
         assert!(args.contains(&r"VICTORY_DATA_DIR=E:\MiniVI-Saves\profile2".to_owned()));
+        assert!(args.contains(&r"LARP_DATA_DIR=E:\MiniVI-Saves\profile2".to_owned()));
         assert!(args.contains(&"VICTORY_CUSTOM_FLAG=42".to_owned()));
         assert!(!args.iter().any(|a| a.contains("VICTORY_DISABLED")));
     }
@@ -1775,18 +1862,100 @@ mod tests {
         assert!(hw_args.contains(&"VICTORY_RAYS=1".to_owned()));
         assert!(!hw_args.iter().any(|a| a.contains("VICTORY_BVH_BUILDER")));
 
-        // 4. `"off"` emits neither
+        // 4. `"off"` explicitly emits VICTORY_HW_RT=0 (so v2.0 never leaves HW RT on) and no SW RT flags
         let off_args = build_play_args(Path::new(r"D:\Title\sample.exe"), &LaunchSettings::default());
-        assert!(!off_args.iter().any(|a| a.contains("VICTORY_HW_RT")));
+        assert!(off_args.contains(&"VICTORY_HW_RT=0".to_owned()));
+        assert!(!off_args.contains(&"VICTORY_HW_RT=1".to_owned()));
         assert!(!off_args.iter().any(|a| a.contains("VICTORY_BVH_BUILDER")));
         assert!(!off_args.iter().any(|a| a.contains("VICTORY_RAYS")));
 
-        // 5. Version gate for v2026.12.03.08+
+        // 5. Version gate for v2026.12.03.08+ and v2.0+
         assert!(!version_supports_hw_rt("v2026.12.03.07"));
         assert!(!version_supports_hw_rt("v2026.12.03.04"));
         assert!(version_supports_hw_rt("v2026.12.03.08"));
         assert!(version_supports_hw_rt("v2026.12.03.12"));
+        assert!(version_supports_hw_rt("v2.0.0"));
+        assert!(version_supports_hw_rt("v2026.12.06.01-test.1"));
         assert!(version_supports_hw_rt("local"));
+    }
+
+    #[test]
+    fn build_play_args_for_v2_fixes_rt_off_series_s_res_cache_and_v1_flags() {
+        // 1. RT Off on v2.0 + Series S 1080p explicitly disables HW RT and passes --res 1080p
+        let mut s = LaunchSettings::default();
+        s.console_profile = "series-s".to_owned();
+        s.series_s_res = "1080".to_owned();
+        s.ray_tracing = false;
+        s.ray_tracing_mode = "off".to_owned();
+        s.cache_dir = Some(r"D:\MiniVICache".to_owned());
+        s.data_dir = Some(r"D:\MiniVISaves".to_owned());
+
+        let v2_off = build_play_args_for_build(
+            Path::new(r"D:\Title\sample.exe"),
+            &s,
+            "VICTORY_",
+            true,
+        );
+        assert!(v2_off.contains(&"--series-s".to_owned()));
+        assert!(v2_off.windows(2).any(|w| w == ["--res", "1080p"]));
+        assert!(v2_off.contains(&"VICTORY_HW_RT=0".to_owned()));
+        assert!(v2_off.contains(&"LARP_HW_RT=0".to_owned()));
+        assert!(v2_off.contains(&r"VICTORY_CACHE_DIR=D:\MiniVICache".to_owned()));
+        assert!(v2_off.contains(&r"LARP_CACHE_DIR=D:\MiniVICache".to_owned()));
+        assert!(v2_off.contains(&r"VICTORY_DATA_DIR=D:\MiniVISaves".to_owned()));
+        assert!(v2_off.contains(&r"LARP_DATA_DIR=D:\MiniVISaves".to_owned()));
+        assert!(!v2_off.iter().any(|a| a.contains("VICTORY_RAYS")));
+        assert!(!v2_off.iter().any(|a| a.contains("VICTORY_BVH_BUILDER")));
+
+        // 2. Series S 900p and 720p presets map cleanly; legacy 626/540 map safely to 720p
+        assert_eq!(series_s_res_to_v2_preset("1080"), "1080p");
+        assert_eq!(series_s_res_to_v2_preset("900"), "900p");
+        assert_eq!(series_s_res_to_v2_preset("720"), "720p");
+        assert_eq!(series_s_res_to_v2_preset("626"), "720p");
+        assert_eq!(series_s_res_to_v2_preset("540"), "720p");
+
+        // 3. HW RT on v2.0 emits VICTORY_HW_RT=1 without dead v1-only VICTORY_RAYS=1
+        let mut s_hw = s.clone();
+        s_hw.ray_tracing = true;
+        s_hw.ray_tracing_mode = "hw".to_owned();
+        let v2_hw = build_play_args_for_build(
+            Path::new(r"D:\Title\sample.exe"),
+            &s_hw,
+            "VICTORY_",
+            true,
+        );
+        assert!(v2_hw.contains(&"VICTORY_HW_RT=1".to_owned()));
+        assert!(!v2_hw.iter().any(|a| a.contains("VICTORY_RAYS")));
+        assert!(!v2_hw.iter().any(|a| a.contains("LARP_HW_RT=0")));
+
+        // 4. Legacy SW RT saved from v1 does not leak dead v1 flags onto v2.0 and disables HW RT
+        let mut s_sw = s.clone();
+        s_sw.ray_tracing = true;
+        s_sw.ray_tracing_mode = "sw".to_owned();
+        let v2_sw = build_play_args_for_build(
+            Path::new(r"D:\Title\sample.exe"),
+            &s_sw,
+            "VICTORY_",
+            true,
+        );
+        assert!(v2_sw.contains(&"VICTORY_HW_RT=0".to_owned()));
+        assert!(v2_sw.contains(&"LARP_HW_RT=0".to_owned()));
+        assert!(!v2_sw.iter().any(|a| a.contains("BVH_BUILDER")));
+        assert!(!v2_sw.iter().any(|a| a.contains("AMBIENT_RT")));
+        assert!(!v2_sw.iter().any(|a| a.contains("FIRSTLANE_OWN")));
+
+        // 5. build_storage_env routes both VICTORY_* and LARP_* cache/data env vars
+        let env = build_storage_env(Path::new(r"C:\Users\Test\AppData\Local\victory"), &s);
+        assert!(env.contains(&("VICTORY_DATA_DIR".to_owned(), r"D:\MiniVISaves".to_owned())));
+        assert!(env.contains(&("LARP_DATA_DIR".to_owned(), r"D:\MiniVISaves".to_owned())));
+        assert!(env.contains(&("VICTORY_CACHE_DIR".to_owned(), r"D:\MiniVICache".to_owned())));
+        assert!(env.contains(&("LARP_CACHE_DIR".to_owned(), r"D:\MiniVICache".to_owned())));
+
+        // 6. normalize_env_override accepts LARP_* overrides cleanly
+        assert_eq!(
+            normalize_env_override("LARP_STREAM_BUDGET=2500", "1"),
+            Some(("LARP_STREAM_BUDGET".to_owned(), "2500".to_owned()))
+        );
     }
 
     #[test]

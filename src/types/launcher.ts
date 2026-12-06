@@ -39,7 +39,7 @@ export interface EnvOverride {
 export interface LaunchSettings {
   console_profile: "series-s" | "series-x" | string;
   resolution: "1440" | "1080to1440" | "4k" | string;
-  series_s_res: "1080" | "720" | "626" | "540" | string;
+  series_s_res: "1080" | "900" | "720" | "626" | "540" | string;
   upscaler: "dlss" | "fsr" | "off" | string;
   dlss_mode: "dlaa" | "quality" | "balanced" | "performance" | "off" | string;
   frame_gen: "off" | "auto" | "2x" | "3x" | "4x" | string;
@@ -147,6 +147,7 @@ export interface PreflightReport {
   title_dir_valid: boolean;
   build_valid: boolean;
   victory_home_exists: boolean;
+  is_v2_build?: boolean;
   items: PreflightItem[];
   mod_proxy_dlls: string[];
 }

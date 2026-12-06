@@ -54,6 +54,10 @@ function helperLabel(action: string, status: CheckStatus): string {
       return status === "ok" ? "Reinstall" : status === "corrupt" ? "Repair" : "Install D3D12";
     case "get-mfg":
       return "Install MFG";
+    case "nv-profile":
+      return "Configure NVIDIA Shader Heap (2048 MB)";
+    case "nv-profile-remove":
+      return "Revert";
     default:
       return action;
   }
@@ -181,22 +185,35 @@ export function SetupView({
               </div>
 
               {item.helper_action && (
-                <button
-                  type="button"
-                  className={
-                    item.status === "warning" || item.status === "corrupt"
-                      ? "btn btn-primary"
-                      : "btn"
-                  }
-                  disabled={
-                    isBusy ||
-                    !preflight.build_valid ||
-                    (item.helper_action === "preload" && !preflight.title_dir_valid)
-                  }
-                  onClick={() => onRunHelper(item.helper_action!)}
-                >
-                  {helperLabel(item.helper_action, item.status)}
-                </button>
+                <div style={{ display: "flex", gap: 6, alignItems: "center", flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    className={
+                      item.status === "warning" || item.status === "corrupt"
+                        ? "btn btn-primary"
+                        : "btn"
+                    }
+                    disabled={
+                      isBusy ||
+                      !preflight.build_valid ||
+                      (item.helper_action === "preload" && !preflight.title_dir_valid)
+                    }
+                    onClick={() => onRunHelper(item.helper_action!)}
+                  >
+                    {helperLabel(item.helper_action, item.status)}
+                  </button>
+                  {item.helper_action === "nv-profile" && (
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={isBusy || !preflight.build_valid}
+                      title="Revert NVIDIA Shader Heap profile (runs MiniVI.exe nv-profile --remove)"
+                      onClick={() => onRunHelper("nv-profile-remove")}
+                    >
+                      Revert
+                    </button>
+                  )}
+                </div>
               )}
             </div>
           ))}

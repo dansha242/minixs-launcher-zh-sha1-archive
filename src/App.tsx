@@ -892,7 +892,13 @@ export default function App() {
   const handleRunHelper = async (action: string) => {
     try {
       await api.runHelper(action);
-      showToast(`Running MiniVI.exe ${action}...`);
+      const toastLabel =
+        action === "nv-profile"
+          ? "MiniVI.exe nv-profile --mb 2048 --exe MiniVI.exe"
+          : action === "nv-profile-remove"
+          ? "MiniVI.exe nv-profile --remove"
+          : `MiniVI.exe ${action}`;
+      showToast(`Running ${toastLabel}...`);
     } catch (e) {
       showToast(`Could not start ${action}: ${e}`);
     }
@@ -1357,6 +1363,7 @@ export default function App() {
               hardware={state.hardware}
               recommendation={state.recommendation}
               activeBuildVersion={activeBuild?.version ?? null}
+              activeBuildIsV2={Boolean(state.preflight.is_v2_build)}
               settings={state.config.launch_settings}
               profiles={state.config.profiles}
               activeProfileId={state.config.active_profile_id}
