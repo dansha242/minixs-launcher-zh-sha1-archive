@@ -110,10 +110,12 @@ const V1_ONLY_OVERRIDE_SUFFIXES = new Set([
 function isMiniViV2VersionTag(version: string | null): boolean {
   const raw = (version ?? "").trim().toLowerCase();
   if (!raw) return false;
-  if (raw.startsWith("v2.") || raw.startsWith("2.")) return true;
   const stripped = raw.replace(/^v/, "").split(/[-+]/)[0] ?? "";
-  const parts = stripped.split(".").slice(0, 3).map((n) => Number.parseInt(n, 10));
-  if (parts.length === 3 && parts.every((n) => Number.isFinite(n))) {
+  const parts = stripped.split(".").map((n) => Number.parseInt(n, 10));
+  if (parts.length >= 2 && Number.isFinite(parts[0]) && parts[0] >= 2 && parts[0] < 2000) {
+    return true;
+  }
+  if (parts.length >= 3 && parts.slice(0, 3).every((n) => Number.isFinite(n))) {
     const [y, m, d] = parts;
     if (y >= 2026 && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
       return y > 2026 || (y === 2026 && (m > 12 || (m === 12 && d >= 6)));
@@ -337,6 +339,16 @@ export function SettingsView({
     }
     if (settings.fullscreen) parts.push(`--set ${prefix}FULLSCREEN=1`);
     if (isV2Build && settings.hdr) parts.push("--set LARP_HDR=1");
+    const preloadThreads = (settings.preload_threads ?? "auto").trim().toLowerCase();
+    if (
+      isV2Build &&
+      (preloadThreads === "low" ||
+        preloadThreads === "medium" ||
+        preloadThreads === "high" ||
+        preloadThreads === "max")
+    ) {
+      parts.push(`--set LARP_PRELOAD_THREADS=${preloadThreads}`);
+    }
     if (settings.stats_overlay) parts.push(`--set ${prefix}OVERLAY=1`);
     if (settings.dred_mode !== "off") parts.push(`--set ${prefix}D3D12_DRED=${settings.dred_mode}`);
     if (settings.log_level !== "info") parts.push(`--set ${prefix}LOG=${settings.log_level}`);
@@ -641,6 +653,18 @@ export function SettingsView({
       {/* Graphics */}
       <section className="section-block">
         <h2 className="section-heading">Graphics</h2>
+        <p
+          style={{
+            margin: "0 0 8px",
+            fontSize: 12,
+            color: "var(--text-muted)",
+            lineHeight: 1.45,
+          }}
+        >
+          Adjust Profile, Resolution, DLSS/FSR, Ray Tracing, and FPS Cap here (clean per-launch
+          flags). Leave in-game <span className="mono">F10</span> Graphics on default so overrides
+          don&apos;t stick across restarts.
+        </p>
         <div className="flat-list">
           <div className="flat-row">
             <div className="flat-row-main">
@@ -1613,6 +1637,39 @@ export function SettingsView({
 
         {advancedOpen && (
           <div style={{ display: "flex", flexDirection: "column", gap: 10, paddingTop: 6 }}>
+            <div className="flat-list">
+              <div className="flat-row">
+                <div className="flat-row-main">
+                  <span className="flat-row-title">
+                    Shader Compile Threads (<span className="mono">LARP_PRELOAD_THREADS</span>)
+                  </span>
+                  <span className="flat-row-sub">
+                    Omitted on Auto (recommended). Helpful on 16-core/32-thread CPUs (e.g. 7950X)
+                    with 32&ndash;64 GB RAM for faster shader warmup.
+                  </span>
+                </div>
+                <select
+                  aria-label="Shader compile threads"
+                  className="select"
+                  value={
+                    settings.preload_threads === "low" ||
+                    settings.preload_threads === "medium" ||
+                    settings.preload_threads === "high" ||
+                    settings.preload_threads === "max"
+                      ? settings.preload_threads
+                      : "auto"
+                  }
+                  onChange={(e) => patch({ preload_threads: e.target.value })}
+                >
+                  <option value="auto">Auto (Recommended)</option>
+                  <option value="low">Low</option>
+                  <option value="medium">Medium</option>
+                  <option value="high">High</option>
+                  <option value="max">Max (32+ GB RAM)</option>
+                </select>
+              </div>
+            </div>
+
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
               <span style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
                 Switch prefix

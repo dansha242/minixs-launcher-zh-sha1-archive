@@ -352,28 +352,7 @@ pub const MINIVI_V2_MIN_AGILITY_SDK_VERSION: u32 = 620;
 /// Agility SDK `1.620+` on both Windows 10 and Windows 11.
 /// Returns `false` for older `v2026.12.04.*` / `v2026.12.05.*` v1.x builds.
 pub fn requires_agility_sdk_620(build_version: Option<&str>) -> bool {
-    let Some(raw) = build_version.map(str::trim).filter(|s| !s.is_empty()) else {
-        return false;
-    };
-    let lower = raw.to_ascii_lowercase();
-    if lower.starts_with("v2.") || lower.starts_with("2.") {
-        return true;
-    }
-    let stripped = lower.strip_prefix('v').unwrap_or(&lower);
-    let numeric_head = stripped.split(['-', '+']).next().unwrap_or(stripped);
-    let mut parts = numeric_head.split('.');
-    if let (Some(y_str), Some(m_str), Some(d_str)) = (parts.next(), parts.next(), parts.next()) {
-        if let (Ok(year), Ok(month), Ok(day)) = (
-            y_str.parse::<u32>(),
-            m_str.parse::<u32>(),
-            d_str.parse::<u32>(),
-        ) {
-            if year >= 2026 && (1..=12).contains(&month) && (1..=31).contains(&day) {
-                return (year, month, day) >= (2026, 12, 6);
-            }
-        }
-    }
-    false
+    crate::config::is_minivi_v2_version(build_version)
 }
 
 /// Returns `true` when either the build's version tag (`v2.*` or CalVer `>= v2026.12.06`) OR

@@ -4,32 +4,84 @@ import type {
   MiniViReleaseInfo,
 } from "../types/launcher";
 
+interface ParsedReleaseVersion {
+  core: number[];
+  prerelease: string | null;
+  isCalVer: boolean;
+  isSemVerV2Plus: boolean;
+}
+
+function parseReleaseVersion(tag: string): ParsedReleaseVersion | null {
+  const norm = tag.trim().replace(/^v/i, "");
+  if (!norm) return null;
+  const withoutBuild = norm.split("+")[0] ?? "";
+  const dashIdx = withoutBuild.indexOf("-");
+  const coreStr = (dashIdx >= 0 ? withoutBuild.slice(0, dashIdx) : withoutBuild).trim();
+  const prerelease = dashIdx >= 0 ? withoutBuild.slice(dashIdx + 1).trim() || null : null;
+
+  const parts = coreStr.split(".");
+  if (parts.length < 2) return null;
+  const core = parts.map((p) => (/^\d+$/.test(p) ? Number(p) : NaN));
+  if (!core.every((n) => Number.isFinite(n))) return null;
+
+  const first = core[0] ?? 0;
+  return {
+    core,
+    prerelease,
+    isCalVer: first >= 2000,
+    isSemVerV2Plus: first >= 2 && first < 2000,
+  };
+}
+
+function comparePrerelease(a: string, b: string): number {
+  const ap = a.split(/[.-]/);
+  const bp = b.split(/[.-]/);
+  const len = Math.max(ap.length, bp.length);
+  for (let i = 0; i < len; i++) {
+    const as = ap[i];
+    const bs = bp[i];
+    if (as === undefined && bs === undefined) return 0;
+    if (as === undefined) return -1;
+    if (bs === undefined) return 1;
+    if (/^\d+$/.test(as) && /^\d+$/.test(bs)) {
+      const diff = Number(as) - Number(bs);
+      if (diff !== 0) return diff;
+    } else {
+      const cmp = as.toLowerCase().localeCompare(bs.toLowerCase());
+      if (cmp !== 0) return cmp;
+    }
+  }
+  return 0;
+}
+
 /**
- * Compares two version/release tags numerically across dot/dash-separated segments
- * (e.g. `v2026.12.03.04` > `v2026.12.03.03`, `v2026.12.03.10` > `v2026.12.03.09`).
+ * Compares two version/release tags with explicit legacy CalVer (`v2026.*`) -> MiniXS SemVer
+ * (`v2.0.0+`) transition awareness so `v2.0.0` ALWAYS evaluates newer than `v2026.12.04.10` or
+ * `v2026.12.06.08-test.8` (never treating `2026 > 2` as newer).
  * Returns `true` strictly when `candidate` is newer than `current`.
  */
 export function isReleaseTagNewer(candidate: string, current: string): boolean {
   const cNorm = candidate.trim().replace(/^v/i, "");
   const curNorm = current.trim().replace(/^v/i, "");
-  if (!cNorm || !curNorm || cNorm === curNorm) return false;
+  if (!cNorm || !curNorm || cNorm.toLowerCase() === curNorm.toLowerCase()) return false;
 
-  const parseParts = (s: string): number[] | null => {
-    const clean = s.split(/[-+\s]/)[0];
-    const parts = clean.split(".");
-    if (parts.length < 2) return null;
-    const nums = parts.map((p) => (/^\d+$/.test(p) ? Number(p) : NaN));
-    return nums.every((n) => Number.isFinite(n)) ? nums : null;
-  };
-
-  const a = parseParts(cNorm);
-  const b = parseParts(curNorm);
+  const a = parseReleaseVersion(candidate);
+  const b = parseReleaseVersion(current);
   if (a && b) {
-    const len = Math.max(a.length, b.length);
+    // MiniXS SemVer v2.0.0+ ALWAYS supersedes legacy MiniVI CalVer v2026.*
+    if (a.isSemVerV2Plus && b.isCalVer) return true;
+    if (a.isCalVer && b.isSemVerV2Plus) return false;
+
+    const len = Math.max(a.core.length, b.core.length);
     for (let i = 0; i < len; i++) {
-      const av = a[i] ?? 0;
-      const bv = b[i] ?? 0;
+      const av = a.core[i] ?? 0;
+      const bv = b.core[i] ?? 0;
       if (av !== bv) return av > bv;
+    }
+    if (a.prerelease === null && b.prerelease !== null) return true;
+    if (a.prerelease !== null && b.prerelease === null) return false;
+    if (a.prerelease !== null && b.prerelease !== null) {
+      return comparePrerelease(a.prerelease, b.prerelease) > 0;
     }
     return false;
   }

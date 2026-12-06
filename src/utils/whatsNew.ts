@@ -187,8 +187,8 @@ export function parseWhatsNewBullets(
 }
 
 export const FALLBACK_LAUNCHER_HIGHLIGHTS: string[] = [
-  "MiniXS v2.0.0 ready: full MiniXS rebrand with seamless backward-compatible support for both MiniXS.exe (v2.0.0+) and legacy MiniVI.exe builds while preserving all existing settings, saves, and shader caches.",
-  "Setup & Preflight upgrades: 1-click Administrator Shader Heap Fix (2048 MB) for NVIDIA GPUs via UAC, Agility SDK < 1.620 update warning with 1-click Update (1.620+), and flattened game folder structure detection.",
-  "HDR Output toggle (LARP_HDR=1) in Settings for MiniXS v2.0 builds, plus a clearer first-launch pipeline warmup hint (~5–15 min once, ~25s on repeat launches).",
-  "Fixed PresentMon 2.x Desktop GUI popup & F9 stop reset, 125%/150% DPI screenshot black L-border, and false pso_fail:compute crash tags on clean LARP_HW_RT=0 runs.",
+  "Seamless upgrade to MiniXS v2.0.0: fixed SemVer vs legacy CalVer update ordering so users on v2026.12.04.10 or -test.N builds always see v2.0.0 as a new update and download MiniXS.exe + SHA-256 cleanly.",
+  "Added optional Shader Compile Threads preset (Auto / Low / Medium / High / Max for 32+ GB RAM) under Advanced Settings for faster shader warmup on high-core CPUs.",
+  "Added a clear Settings tip reminding players to configure graphics via the Launcher and keep in-game F10 Graphics on default.",
+  "Unified play-log recognition across minixs-play-, minivi-play-, and victory-play- logs for full backward and forward compatibility.",
 ];

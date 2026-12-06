@@ -53,6 +53,7 @@ export interface LaunchSettings {
   fps_limit: number;
   preload_before_launch: boolean;
   auto_preload_first_run: boolean;
+  preload_threads?: "auto" | "low" | "medium" | "high" | "max" | string;
   auto_capture_presentmon: boolean;
   dred_mode: "off" | "light" | "full" | string;
   log_level: "info" | "debug" | "trace" | string;

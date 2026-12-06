@@ -52,6 +52,10 @@ pub struct LaunchSettings {
     pub preload_before_launch: bool,
     /// Automatically runs one-time shader warmup on Play when the shader cache is empty/missing (default `true`).
     pub auto_preload_first_run: bool,
+    /// Optional shader/pipeline compile thread preset (`"auto"`, `"low"`, `"medium"`, `"high"`, `"max"`),
+    /// mapped to `LARP_PRELOAD_THREADS` on MiniXS v2.0 (omitted when `"auto"`).
+    #[serde(default = "default_preload_threads")]
+    pub preload_threads: String,
     /// Automatically captures a PresentMon CSV during PortWatch Lab preset launches (default `true` on Lab presets, `false` on normal play).
     pub auto_capture_presentmon: bool,
     /// GPU crash breadcrumb diagnostics: `"off"`, `"light"`, or `"full"`.
@@ -74,6 +78,20 @@ pub struct LaunchSettings {
     pub extra_vars: Vec<EnvOverride>,
 }
 
+fn default_preload_threads() -> String {
+    "auto".to_owned()
+}
+
+pub fn normalize_preload_threads(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "low" => "low",
+        "medium" => "medium",
+        "high" => "high",
+        "max" => "max",
+        _ => "auto",
+    }
+}
+
 impl Default for LaunchSettings {
     fn default() -> Self {
         Self {
@@ -93,6 +111,7 @@ impl Default for LaunchSettings {
             fps_limit: 1000,
             preload_before_launch: false,
             auto_preload_first_run: true,
+            preload_threads: "auto".to_owned(),
             auto_capture_presentmon: false,
             dred_mode: "off".to_owned(),
             log_level: "info".to_owned(),
@@ -606,20 +625,20 @@ pub fn is_minivi_v2_version(version: Option<&str>) -> bool {
         return false;
     };
     let lower = raw.to_ascii_lowercase();
-    if lower.starts_with("v2.") || lower.starts_with("2.") {
-        return true;
-    }
     let stripped = lower.strip_prefix('v').unwrap_or(&lower);
     let numeric_head = stripped.split(['-', '+']).next().unwrap_or(stripped);
     let mut parts = numeric_head.split('.');
-    if let (Some(y_str), Some(m_str), Some(d_str)) = (parts.next(), parts.next(), parts.next()) {
-        if let (Ok(year), Ok(month), Ok(day)) = (
-            y_str.parse::<u32>(),
-            m_str.parse::<u32>(),
-            d_str.parse::<u32>(),
-        ) {
-            if year >= 2026 && (1..=12).contains(&month) && (1..=31).contains(&day) {
-                return (year, month, day) >= (2026, 12, 6);
+    if let (Some(first_str), Some(second_str)) = (parts.next(), parts.next()) {
+        if let (Ok(first), Ok(second)) = (first_str.parse::<u32>(), second_str.parse::<u32>()) {
+            // SemVer v2.0.0+ (`2 <= major < 2000`)
+            if (2..2000).contains(&first) {
+                return true;
+            }
+            // CalVer `>= v2026.12.06`
+            if let Some(day) = parts.next().and_then(|d| d.parse::<u32>().ok()) {
+                if first >= 2026 && (1..=12).contains(&second) && (1..=31).contains(&day) {
+                    return (first, second, day) >= (2026, 12, 6);
+                }
             }
         }
     }
@@ -975,6 +994,10 @@ pub fn build_play_env(runtime_home: &Path, settings: &LaunchSettings) -> Vec<(St
         "VICTORY_RESTART_EXIT_CODE".to_owned(),
         SILENT_RESTART_EXIT_CODE.to_string(),
     ));
+    let preload_threads = normalize_preload_threads(&settings.preload_threads);
+    if preload_threads != "auto" {
+        env.push(("LARP_PRELOAD_THREADS".to_owned(), preload_threads.to_owned()));
+    }
     env
 }
 
@@ -1403,6 +1426,14 @@ pub fn build_play_args_for_build(
     if is_v2_build && settings.hdr {
         args.push("--set".to_owned());
         args.push("LARP_HDR=1".to_owned());
+    }
+
+    if is_v2_build {
+        let preload_threads = normalize_preload_threads(&settings.preload_threads);
+        if preload_threads != "auto" {
+            args.push("--set".to_owned());
+            args.push(format!("LARP_PRELOAD_THREADS={preload_threads}"));
+        }
     }
 
     if settings.stats_overlay {
@@ -2209,5 +2240,60 @@ mod tests {
         // Intact folder with `data\` passes cleanly
         std::fs::create_dir_all(flat.path().join("data")).unwrap();
         assert!(validate_game_dir_structure(&flat_exe).is_ok());
+    }
+
+    #[test]
+    fn preload_threads_omits_on_auto_and_emits_larp_preload_threads_when_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = LaunchSettings::default();
+        assert_eq!(s.preload_threads, "auto");
+
+        // Auto omits LARP_PRELOAD_THREADS from both CLI args and play/warmup env
+        let auto_args = build_play_args_for_build(
+            Path::new(r"D:\Title\sample_title.exe"),
+            &s,
+            "VICTORY_",
+            true,
+        );
+        assert!(
+            !auto_args.iter().any(|a| a.starts_with("LARP_PRELOAD_THREADS=")),
+            "Auto must omit LARP_PRELOAD_THREADS from CLI args"
+        );
+        let auto_env = build_play_env(dir.path(), &s);
+        assert!(
+            !auto_env.iter().any(|(k, _)| k == "LARP_PRELOAD_THREADS"),
+            "Auto must omit LARP_PRELOAD_THREADS from env"
+        );
+
+        // Explicit presets emit exact lowercase values on v2.0 builds and warmup env
+        for level in ["low", "medium", "high", "max"] {
+            s.preload_threads = level.to_owned();
+            let v2_args = build_play_args_for_build(
+                Path::new(r"D:\Title\sample_title.exe"),
+                &s,
+                "VICTORY_",
+                true,
+            );
+            assert!(
+                v2_args.contains(&format!("LARP_PRELOAD_THREADS={level}")),
+                "expected LARP_PRELOAD_THREADS={level} in v2 args"
+            );
+            let v1_args = build_play_args_for_build(
+                Path::new(r"D:\Title\sample_title.exe"),
+                &s,
+                "VICTORY_",
+                false,
+            );
+            assert!(
+                !v1_args.iter().any(|a| a.starts_with("LARP_PRELOAD_THREADS=")),
+                "v1 args must not emit LARP_PRELOAD_THREADS"
+            );
+            let env = build_play_env(dir.path(), &s);
+            assert!(
+                env.iter()
+                    .any(|(k, v)| k == "LARP_PRELOAD_THREADS" && v == level),
+                "expected LARP_PRELOAD_THREADS={level} in env"
+            );
+        }
     }
 }

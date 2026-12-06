@@ -2342,10 +2342,13 @@ async fn list_feedback_log_choices(
         });
     }
 
-    // 2. Recent `minivi-play-*.log` files not already represented by a Lab Run
+    // 2. Recent `minixs-play-*.log` / `minivi-play-*.log` files not already represented by a Lab Run
     for log_file in victory_logs.iter().take(20) {
         let lower_name = log_file.name.to_ascii_lowercase();
-        if !(lower_name.starts_with("minivi-play-") || lower_name.starts_with("victory-play-")) {
+        if !(lower_name.starts_with("minixs-play-")
+            || lower_name.starts_with("minivi-play-")
+            || lower_name.starts_with("victory-play-"))
+        {
             continue;
         }
         if seen_log_keys.contains(&lower_name) {

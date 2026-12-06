@@ -56,11 +56,10 @@ pub const PRIMARY_EXE_NAME: &str = "MiniVI.exe";
 pub const LEGACY_EXE_NAME: &str = "victory.exe";
 pub const PRIMARY_SHA256_ASSET: &str = "MiniVI.exe.sha256";
 
-/// Returns `true` for SemVer `v2.0.0+` releases that ship `MiniXS.exe` (vs older `v2026.*`
-/// CalVer builds that shipped `MiniVI.exe`).
+/// Returns `true` for SemVer `v2.0.0+` releases (`2 <= major < 2000`) that ship `MiniXS.exe`
+/// (vs older `v2026.*` CalVer builds that shipped `MiniVI.exe`).
 pub fn tag_prefers_minixs_exe(tag: &str) -> bool {
-    let lower = tag.trim().to_ascii_lowercase();
-    lower.starts_with("v2.") || lower.starts_with("2.")
+    parse_release_version(tag).is_some_and(|v| v.is_semver_v2_plus())
 }
 
 #[cfg(windows)]
@@ -396,6 +395,108 @@ pub fn parse_sha256_for_exact_file(checksum_text: &str, expected_filename: &str)
     None
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedReleaseVersion {
+    core: Vec<u64>,
+    prerelease: Option<String>,
+}
+
+impl ParsedReleaseVersion {
+    /// Legacy MiniVI CalVer tags use a 4-digit year as the first segment (`v2026.12.04.10`,
+    /// `v2026.12.06.08-test.8`).
+    fn is_calver(&self) -> bool {
+        self.core.first().copied().unwrap_or(0) >= 2000
+    }
+
+    /// Post-rebrand MiniXS SemVer `v2.0.0+` tags (`2 <= major < 2000`).
+    fn is_semver_v2_plus(&self) -> bool {
+        matches!(self.core.first().copied(), Some(2..=1999))
+    }
+}
+
+fn parse_release_version(version: &str) -> Option<ParsedReleaseVersion> {
+    let trimmed = version.trim().trim_start_matches(['v', 'V']);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let without_build = trimmed.split('+').next()?;
+    let (core_str, prerelease) = match without_build.split_once('-') {
+        Some((c, pre)) => {
+            let pre = pre.trim();
+            (c.trim(), (!pre.is_empty()).then(|| pre.to_owned()))
+        }
+        None => (without_build.trim(), None),
+    };
+    let mut core = Vec::new();
+    for seg in core_str.split('.') {
+        if seg.is_empty() || !seg.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        core.push(seg.parse::<u64>().ok()?);
+    }
+    if core.len() < 2 {
+        return None;
+    }
+    Some(ParsedReleaseVersion { core, prerelease })
+}
+
+fn compare_prerelease_labels(a: &str, b: &str) -> std::cmp::Ordering {
+    let a_parts: Vec<&str> = a.split(['.', '-']).collect();
+    let b_parts: Vec<&str> = b.split(['.', '-']).collect();
+    let len = a_parts.len().max(b_parts.len());
+    for i in 0..len {
+        match (a_parts.get(i), b_parts.get(i)) {
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (Some(ap), Some(bp)) => {
+                let ord = match (ap.parse::<u64>(), bp.parse::<u64>()) {
+                    (Ok(an), Ok(bn)) => an.cmp(&bn),
+                    _ => ap.to_ascii_lowercase().cmp(&bp.to_ascii_lowercase()),
+                };
+                if ord != std::cmp::Ordering::Equal {
+                    return ord;
+                }
+            }
+        }
+    }
+    std::cmp::Ordering::Equal
+}
+
+/// Compares two release version tags with explicit MiniVI CalVer -> MiniXS SemVer v2.0.0+
+/// transition awareness: any SemVer `v2.0.0+` tag (`2 <= major < 2000`) ALWAYS compares newer
+/// than legacy CalVer `v2026.*` tags (`major >= 2000`) so `2026 > 2` never masks `v2.0.0`.
+pub fn compare_release_tags(a: &str, b: &str) -> std::cmp::Ordering {
+    let a_norm = a.trim().trim_start_matches(['v', 'V']);
+    let b_norm = b.trim().trim_start_matches(['v', 'V']);
+    if a_norm.eq_ignore_ascii_case(b_norm) {
+        return std::cmp::Ordering::Equal;
+    }
+    if let (Some(pa), Some(pb)) = (parse_release_version(a), parse_release_version(b)) {
+        if pa.is_calver() && pb.is_semver_v2_plus() {
+            return std::cmp::Ordering::Less;
+        }
+        if pa.is_semver_v2_plus() && pb.is_calver() {
+            return std::cmp::Ordering::Greater;
+        }
+        let max_len = pa.core.len().max(pb.core.len());
+        for i in 0..max_len {
+            let av = pa.core.get(i).copied().unwrap_or(0);
+            let bv = pb.core.get(i).copied().unwrap_or(0);
+            if av != bv {
+                return av.cmp(&bv);
+            }
+        }
+        return match (&pa.prerelease, &pb.prerelease) {
+            (None, None) => std::cmp::Ordering::Equal,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (Some(ap), Some(bp)) => compare_prerelease_labels(ap, bp),
+        };
+    }
+    a_norm.cmp(b_norm)
+}
+
 /// Parses a `major.minor.patch` semver string (ignoring optional leading `v` or `-prerelease`).
 pub fn parse_semver(version: &str) -> Option<(u64, u64, u64)> {
     let clean = version
@@ -410,10 +511,11 @@ pub fn parse_semver(version: &str) -> Option<(u64, u64, u64)> {
     Some((major, minor, patch))
 }
 
-/// Returns true iff `latest` is strictly newer than `current`.
+/// Returns true iff `latest` is strictly newer than `current` (handles Launcher SemVer,
+/// legacy MiniVI CalVer `v2026.*`, and the CalVer -> MiniXS SemVer `v2.0.0+` transition).
 pub fn is_newer_version(current: &str, latest: &str) -> bool {
-    match (parse_semver(current), parse_semver(latest)) {
-        (Some(c), Some(l)) => l > c,
+    match (parse_release_version(current), parse_release_version(latest)) {
+        (Some(_), Some(_)) => compare_release_tags(latest, current) == std::cmp::Ordering::Greater,
         _ => {
             let c = current.trim().trim_start_matches(['v', 'V']);
             let l = latest.trim().trim_start_matches(['v', 'V']);
@@ -1163,12 +1265,12 @@ fn filter_v_releases(gh_releases: Vec<GhRelease>) -> Vec<MiniViReleaseInfo> {
             }
         })
         .collect();
-    // Sort newest-first by published_at (then tag_name) because GitHub's /releases endpoint
-    // can interleave or push toggled prereleases behind older stable releases.
+    // Sort newest-first by published_at (then version order via `compare_release_tags` so
+    // SemVer `v2.0.0+` always sorts above legacy CalVer `v2026.*` even on tied/empty dates).
     items.sort_by(|a, b| {
         b.published_at
             .cmp(&a.published_at)
-            .then_with(|| b.tag_name.cmp(&a.tag_name))
+            .then_with(|| compare_release_tags(&b.tag_name, &a.tag_name))
     });
     items.truncate(15);
     items
@@ -1192,12 +1294,8 @@ pub async fn install_minivi_release(
     app: &AppHandle,
     release: &MiniViReleaseInfo,
 ) -> Result<InstalledBuild> {
-    let exe_asset = release
-        .exe_asset
-        .as_ref()
-        .context("This release does not contain a MiniXS.exe or MiniVI.exe asset")?;
-
-    let emit = |stage: &str, percent: f64, message: String| {
+    let builds_root = launcher_data_dir().join("builds");
+    install_minivi_release_into(release, &builds_root, |stage, percent, message| {
         let _ = app.emit(
             "source-build-progress",
             SourceBuildProgress {
@@ -1206,10 +1304,25 @@ pub async fn install_minivi_release(
                 message,
             },
         );
-    };
+    })
+    .await
+}
+
+async fn install_minivi_release_into<F>(
+    release: &MiniViReleaseInfo,
+    builds_root: &Path,
+    mut emit: F,
+) -> Result<InstalledBuild>
+where
+    F: FnMut(&str, f64, String),
+{
+    let exe_asset = release
+        .exe_asset
+        .as_ref()
+        .context("This release does not contain a MiniXS.exe or MiniVI.exe asset")?;
 
     let tag_folder = sanitize_tag_for_folder(&release.tag_name);
-    let dest_dir = launcher_data_dir().join("builds").join(&tag_folder);
+    let dest_dir = builds_root.join(&tag_folder);
     std::fs::create_dir_all(&dest_dir)?;
 
     let final_exe_name = if exe_asset.name.eq_ignore_ascii_case(MINIXS_EXE_NAME) {
@@ -3744,5 +3857,143 @@ mod tests {
         assert!(reconcile_installed_builds(&mut cfg, &builds_root));
         assert!(cfg.builds.iter().any(|b| b.id == "gh-v2.0.0" && b.exe_path.ends_with("MiniXS.exe")));
         assert!(cfg.builds.iter().any(|b| b.id == "gh-v2026.12.04.10" && b.exe_path.ends_with("MiniVI.exe")));
+    }
+
+    #[tokio::test]
+    async fn semver_v2_is_newer_than_calver_and_installs_minixs_with_sha256() {
+        use std::io::Read;
+
+        // 1. SemVer v2.0.0+ MUST always evaluate newer than legacy CalVer v2026.* (never 2026 > 2)
+        assert!(is_newer_version("v2026.12.04.10", "v2.0.0"));
+        assert!(is_newer_version("v2026.12.06.08-test.8", "v2.0.0"));
+        assert!(is_newer_version("v2026.12.06.08-test.8", "v2.0.0-rc.1"));
+        assert!(!is_newer_version("v2.0.0", "v2026.12.04.10"));
+        assert!(!is_newer_version("v2.0.0", "v2026.12.06.08-test.8"));
+        assert!(!is_newer_version("v2.0.0", "v2.0.0"));
+        assert!(is_newer_version("v2.0.0-rc.1", "v2.0.0"));
+        assert!(is_newer_version("v2.0.0", "v2.0.1"));
+        assert!(is_newer_version("v2.0.0", "v3.0.0"));
+        assert!(is_newer_version("v2026.12.04.09", "v2026.12.04.10"));
+        assert!(is_newer_version("v2026.12.06.08-test.7", "v2026.12.06.08-test.8"));
+        assert!(is_newer_version("v2026.12.06.08-test.8", "v2026.12.06.08"));
+        assert!(tag_prefers_minixs_exe("v2.0.0"));
+        assert!(tag_prefers_minixs_exe("v3.1.0"));
+        assert!(!tag_prefers_minixs_exe("v2026.12.04.10"));
+        assert!(!tag_prefers_minixs_exe("v2026.12.06.08-test.8"));
+
+        // 2. Spin up a local loopback HTTP server serving MiniXS.exe + MiniXS.exe.sha256
+        let payload: &'static [u8] = b"MZ-MINIXS-V2.0.0-FAKE-PE-PAYLOAD";
+        let expected_sha: String = {
+            let mut h = Sha256::new();
+            h.update(payload);
+            h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+        };
+        let sha_body = format!("{expected_sha}  MiniXS.exe\r\n");
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let sha_body_clone = sha_body.clone();
+        let requested_paths = std::sync::Arc::new(StdMutex::new(Vec::<String>::new()));
+        let paths_for_server = requested_paths.clone();
+
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("")
+                    .to_owned();
+                paths_for_server.lock().unwrap().push(path.clone());
+
+                let (status, body): (&str, &[u8]) = if path.ends_with("/MiniXS.exe") {
+                    ("200 OK", payload)
+                } else if path.ends_with("/MiniXS.exe.sha256") {
+                    ("200 OK", sha_body_clone.as_bytes())
+                } else {
+                    ("404 Not Found", b"not found")
+                };
+                let resp_head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(resp_head.as_bytes());
+                let _ = stream.write_all(body);
+                let _ = stream.flush();
+            }
+        });
+
+        // 3. Parse a feed with tied timestamps containing v2026.12.04.10, v2026.12.06.08-test.8,
+        //    and v2.0.0; verify v2.0.0 wins as recommended and installs MiniXS.exe + MiniXS.exe.sha256.
+        let feed_json = serde_json::json!([
+            {
+                "tag_name": "v2026.12.04.10",
+                "name": "MiniVI v2026.12.04.10",
+                "published_at": "2026-12-06T20:00:00Z",
+                "html_url": "https://github.com/Androtim/MiniVI/releases/tag/v2026.12.04.10",
+                "prerelease": false,
+                "draft": false,
+                "assets": [
+                    { "name": "MiniVI.exe", "browser_download_url": format!("http://{addr}/v2026.12.04.10/MiniVI.exe"), "size": 100 }
+                ]
+            },
+            {
+                "tag_name": "v2026.12.06.08-test.8",
+                "name": "MiniVI v2026.12.06.08-test.8",
+                "published_at": "2026-12-06T20:00:00Z",
+                "html_url": "https://github.com/Androtim/MiniVI/releases/tag/v2026.12.06.08-test.8",
+                "prerelease": true,
+                "draft": false,
+                "assets": [
+                    { "name": "MiniVI.exe", "browser_download_url": format!("http://{addr}/v2026.12.06.08-test.8/MiniVI.exe"), "size": 100 }
+                ]
+            },
+            {
+                "tag_name": "v2.0.0",
+                "name": "MiniXS v2.0.0",
+                "published_at": "2026-12-06T20:00:00Z",
+                "html_url": "https://github.com/Androtim/MiniVI/releases/tag/v2.0.0",
+                "prerelease": false,
+                "draft": false,
+                "assets": [
+                    { "name": "MiniXS.exe", "browser_download_url": format!("http://{addr}/v2.0.0/MiniXS.exe"), "size": payload.len() },
+                    { "name": "MiniXS.exe.sha256", "browser_download_url": format!("http://{addr}/v2.0.0/MiniXS.exe.sha256"), "size": sha_body.len() }
+                ]
+            }
+        ])
+        .to_string();
+
+        let releases = parse_releases_feed(&feed_json).unwrap();
+        let recommended = select_recommended_release(&releases).unwrap();
+        assert_eq!(recommended.tag_name, "v2.0.0");
+        assert!(is_newer_version("v2026.12.04.10", &recommended.tag_name));
+        assert!(is_newer_version("v2026.12.06.08-test.8", &recommended.tag_name));
+        assert_eq!(recommended.exe_asset.as_ref().unwrap().name, "MiniXS.exe");
+        assert_eq!(
+            recommended.sha256_asset.as_ref().unwrap().name,
+            "MiniXS.exe.sha256"
+        );
+
+        let root = tempfile::tempdir().unwrap();
+        let builds_root = root.path().join("builds");
+        let installed = install_minivi_release_into(recommended, &builds_root, |_, _, _| {})
+            .await
+            .unwrap();
+        server.join().unwrap();
+
+        assert_eq!(installed.id, "gh-v2.0.0");
+        assert_eq!(installed.name, "MiniXS v2.0.0");
+        assert_eq!(installed.version, "v2.0.0");
+        assert_eq!(installed.sha256, expected_sha);
+        assert!(installed.exe_path.ends_with("MiniXS.exe"));
+        assert_eq!(std::fs::read(&installed.exe_path).unwrap(), payload);
+
+        let seen = requested_paths.lock().unwrap().clone();
+        assert!(seen.iter().any(|p| p == "/v2.0.0/MiniXS.exe"));
+        assert!(seen.iter().any(|p| p == "/v2.0.0/MiniXS.exe.sha256"));
     }
 }
