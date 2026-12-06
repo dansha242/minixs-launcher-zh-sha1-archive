@@ -92,7 +92,8 @@ use crate::updater::{
     cleanup_stale_update_dirs, delete_managed_build_from_disk, fetch_minivi_releases,
     fetch_recent_commits, fetch_remote_advisories, install_launcher_update, install_minivi_release,
     is_self_update_in_progress, managed_builds_dir, reconcile_installed_builds,
-    register_local_build, sync_and_build_from_source, BuildToolchainStatus, LauncherAdvisories,
+    register_local_build, spawn_legacy_install_cleanup_if_present, sync_and_build_from_source,
+    try_trampoline_from_legacy_install, BuildToolchainStatus, LauncherAdvisories,
     LauncherUpdateInfo, MiniViReleaseInfo, SourceBuildProgress, SourceCommitInfo,
 };
 
@@ -2790,6 +2791,17 @@ async fn dismiss_startup_updater(app: AppHandle) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Seamless v0.1.x -> v0.2.0 migration:
+    // 1. If launched from legacy `%LOCALAPPDATA%\MiniVI Launcher\minivi-launcher.exe` after v0.2.0
+    //    NSIS installed `%LOCALAPPDATA%\MiniXS Launcher\minivi-launcher.exe`, trampoline immediately
+    //    into the new install and exit so the legacy folder can be uninstalled cleanly.
+    if try_trampoline_from_legacy_install() {
+        return;
+    }
+    // 2. If running from `%LOCALAPPDATA%\MiniXS Launcher` and a legacy `MiniVI Launcher\uninstall.exe`
+    //    is still present, silently uninstall the old folder/shortcut in the background.
+    spawn_legacy_install_cleanup_if_present();
+
     let hardware = detect_hardware();
     let mut cfg = load_config_from(&config_file_path());
     let mut dirty = false;

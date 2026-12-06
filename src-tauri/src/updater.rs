@@ -70,6 +70,9 @@ static SELF_UPDATE_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 pub const LAUNCHER_SETUP_ASSET: &str = "MiniVI-Launcher-setup.exe";
 pub const LAUNCHER_PORTABLE_ASSET: &str = "MiniVI-Launcher-portable.exe";
 pub const LAUNCHER_SHA256SUMS_ASSET: &str = "SHA256SUMS.txt";
+pub const LEGACY_INSTALL_DIR_NAME: &str = "MiniVI Launcher";
+pub const CURRENT_INSTALL_DIR_NAME: &str = "MiniXS Launcher";
+pub const LEGACY_CLEANUP_ARG: &str = "--cleanup-legacy-install";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReleaseAssetInfo {
@@ -1784,6 +1787,119 @@ pub async fn fetch_remote_advisories(force_revalidate: bool) -> LauncherAdvisori
     LauncherAdvisories::default()
 }
 
+fn normalize_win_path_key(path: &Path) -> String {
+    path.to_string_lossy()
+        .trim()
+        .trim_end_matches(['\\', '/'])
+        .replace('/', "\\")
+        .to_ascii_lowercase()
+}
+
+/// If `current_exe` is running from the legacy `%LOCALAPPDATA%\MiniVI Launcher` directory while
+/// the migrated `%LOCALAPPDATA%\MiniXS Launcher\<exe>` installation exists, returns the new
+/// executable path so the legacy binary can trampoline seamlessly into the migrated install.
+pub fn resolve_legacy_migration_target(
+    current_exe: &Path,
+    local_app_data: &Path,
+) -> Option<PathBuf> {
+    let parent = current_exe.parent()?;
+    let legacy_dir = local_app_data.join(LEGACY_INSTALL_DIR_NAME);
+    if normalize_win_path_key(parent) != normalize_win_path_key(&legacy_dir) {
+        return None;
+    }
+    let exe_name = current_exe.file_name()?;
+    let target = local_app_data.join(CURRENT_INSTALL_DIR_NAME).join(exe_name);
+    if target.is_file() && normalize_win_path_key(&target) != normalize_win_path_key(current_exe) {
+        Some(target)
+    } else {
+        None
+    }
+}
+
+/// When running from `%LOCALAPPDATA%\MiniXS Launcher`, returns `%LOCALAPPDATA%\MiniVI Launcher\uninstall.exe`
+/// if a legacy installation is still present so it can be silently removed in the background.
+pub fn resolve_legacy_uninstaller_for_cleanup(
+    current_exe: &Path,
+    local_app_data: &Path,
+) -> Option<PathBuf> {
+    let parent = current_exe.parent()?;
+    let current_dir = local_app_data.join(CURRENT_INSTALL_DIR_NAME);
+    if normalize_win_path_key(parent) != normalize_win_path_key(&current_dir) {
+        return None;
+    }
+    let legacy_uninst = local_app_data
+        .join(LEGACY_INSTALL_DIR_NAME)
+        .join("uninstall.exe");
+    legacy_uninst.is_file().then_some(legacy_uninst)
+}
+
+/// One-shot startup trampoline for legacy `%LOCALAPPDATA%\MiniVI Launcher` self-updaters:
+/// when the v0.2.0+ NSIS post-install hook copies the new binary over the old folder's `.exe`,
+/// the old updater's relaunch starts here, immediately hands off to `%LOCALAPPDATA%\MiniXS Launcher`,
+/// and returns `true` so this legacy process exits immediately (releasing its file lock for cleanup).
+#[cfg(windows)]
+pub fn try_trampoline_from_legacy_install() -> bool {
+    let Ok(current_exe) = std::env::current_exe() else {
+        return false;
+    };
+    let Some(local_app_data) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) else {
+        return false;
+    };
+    let Some(target) = resolve_legacy_migration_target(&current_exe, &local_app_data) else {
+        return false;
+    };
+    let mut args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let has_cleanup_flag = args
+        .iter()
+        .any(|a| a.to_string_lossy().eq_ignore_ascii_case(LEGACY_CLEANUP_ARG));
+    if !has_cleanup_flag {
+        args.push(std::ffi::OsString::from(LEGACY_CLEANUP_ARG));
+    }
+    std::process::Command::new(&target)
+        .args(&args)
+        .spawn()
+        .is_ok()
+}
+
+#[cfg(not(windows))]
+pub fn try_trampoline_from_legacy_install() -> bool {
+    false
+}
+
+/// Silently removes a leftover `%LOCALAPPDATA%\MiniVI Launcher` installation (folder, Start Menu
+/// shortcut, and duplicate Installed Apps entry) once the migrated `%LOCALAPPDATA%\MiniXS Launcher`
+/// binary is running. Never touches `%LOCALAPPDATA%\minivi-launcher`, `victory`, or `larp` data.
+#[cfg(windows)]
+pub fn spawn_legacy_install_cleanup_if_present() {
+    use std::os::windows::process::CommandExt;
+
+    let Ok(current_exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(local_app_data) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) else {
+        return;
+    };
+    let Some(legacy_uninst) =
+        resolve_legacy_uninstaller_for_cleanup(&current_exe, &local_app_data)
+    else {
+        return;
+    };
+    std::thread::spawn(move || {
+        // Wait briefly so any trampoline process in the legacy folder has fully exited and released
+        // its executable handle before NSIS uninstall.exe deletes the folder.
+        std::thread::sleep(std::time::Duration::from_millis(2000));
+        if legacy_uninst.is_file() {
+            let _ = std::process::Command::new(&legacy_uninst)
+                .arg("/S")
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
+        }
+    });
+}
+
+#[cfg(not(windows))]
+pub fn spawn_legacy_install_cleanup_if_present() {}
+
 /// Generates a self-cleaning Windows `.cmd` helper that waits until no `minivi-launcher.exe`
 /// process remains, runs the verified NSIS installer (`start "" /WAIT "<setup>" /S`) or portable
 /// swap, logs every step to `updates/update.log`, and relaunches the updated app.
@@ -1834,16 +1950,40 @@ pub fn build_apply_update_script(
     s.push_str("echo [%DATE% %TIME%] Launcher exited cleanly; applying update >> \"%LOG%\"\r\n");
 
     if install_mode == "installed" {
+        let is_legacy_install_dir = current_exe
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case(LEGACY_INSTALL_DIR_NAME));
+
         s.push_str(&format!(
             "echo [%DATE% %TIME%] Running NSIS silent installer: {dl} /S >> \"%LOG%\"\r\n"
         ));
         s.push_str(&format!("start \"\" /WAIT \"{dl}\" /S\r\n"));
         s.push_str("echo [%DATE% %TIME%] NSIS installer exited with code %ERRORLEVEL% >> \"%LOG%\"\r\n");
         s.push_str("\"%SystemRoot%\\System32\\ping.exe\" -n 2 127.0.0.1 >nul\r\n");
-        s.push_str(&format!(
-            "echo [%DATE% %TIME%] Relaunching {exe} --updated >> \"%LOG%\"\r\n"
-        ));
-        s.push_str(&format!("start \"\" \"{exe}\" --updated\r\n"));
+        if is_legacy_install_dir {
+            s.push_str(&format!(
+                "if exist \"%LOCALAPPDATA%\\{CURRENT_INSTALL_DIR_NAME}\\{exe_name}\" (\r\n"
+            ));
+            s.push_str(&format!(
+                "  echo [%DATE% %TIME%] Migrated install detected; relaunching \"%LOCALAPPDATA%\\{CURRENT_INSTALL_DIR_NAME}\\{exe_name}\" --updated {LEGACY_CLEANUP_ARG} >> \"%LOG%\"\r\n"
+            ));
+            s.push_str(&format!(
+                "  start \"\" \"%LOCALAPPDATA%\\{CURRENT_INSTALL_DIR_NAME}\\{exe_name}\" --updated {LEGACY_CLEANUP_ARG}\r\n"
+            ));
+            s.push_str(") else (\r\n");
+            s.push_str(&format!(
+                "  echo [%DATE% %TIME%] Relaunching {exe} --updated >> \"%LOG%\"\r\n"
+            ));
+            s.push_str(&format!("  start \"\" \"{exe}\" --updated\r\n"));
+            s.push_str(")\r\n");
+        } else {
+            s.push_str(&format!(
+                "echo [%DATE% %TIME%] Relaunching {exe} --updated >> \"%LOG%\"\r\n"
+            ));
+            s.push_str(&format!("start \"\" \"{exe}\" --updated\r\n"));
+        }
     } else {
         s.push_str("set \"CP_TRIES=0\"\r\n");
         s.push_str(":copy_loop\r\n");
@@ -3995,5 +4135,65 @@ mod tests {
         let seen = requested_paths.lock().unwrap().clone();
         assert!(seen.iter().any(|p| p == "/v2.0.0/MiniXS.exe"));
         assert!(seen.iter().any(|p| p == "/v2.0.0/MiniXS.exe.sha256"));
+    }
+
+    #[test]
+    fn legacy_install_migration_trampoline_and_cleanup_resolution() {
+        let local_app_data = tempfile::tempdir().unwrap();
+        let legacy_dir = local_app_data.path().join(LEGACY_INSTALL_DIR_NAME);
+        let new_dir = local_app_data.path().join(CURRENT_INSTALL_DIR_NAME);
+        let portable_dir = local_app_data.path().join("PortableCopy");
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+        std::fs::create_dir_all(&new_dir).unwrap();
+        std::fs::create_dir_all(&portable_dir).unwrap();
+
+        let legacy_exe = legacy_dir.join("minivi-launcher.exe");
+        let legacy_uninst = legacy_dir.join("uninstall.exe");
+        let new_exe = new_dir.join("minivi-launcher.exe");
+        let portable_exe = portable_dir.join("minivi-launcher.exe");
+        std::fs::write(&legacy_exe, b"MZ-legacy").unwrap();
+        std::fs::write(&legacy_uninst, b"MZ-uninst").unwrap();
+        std::fs::write(&new_exe, b"MZ-new").unwrap();
+        std::fs::write(&portable_exe, b"MZ-portable").unwrap();
+
+        // Running from legacy MiniVI Launcher redirects to MiniXS Launcher
+        assert_eq!(
+            resolve_legacy_migration_target(&legacy_exe, local_app_data.path()),
+            Some(new_exe.clone())
+        );
+        // Running from MiniXS Launcher or portable never trampolines
+        assert_eq!(
+            resolve_legacy_migration_target(&new_exe, local_app_data.path()),
+            None
+        );
+        assert_eq!(
+            resolve_legacy_migration_target(&portable_exe, local_app_data.path()),
+            None
+        );
+
+        // Cleanup ONLY triggers when running from MiniXS Launcher and legacy uninstall.exe exists
+        assert_eq!(
+            resolve_legacy_uninstaller_for_cleanup(&new_exe, local_app_data.path()),
+            Some(legacy_uninst.clone())
+        );
+        assert_eq!(
+            resolve_legacy_uninstaller_for_cleanup(&legacy_exe, local_app_data.path()),
+            None
+        );
+        assert_eq!(
+            resolve_legacy_uninstaller_for_cleanup(&portable_exe, local_app_data.path()),
+            None
+        );
+
+        // Updater script from a legacy MiniVI Launcher path prefers relaunching MiniXS Launcher
+        let script = build_apply_update_script(
+            1234,
+            "installed",
+            Path::new(r"C:\tmp\MiniVI-Launcher-setup.exe"),
+            &legacy_exe,
+            Path::new(r"C:\tmp\update.log"),
+        );
+        assert!(script.contains(r"%LOCALAPPDATA%\MiniXS Launcher\minivi-launcher.exe"));
+        assert!(script.contains(LEGACY_CLEANUP_ARG));
     }
 }
