@@ -656,11 +656,11 @@ pub fn extract_tag_from_release_url(url: &str) -> Option<String> {
 /// Extracts any GitHub alert warning (`> [!WARNING]` / `> [!CAUTION]`) or `HOLD OFF`
 /// recall notice from a release body into clean plain text for the launcher warning banner.
 pub fn extract_release_warning(body: &str) -> Option<String> {
-    let lines: Vec<&str> = body.lines().collect();
+    let lines: Vec<&str> = body.trim_start_matches('\u{feff}').lines().collect();
 
     // 1) GitHub Markdown alert blockquote: `> [!WARNING]` or `> [!CAUTION]`
     for (idx, raw) in lines.iter().enumerate() {
-        let trimmed = raw.trim();
+        let trimmed = raw.trim_start_matches('\u{feff}').trim();
         if let Some(after_gt) = trimmed.strip_prefix('>') {
             let marker = after_gt.trim().to_ascii_uppercase();
             if marker.starts_with("[!WARNING]") || marker.starts_with("[!CAUTION]") {
@@ -3595,5 +3595,13 @@ mod tests {
         std::fs::write(&log_file, b"ok").unwrap();
         cleanup_stale_update_dirs(&updates_root);
         assert!(log_file.is_file(), "update.log must be preserved");
+    }
+
+    #[test]
+    fn extract_release_warning_strips_utf8_bom_before_github_alert() {
+        let bom_body = "\u{feff}> [!WARNING]\n> **Experimental Pre-Release / Test Build (`v2.0` branch) — NOT for general use.**\n\n### Highlights\n- Stuff\n";
+        let warn = extract_release_warning(bom_body)
+            .expect("UTF-8 BOM before > [!WARNING] must still extract warning banner");
+        assert!(warn.contains("Experimental Pre-Release"));
     }
 }
