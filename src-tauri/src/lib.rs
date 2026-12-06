@@ -34,7 +34,8 @@ use crate::hardware::{
     apply_v2_default_rt_on_build_switch, classify_preset_slug, classify_rt_mode, detect_hardware,
     is_portwatch_lab_profile, portwatch_lab_profile, portwatch_lab_rt_profile,
     portwatch_lab_rt_settings_for_version, portwatch_lab_settings, recommend_settings_for_version,
-    HardwareInfo, HardwareRecommendation, PORTWATCH_LAB_PROFILE_ID, PORTWATCH_LAB_RT_PROFILE_ID,
+    safe_8gb_16gb_profile, safe_8gb_16gb_settings, HardwareInfo, HardwareRecommendation,
+    PORTWATCH_LAB_PROFILE_ID, PORTWATCH_LAB_RT_PROFILE_ID, SAFE_8GB_16GB_PROFILE_ID,
 };
 use crate::lab_runs::{
     attach_presentmon_to_run, build_objective_report_markdown, lab_runs_file_path,
@@ -491,6 +492,8 @@ async fn reset_to_recommended(state: State<'_, AppState>) -> Result<LauncherConf
         portwatch_lab_rt_settings_for_version(&state.hardware, active_ver.as_deref())
     } else if cfg.active_profile_id == PORTWATCH_LAB_PROFILE_ID {
         portwatch_lab_settings(&state.hardware)
+    } else if cfg.active_profile_id == SAFE_8GB_16GB_PROFILE_ID {
+        safe_8gb_16gb_settings(&state.hardware)
     } else {
         recommend_settings_for_version(&state.hardware, is_v2).settings
     };
@@ -1065,15 +1068,16 @@ async fn run_helper(
     let runtime_home = victory_home_dir();
     let extra_env = build_play_env(&runtime_home, &cfg.launch_settings);
 
-    if action == "nv-profile" || action == "nv-profile-remove" {
+    if action == "nv-profile" || action == "nv-profile-1024" || action == "nv-profile-remove" {
         let is_remove = action == "nv-profile-remove";
+        let mb_str = if action == "nv-profile-1024" { "1024" } else { "2048" };
         let args = if is_remove {
             vec!["nv-profile".to_owned(), "--remove".to_owned()]
         } else {
             vec![
                 "nv-profile".to_owned(),
                 "--mb".to_owned(),
-                "2048".to_owned(),
+                mb_str.to_owned(),
                 "--exe".to_owned(),
                 active_exe_name.clone(),
             ]
@@ -1081,7 +1085,7 @@ async fn run_helper(
         let label = if is_remove {
             "Revert NVIDIA Shader Heap Profile".to_owned()
         } else {
-            format!("Shader Heap Fix (2048 MB · {active_exe_name})")
+            format!("Shader Heap Fix ({mb_str} MB · {active_exe_name})")
         };
 
         {
@@ -1135,7 +1139,7 @@ async fn run_helper(
                     "Reverted NVIDIA Shader Heap driver profile to default.".to_owned()
                 } else {
                     format!(
-                        "Applied 2048 MB NVIDIA Shader Heap profile for {active_exe_name}."
+                        "Applied {mb_str} MB NVIDIA Shader Heap profile for {active_exe_name}."
                     )
                 };
                 (
@@ -2816,6 +2820,9 @@ pub fn run() {
         if let Some(default_p) = cfg.profiles.iter_mut().find(|p| p.id == "default") {
             default_p.settings = recommendation.settings.clone();
         }
+        dirty = true;
+    }
+    if ensure_builtin_profiles(&mut cfg, safe_8gb_16gb_profile(&hardware)) {
         dirty = true;
     }
     if ensure_builtin_profiles(&mut cfg, portwatch_lab_profile(&hardware)) {

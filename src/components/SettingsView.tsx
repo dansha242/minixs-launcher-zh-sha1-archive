@@ -61,6 +61,7 @@ interface SettingsViewProps {
   onGrantPresentMonEtw: () => void;
   onRunFullOfflinePreload: () => void;
   fullPreloadDisabled: boolean;
+  onApplySafeNvProfile?: () => void;
 }
 
 function formatSaveModified(folder: SaveFolderInfo): string {
@@ -201,6 +202,7 @@ export function SettingsView({
   onGrantPresentMonEtw,
   onRunFullOfflinePreload,
   fullPreloadDisabled,
+  onApplySafeNvProfile,
 }: SettingsViewProps) {
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [telemetryPreviewOpen, setTelemetryPreviewOpen] = useState(false);
@@ -322,6 +324,9 @@ export function SettingsView({
     parts.push("--fg-type", settings.frame_gen_type);
     parts.push("--fps", String(settings.fps_limit));
     if (settings.preload_before_launch) parts.push("--preload");
+    if (isV2Build && settings.stream_budget_mb && settings.stream_budget_mb > 0) {
+      parts.push("--stream-budget", String(settings.stream_budget_mb));
+    }
     if (effectiveRtMode === "hw") {
       parts.push(
         isV2Build
@@ -371,7 +376,11 @@ export function SettingsView({
   })();
 
   const isBuiltinProfile = (id: string) =>
-    id === "default" || id === "portwatch-lab" || id === "portwatch-lab-rt";
+    id === "default" ||
+    id === "safe-8gb-16gb" ||
+    id === "portwatch-lab" ||
+    id === "portwatch-lab-rt";
+  const isSafe8GbProfile = activeProfileId === "safe-8gb-16gb";
   const isCustomProfile = !isBuiltinProfile(activeProfileId);
   const customProfiles = profiles.filter((p) => !isBuiltinProfile(p.id));
   const activeProfile = profiles.find((p) => p.id === activeProfileId) ?? null;
@@ -556,6 +565,39 @@ export function SettingsView({
           <button type="button" className="btn btn-ghost" onClick={() => setEditingProfile(false)}>
             Cancel
           </button>
+        </div>
+      )}
+
+      {isSafe8GbProfile && (
+        <div
+          className="notice-strip"
+          style={{ justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}
+        >
+          <div style={{ display: "flex", flexDirection: "column", gap: 3, flex: 1, minWidth: 260 }}>
+            <strong>8 GB VRAM / 16 GB RAM Safe Profile Active</strong>
+            <span style={{ color: "var(--text-secondary)", fontSize: 12 }}>
+              Tuned for 8 GB VRAM + 16 GB RAM rigs: Series S (1080p) &middot;{" "}
+              {hardware.gpu.supports_dlss ? "DLSS Quality" : "FSR Quality"} &middot; RT Off &middot;
+              Frame Gen Off &middot; <span className="mono">--stream-budget 2500</span>.
+              {hardware.gpu.vendor === "nvidia" && (
+                <>
+                  {" "}
+                  On NVIDIA GPUs, also apply <span className="mono">nv-profile --mb 1024</span> once
+                  so shader heap stays safely within 16 GB system RAM.
+                </>
+              )}
+            </span>
+          </div>
+          {hardware.gpu.vendor === "nvidia" && onApplySafeNvProfile && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              style={{ height: 27, padding: "0 11px", fontSize: 11.5, flexShrink: 0 }}
+              onClick={onApplySafeNvProfile}
+            >
+              Apply nv-profile --mb 1024 (Admin)
+            </button>
+          )}
         </div>
       )}
 

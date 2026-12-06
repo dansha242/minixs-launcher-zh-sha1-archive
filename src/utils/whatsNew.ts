@@ -187,8 +187,7 @@ export function parseWhatsNewBullets(
 }
 
 export const FALLBACK_LAUNCHER_HIGHLIGHTS: string[] = [
-  "New PortWatch Lab top hero banner on Play celebrating the MiniXS v2.0.0 public launch with 1-click links to Open PortWatch Lab and Open Lab Runs.",
-  "Top Play banner is now remotely overridable via advisories.json so future announcements and calls-to-action update live without a launcher release.",
-  "Updated all built-in GitHub repository, release, issue, and advisories URLs to Androtim/MiniXS and Androtim/MiniXS-Launcher.",
-  "Includes seamless Windows folder migration from MiniVI Launcher to MiniXS Launcher plus the Lab Runs < 300-frame PresentMon CSV guard.",
+  "High-impact remote advisories: advisories.json now supports size (compact / normal / hero) and color (red / amber / blue / purple / emerald) so critical bug alerts stand out clearly.",
+  "Added a blocking pre-launch warning modal when launching Series X + RT Off on MiniXS v2.0.0 (white/blue overexposure bug) with 1-click Switch to Series S (RT Off), Enable HW RT On (Series X), or Launch Anyway.",
+  "Added a built-in 1-click \"8 GB VRAM / 16 GB RAM Safe\" profile (Series S, DLSS/FSR Quality, RT Off, --stream-budget 2500) with a 1-click nv-profile --mb 1024 (Admin) helper for 16 GB RAM NVIDIA PCs.",
 ];

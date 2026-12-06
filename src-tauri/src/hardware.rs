@@ -9,6 +9,8 @@ use crate::config::{
 pub const PORTWATCH_LAB_PROFILE_ID: &str = "portwatch-lab";
 /// Reserved profile ID for the built-in PortWatch Lab preset with Hardware Ray Tracing enabled.
 pub const PORTWATCH_LAB_RT_PROFILE_ID: &str = "portwatch-lab-rt";
+/// Reserved profile ID for the built-in 8 GB VRAM / 16 GB RAM Safe preset (Series S, Quality, `--stream-budget 2500`).
+pub const SAFE_8GB_16GB_PROFILE_ID: &str = "safe-8gb-16gb";
 
 /// Matches `victory play`'s low-VRAM threshold (9216 MiB = 9 GiB, catching 8 GB cards).
 pub const LOW_VRAM_THRESHOLD_MB: u64 = 9216;
@@ -712,6 +714,48 @@ pub fn portwatch_lab_rt_profile(hw: &HardwareInfo) -> LaunchProfile {
             "Exact PortWatch Lab RT test specs: 1440p -> 4K (3840x2160), {upscaler_label}, Ray Tracing On, Frame Gen Off, Windowed or Fullscreen, F3 FPS Overlay On, DRED Off."
         ),
         settings: portwatch_lab_rt_settings(hw),
+    }
+}
+
+/// Builds the built-in **8 GB VRAM / 16 GB RAM Safe** settings preset:
+/// Series S (1080p), DLSS/FSR Quality, RT Off, Frame Gen Off, `--stream-budget 2500`.
+pub fn safe_8gb_16gb_settings(hw: &HardwareInfo) -> LaunchSettings {
+    let mut settings = LaunchSettings::default();
+    settings.console_profile = "series-s".to_owned();
+    settings.series_s_res = "1080".to_owned();
+    if hw.gpu.supports_dlss {
+        settings.upscaler = "dlss".to_owned();
+        settings.dlss_mode = "quality".to_owned();
+    } else {
+        settings.upscaler = "fsr".to_owned();
+        settings.dlss_mode = "off".to_owned();
+    }
+    settings.frame_gen = "off".to_owned();
+    settings.frame_gen_type = "auto".to_owned();
+    settings.frame_gen_ready = false;
+    settings.ray_tracing = false;
+    settings.ray_tracing_mode = "off".to_owned();
+    settings.stream_budget_mb = Some(2500);
+    settings.dred_mode = "off".to_owned();
+    settings.log_level = "info".to_owned();
+    settings.fps_limit = 1000;
+    settings
+}
+
+/// Returns the built-in **8 GB VRAM / 16 GB RAM Safe** launch profile.
+pub fn safe_8gb_16gb_profile(hw: &HardwareInfo) -> LaunchProfile {
+    let upscaler_label = if hw.gpu.supports_dlss {
+        "DLSS Quality"
+    } else {
+        "FSR Quality"
+    };
+    LaunchProfile {
+        id: SAFE_8GB_16GB_PROFILE_ID.to_owned(),
+        name: "8 GB VRAM / 16 GB RAM Safe".to_owned(),
+        description: format!(
+            "Low-VRAM & 16 GB RAM safe preset: Series S (1080p), {upscaler_label}, RT Off, Frame Gen Off, --stream-budget 2500. On NVIDIA GPUs, also apply nv-profile --mb 1024 for extra RAM headroom."
+        ),
+        settings: safe_8gb_16gb_settings(hw),
     }
 }
 

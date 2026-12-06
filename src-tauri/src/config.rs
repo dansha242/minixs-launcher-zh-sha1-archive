@@ -56,6 +56,10 @@ pub struct LaunchSettings {
     /// mapped to `LARP_PRELOAD_THREADS` on MiniXS v2.0 (omitted when `"auto"`).
     #[serde(default = "default_preload_threads")]
     pub preload_threads: String,
+    /// Optional explicit texture streaming budget in MiB (`--stream-budget <MB>` on MiniXS v2.0+,
+    /// e.g. `2500` for the built-in 8 GB VRAM / 16 GB RAM Safe profile). `None` = engine auto.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_budget_mb: Option<u32>,
     /// Automatically captures a PresentMon CSV during PortWatch Lab preset launches (default `true` on Lab presets, `false` on normal play).
     pub auto_capture_presentmon: bool,
     /// GPU crash breadcrumb diagnostics: `"off"`, `"light"`, or `"full"`.
@@ -112,6 +116,7 @@ impl Default for LaunchSettings {
             preload_before_launch: false,
             auto_preload_first_run: true,
             preload_threads: "auto".to_owned(),
+            stream_budget_mb: None,
             auto_capture_presentmon: false,
             dred_mode: "off".to_owned(),
             log_level: "info".to_owned(),
@@ -717,10 +722,11 @@ pub fn migrate_config_rt_modes(cfg: &mut LauncherConfig, prefer_hw_when_legacy_o
     changed
 }
 
-/// Returns `true` if `profile_id` is a protected built-in profile (`default`, `portwatch-lab`,
-/// `portwatch-lab-rt`) whose saved preset must never be overwritten by user edits.
+/// Returns `true` if `profile_id` is a protected built-in profile (`default`, `safe-8gb-16gb`,
+/// `portwatch-lab`, `portwatch-lab-rt`) whose saved preset must never be overwritten by user edits.
 pub fn is_builtin_profile_id(profile_id: &str) -> bool {
     profile_id == "default"
+        || profile_id == "safe-8gb-16gb"
         || profile_id == "portwatch-lab"
         || profile_id == "portwatch-lab-rt"
 }
@@ -1373,6 +1379,13 @@ pub fn build_play_args_for_build(
 
     if settings.preload_before_launch {
         args.push("--preload".to_owned());
+    }
+
+    if is_v2_build {
+        if let Some(mb) = settings.stream_budget_mb.filter(|&v| v > 0) {
+            args.push("--stream-budget".to_owned());
+            args.push(mb.to_string());
+        }
     }
 
     let push_set = |args: &mut Vec<String>, name: &str, val: &str| {
@@ -2295,5 +2308,33 @@ mod tests {
                 "expected LARP_PRELOAD_THREADS={level} in env"
             );
         }
+    }
+
+    #[test]
+    fn stream_budget_emits_cli_flag_on_v2_and_safe_profile_is_builtin() {
+        assert!(is_builtin_profile_id("safe-8gb-16gb"));
+        let mut s = LaunchSettings::default();
+        s.console_profile = "series-s".to_owned();
+        s.stream_budget_mb = Some(2500);
+
+        let v2_args = build_play_args_for_build(
+            Path::new(r"D:\Title\sample_title.exe"),
+            &s,
+            "VICTORY_",
+            true,
+        );
+        let idx = v2_args
+            .iter()
+            .position(|a| a == "--stream-budget")
+            .expect("expected --stream-budget on v2");
+        assert_eq!(v2_args.get(idx + 1).map(String::as_str), Some("2500"));
+
+        let v1_args = build_play_args_for_build(
+            Path::new(r"D:\Title\sample_title.exe"),
+            &s,
+            "VICTORY_",
+            false,
+        );
+        assert!(!v1_args.iter().any(|a| a == "--stream-budget"));
     }
 }

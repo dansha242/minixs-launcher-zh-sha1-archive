@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  AlertTriangle,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -118,6 +119,8 @@ export default function App() {
   const claimInFlightRef = useRef(false);
   const startupClaimCheckedRef = useRef(false);
   const [gameFolderError, setGameFolderError] = useState<string | null>(null);
+  const [seriesXrtOffModalOpen, setSeriesXrtOffModalOpen] = useState(false);
+  const [seriesXrtModalBusy, setSeriesXrtModalBusy] = useState(false);
   const [savingInputMode, setSavingInputMode] = useState(false);
 
   const [labRuns, setLabRuns] = useState<LabRunRecord[]>([]);
@@ -912,7 +915,7 @@ export default function App() {
     }
   };
 
-  const handleLaunchPlay = async () => {
+  const executeLaunchPlay = async () => {
     try {
       setLastPerfCandidate(null);
       setLiveSessionUploaded(false);
@@ -945,6 +948,99 @@ export default function App() {
     }
   };
 
+  const isBuildAtLeastV201 = (version?: string | null): boolean => {
+    const clean = (version ?? "").trim().replace(/^v/i, "").split(/[-+]/)[0] ?? "";
+    const parts = clean.split(".").map((p) => Number.parseInt(p, 10));
+    if (parts.length < 2 || !parts.every((n) => Number.isFinite(n))) return false;
+    const major = parts[0] ?? 0;
+    const minor = parts[1] ?? 0;
+    const patch = parts[2] ?? 0;
+    if (major >= 2000) return false; // legacy CalVer
+    return major > 2 || (major === 2 && (minor > 0 || patch >= 1));
+  };
+
+  const handleLaunchPlay = async () => {
+    if (state) {
+      const s = state.config.launch_settings;
+      const curBuild = state.config.builds.find(
+        (b) => b.id === state.config.active_build_id
+      );
+      const effectiveRt =
+        s.ray_tracing_mode === "hw"
+          ? "hw"
+          : s.ray_tracing_mode === "sw"
+          ? "sw"
+          : s.ray_tracing_mode === "off"
+          ? "off"
+          : s.ray_tracing
+          ? "sw"
+          : "off";
+      const isRtOff =
+        effectiveRt === "off" || (Boolean(state.preflight.is_v2_build) && effectiveRt === "sw");
+
+      if (
+        s.console_profile === "series-x" &&
+        isRtOff &&
+        !isBuildAtLeastV201(curBuild?.version)
+      ) {
+        setSeriesXrtOffModalOpen(true);
+        return;
+      }
+    }
+    await executeLaunchPlay();
+  };
+
+  const handleSeriesXModalSwitchSeriesS = async () => {
+    if (!state || seriesXrtModalBusy) return;
+    setSeriesXrtModalBusy(true);
+    try {
+      const nextSettings: LaunchSettings = {
+        ...state.config.launch_settings,
+        console_profile: "series-s",
+        ray_tracing: false,
+        ray_tracing_mode: "off",
+      };
+      const config = await api.saveLaunchSettings(nextSettings);
+      setState((prev) => (prev ? { ...prev, config } : prev));
+      setSeriesXrtOffModalOpen(false);
+      showToast("Switched to Series S (RT Off) — launching MiniXS.");
+      await executeLaunchPlay();
+    } catch (e) {
+      showToast(`Could not switch profile: ${e}`, "error");
+    } finally {
+      setSeriesXrtModalBusy(false);
+    }
+  };
+
+  const handleSeriesXModalEnableHwRt = async () => {
+    if (!state || seriesXrtModalBusy) return;
+    setSeriesXrtModalBusy(true);
+    try {
+      const config =
+        state.config.active_profile_id === "portwatch-lab"
+          ? await api.selectProfile("portwatch-lab-rt")
+          : await api.saveLaunchSettings({
+              ...state.config.launch_settings,
+              console_profile: "series-x",
+              ray_tracing: true,
+              ray_tracing_mode: "hw",
+            });
+      setState((prev) => (prev ? { ...prev, config } : prev));
+      setSeriesXrtOffModalOpen(false);
+      showToast("Enabled Hardware RT On (Series X) — launching MiniXS.");
+      await executeLaunchPlay();
+    } catch (e) {
+      showToast(`Could not enable Hardware RT: ${e}`, "error");
+    } finally {
+      setSeriesXrtModalBusy(false);
+    }
+  };
+
+  const handleSeriesXModalLaunchAnyway = async () => {
+    setSeriesXrtOffModalOpen(false);
+    await executeLaunchPlay();
+  };
+
   const handleDismissColdLaunchNotice = async (version: string) => {
     setState((prev) =>
       prev
@@ -968,12 +1064,14 @@ export default function App() {
   const handleRunHelper = async (action: string) => {
     try {
       await api.runHelper(action);
-      if (action === "nv-profile" || action === "nv-profile-remove") {
+      if (action === "nv-profile" || action === "nv-profile-1024" || action === "nv-profile-remove") {
         const preflight = await api.refreshPreflight();
         setState((prev) => (prev ? { ...prev, preflight } : prev));
         showToast(
           action === "nv-profile"
             ? "Applied 2048 MB NVIDIA Shader Heap profile."
+            : action === "nv-profile-1024"
+            ? "Applied 1024 MB NVIDIA Shader Heap profile."
             : "Reverted NVIDIA Shader Heap profile."
         );
       } else {
@@ -1533,6 +1631,7 @@ export default function App() {
                   showToast(`ETW permission setup skipped: ${e}`);
                 }
               }}
+              onApplySafeNvProfile={() => handleRunHelper("nv-profile-1024")}
               labRunReady={labRunReady}
               onOpenLabRunReady={(runId) => {
                 setFocusedLabRunId(runId);
@@ -1762,6 +1861,7 @@ export default function App() {
                 await handleRunHelper("full-preload");
                 setActiveTab("setup");
               }}
+              onApplySafeNvProfile={() => handleRunHelper("nv-profile-1024")}
             />
           )}
 
@@ -2286,6 +2386,104 @@ export default function App() {
               You can change these preferences or reset your anonymous install ID anytime in{" "}
               <strong>Settings &rarr; Active-User Presence &amp; Anonymous Telemetry</strong>.
             </p>
+          </div>
+        </div>
+      )}
+
+      {seriesXrtOffModalOpen && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="series-x-rt-off-title"
+          onClick={() => {
+            if (!seriesXrtModalBusy) setSeriesXrtOffModalOpen(false);
+          }}
+        >
+          <div
+            className="modal-dialog prelaunch-warn-dialog"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="prelaunch-warn-head">
+              <div className="prelaunch-warn-title-wrap">
+                <AlertTriangle size={22} strokeWidth={2.1} className="prelaunch-warn-icon" />
+                <div>
+                  <h2 id="series-x-rt-off-title" className="modal-title">
+                    Series X + RT Off causes white/blue overexposure
+                  </h2>
+                  <p className="modal-desc" style={{ marginTop: 4 }}>
+                    On <strong>MiniXS v2.0.0</strong>, launching with{" "}
+                    <strong>Console = Series X</strong> and <strong>Ray Tracing = Off</strong>{" "}
+                    (including the PortWatch Normal preset) currently causes severe white/blue
+                    overexposure until <strong>MiniXS v2.0.1</strong> ships. Choose how you want to
+                    launch:
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="icon-btn"
+                disabled={seriesXrtModalBusy}
+                onClick={() => setSeriesXrtOffModalOpen(false)}
+                title="Cancel launch"
+                aria-label="Cancel launch"
+              >
+                <X size={15} />
+              </button>
+            </div>
+
+            <div className="prelaunch-warn-actions">
+              <button
+                type="button"
+                className="prelaunch-warn-action-btn recommended"
+                disabled={seriesXrtModalBusy}
+                onClick={handleSeriesXModalSwitchSeriesS}
+              >
+                <span className="prelaunch-warn-action-title">
+                  <span>Switch to Series S (RT Off)</span>
+                  <span className="lab-badge ok">Recommended</span>
+                </span>
+                <span className="prelaunch-warn-action-sub">
+                  Avoids overexposure completely with clean lighting and lower VRAM usage.
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className="prelaunch-warn-action-btn"
+                disabled={seriesXrtModalBusy || !state.hardware.gpu.supports_dxr11}
+                onClick={handleSeriesXModalEnableHwRt}
+                title={
+                  state.hardware.gpu.supports_dxr11
+                    ? "Enable Hardware RT (DXR 1.1) on Series X and launch"
+                    : "Requires a DXR 1.1 GPU (NVIDIA RTX, AMD RDNA 2+, or Intel Arc)"
+                }
+              >
+                <span className="prelaunch-warn-action-title">
+                  <span>Enable HW RT On (Series X)</span>
+                  {state.config.active_profile_id === "portwatch-lab" && (
+                    <span className="lab-badge warn">Switches to Lab RT On</span>
+                  )}
+                </span>
+                <span className="prelaunch-warn-action-sub">
+                  {state.hardware.gpu.supports_dxr11
+                    ? "Full Series X RTGI indirect lighting (~270 MB VRAM, no overexposure)."
+                    : "Unavailable — detected GPU does not report DXR 1.1 Hardware RT support."}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className="prelaunch-warn-action-btn danger-ghost"
+                disabled={seriesXrtModalBusy}
+                onClick={handleSeriesXModalLaunchAnyway}
+              >
+                <span className="prelaunch-warn-action-title">Launch Anyway</span>
+                <span className="prelaunch-warn-action-sub">
+                  Proceed with Series X + RT Off (expect white/blue overexposure on v2.0.0).
+                </span>
+              </button>
+            </div>
           </div>
         </div>
       )}

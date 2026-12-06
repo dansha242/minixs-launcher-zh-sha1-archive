@@ -188,6 +188,10 @@ pub struct AdvisoryBanner {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement: Option<String>, // "top" | "inline"
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<String>, // "compact" | "normal" | "hero"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>, // "red" | "amber" | "blue" | "purple" | "emerald"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub badge: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cta_label: Option<String>,
@@ -4214,23 +4218,27 @@ mod tests {
     fn advisories_json_supports_top_hero_banner_override_and_legacy_format() {
         let rich = r#"{
             "global_banner": {
-                "severity": "info",
+                "severity": "error",
                 "placement": "top",
-                "badge": "PORTWATCH LAB · SEASON 2",
-                "title": "Help benchmark MiniXS v2.0.1!",
-                "message": "Submit a 1+ min Lab Run on PortWatch Lab.",
-                "cta_label": "Open PortWatch Lab",
+                "size": "hero",
+                "color": "red",
+                "badge": "CRITICAL WARNING · SERIES X RT OFF",
+                "title": "Series X + RT Off causes white/blue overexposure on v2.0.0",
+                "message": "Switch to Series S (RT Off) or enable Hardware RT On until v2.0.1 ships.",
+                "cta_label": "Read Advisory",
                 "cta_url": "https://portwatch-vi.xyz/lab/",
-                "secondary_tab": "lab"
+                "secondary_tab": "settings"
             }
         }"#;
         let parsed = parse_advisories_json(rich).unwrap();
         let banner = parsed.global_banner.expect("global_banner present");
         assert_eq!(banner.placement.as_deref(), Some("top"));
-        assert_eq!(banner.badge.as_deref(), Some("PORTWATCH LAB · SEASON 2"));
-        assert_eq!(banner.cta_label.as_deref(), Some("Open PortWatch Lab"));
+        assert_eq!(banner.size.as_deref(), Some("hero"));
+        assert_eq!(banner.color.as_deref(), Some("red"));
+        assert_eq!(banner.badge.as_deref(), Some("CRITICAL WARNING · SERIES X RT OFF"));
+        assert_eq!(banner.cta_label.as_deref(), Some("Read Advisory"));
         assert_eq!(banner.cta_url.as_deref(), Some("https://portwatch-vi.xyz/lab/"));
-        assert_eq!(banner.secondary_tab.as_deref(), Some("lab"));
+        assert_eq!(banner.secondary_tab.as_deref(), Some("settings"));
 
         // Legacy advisories.json without optional hero fields still parses cleanly
         let legacy = r#"{
@@ -4243,6 +4251,8 @@ mod tests {
         let parsed_legacy = parse_advisories_json(legacy).unwrap();
         let legacy_banner = parsed_legacy.global_banner.expect("legacy banner");
         assert_eq!(legacy_banner.placement, None);
+        assert_eq!(legacy_banner.size, None);
+        assert_eq!(legacy_banner.color, None);
         assert_eq!(legacy_banner.cta_url, None);
         assert_eq!(legacy_banner.secondary_tab, None);
     }

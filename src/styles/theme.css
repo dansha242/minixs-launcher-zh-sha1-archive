@@ -4619,6 +4619,307 @@ body,
   gap: 6px;
 }
 
+/* ── Remote Advisory Banner Color & Size Variants (v0.2.2+) ─────────────── */
+/* Colors: red, amber, blue, purple (default), emerald */
+.v2-hero-card.banner-color-red {
+  border-color: rgba(239, 68, 68, 0.72);
+  border-left-color: #ef4444;
+  background:
+    radial-gradient(circle at 92% 18%, rgba(239, 68, 68, 0.28), transparent 55%),
+    linear-gradient(135deg, rgba(220, 38, 38, 0.28), rgba(153, 27, 27, 0.18) 58%, rgba(15, 23, 42, 0.34));
+  box-shadow: 0 10px 30px rgba(239, 68, 68, 0.22);
+}
+
+.v2-hero-card.banner-color-red .v2-hero-badge {
+  border-color: rgba(248, 113, 113, 0.7);
+  background: rgba(239, 68, 68, 0.26);
+  color: #fecaca;
+}
+
+.v2-hero-card.banner-color-red .v2-hero-cta-primary {
+  background: #dc2626;
+  border-color: #ef4444;
+  color: #ffffff;
+  box-shadow: 0 4px 16px rgba(220, 38, 38, 0.42);
+}
+
+.v2-hero-card.banner-color-red .v2-hero-cta-primary:hover {
+  background: #b91c1c;
+}
+
+[data-theme="light"] .v2-hero-card.banner-color-red {
+  border-color: rgba(220, 38, 38, 0.58);
+  border-left-color: #dc2626;
+  background:
+    radial-gradient(circle at 92% 18%, rgba(239, 68, 68, 0.18), transparent 55%),
+    linear-gradient(135deg, rgba(239, 68, 68, 0.16), rgba(254, 226, 226, 0.72));
+  box-shadow: 0 8px 24px rgba(220, 38, 38, 0.14);
+}
+
+[data-theme="light"] .v2-hero-card.banner-color-red .v2-hero-badge {
+  border-color: rgba(220, 38, 38, 0.45);
+  background: rgba(220, 38, 38, 0.14);
+  color: #b91c1c;
+}
+
+.v2-hero-card.banner-color-amber {
+  border-color: rgba(245, 158, 11, 0.62);
+  border-left-color: #f59e0b;
+  background:
+    radial-gradient(circle at 92% 18%, rgba(245, 158, 11, 0.22), transparent 55%),
+    linear-gradient(135deg, rgba(217, 119, 6, 0.22), rgba(180, 83, 9, 0.12) 60%, rgba(15, 23, 42, 0.28));
+  box-shadow: 0 8px 26px rgba(245, 158, 11, 0.16);
+}
+
+.v2-hero-card.banner-color-amber .v2-hero-badge {
+  border-color: rgba(251, 191, 36, 0.62);
+  background: rgba(245, 158, 11, 0.22);
+  color: #fde68a;
+}
+
+[data-theme="light"] .v2-hero-card.banner-color-amber {
+  border-color: rgba(217, 119, 6, 0.48);
+  border-left-color: #d97706;
+  background:
+    radial-gradient(circle at 92% 18%, rgba(245, 158, 11, 0.14), transparent 55%),
+    linear-gradient(135deg, rgba(245, 158, 11, 0.14), rgba(254, 243, 199, 0.65));
+}
+
+[data-theme="light"] .v2-hero-card.banner-color-amber .v2-hero-badge {
+  border-color: rgba(217, 119, 6, 0.42);
+  background: rgba(217, 119, 6, 0.13);
+  color: #b45309;
+}
+
+.v2-hero-card.banner-color-blue {
+  border-color: rgba(59, 130, 246, 0.6);
+  border-left-color: #3b82f6;
+  background:
+    radial-gradient(circle at 92% 18%, rgba(14, 165, 233, 0.22), transparent 55%),
+    linear-gradient(135deg, rgba(37, 99, 235, 0.22), rgba(29, 78, 216, 0.12) 60%, rgba(15, 23, 42, 0.28));
+  box-shadow: 0 8px 26px rgba(59, 130, 246, 0.16);
+}
+
+.v2-hero-card.banner-color-blue .v2-hero-badge {
+  border-color: rgba(96, 165, 250, 0.6);
+  background: rgba(59, 130, 246, 0.22);
+  color: #bfdbfe;
+}
+
+[data-theme="light"] .v2-hero-card.banner-color-blue {
+  border-color: rgba(37, 99, 235, 0.45);
+  border-left-color: #2563eb;
+  background:
+    radial-gradient(circle at 92% 18%, rgba(14, 165, 233, 0.12), transparent 55%),
+    linear-gradient(135deg, rgba(37, 99, 235, 0.12), rgba(219, 234, 254, 0.6));
+}
+
+[data-theme="light"] .v2-hero-card.banner-color-blue .v2-hero-badge {
+  border-color: rgba(37, 99, 235, 0.4);
+  background: rgba(37, 99, 235, 0.12);
+  color: #1d4ed8;
+}
+
+.v2-hero-card.banner-color-emerald {
+  border-color: rgba(16, 185, 129, 0.6);
+  border-left-color: #10b981;
+  background:
+    radial-gradient(circle at 92% 18%, rgba(34, 197, 94, 0.2), transparent 55%),
+    linear-gradient(135deg, rgba(5, 150, 105, 0.22), rgba(16, 185, 129, 0.11) 60%, rgba(15, 23, 42, 0.28));
+  box-shadow: 0 8px 26px rgba(16, 185, 129, 0.16);
+}
+
+.v2-hero-card.banner-color-emerald .v2-hero-badge {
+  border-color: rgba(52, 211, 153, 0.6);
+  background: rgba(16, 185, 129, 0.22);
+  color: #a7f3d0;
+}
+
+[data-theme="light"] .v2-hero-card.banner-color-emerald {
+  border-color: rgba(5, 150, 105, 0.45);
+  border-left-color: #059669;
+  background:
+    radial-gradient(circle at 92% 18%, rgba(34, 197, 94, 0.12), transparent 55%),
+    linear-gradient(135deg, rgba(16, 185, 129, 0.13), rgba(209, 250, 229, 0.6));
+}
+
+[data-theme="light"] .v2-hero-card.banner-color-emerald .v2-hero-badge {
+  border-color: rgba(5, 150, 105, 0.4);
+  background: rgba(5, 150, 105, 0.12);
+  color: #047857;
+}
+
+/* Sizes: hero (high-impact), normal (balanced), compact (sleek 1-line bar) */
+.v2-hero-card.banner-size-hero {
+  padding: 24px 28px 24px 24px;
+  border-width: 2px;
+  border-left-width: 6px;
+}
+
+.v2-hero-card.banner-size-hero.banner-color-red {
+  box-shadow:
+    0 0 0 1px rgba(239, 68, 68, 0.25),
+    0 12px 38px rgba(239, 68, 68, 0.34);
+}
+
+.v2-hero-card.banner-size-hero .v2-hero-headline {
+  font-size: 22px;
+  font-weight: 800;
+  line-height: 1.22;
+}
+
+.v2-hero-card.banner-size-hero .v2-hero-subtitle {
+  font-size: 13.5px;
+  max-width: 840px;
+}
+
+.v2-hero-card.banner-size-compact {
+  padding: 10px 40px 10px 14px;
+  border-radius: 8px;
+  border-width: 1px;
+  border-left-width: 4px;
+  box-shadow: none;
+}
+
+.v2-hero-card.banner-size-compact .v2-hero-dismiss {
+  top: 7px;
+  right: 8px;
+}
+
+.v2-hero-card.banner-size-compact .v2-hero-body {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding-right: 0;
+}
+
+.v2-hero-card.banner-size-compact .v2-hero-compact-copy {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex: 1;
+  min-width: 220px;
+}
+
+.v2-hero-card.banner-size-compact .v2-hero-badge {
+  padding: 2px 8px;
+  font-size: 10.5px;
+}
+
+.v2-hero-card.banner-size-compact .v2-hero-headline {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.v2-hero-card.banner-size-compact .v2-hero-subtitle {
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.v2-hero-card.banner-size-compact .v2-hero-actions {
+  margin-top: 0;
+  gap: 6px;
+}
+
+.v2-hero-card.banner-size-compact .v2-hero-cta-primary,
+.v2-hero-card.banner-size-compact .v2-hero-cta-secondary {
+  height: 27px;
+  padding: 0 10px;
+  font-size: 11.5px;
+}
+
+/* Pre-launch Series X + RT Off blocking warning modal */
+.prelaunch-warn-dialog {
+  max-width: 560px;
+  border-color: rgba(239, 68, 68, 0.55);
+  border-top: 4px solid #ef4444;
+}
+
+.prelaunch-warn-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.prelaunch-warn-title-wrap {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.prelaunch-warn-icon {
+  color: #ef4444;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.prelaunch-warn-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.prelaunch-warn-action-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 11px 14px;
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-control);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.prelaunch-warn-action-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--bg-rail);
+}
+
+.prelaunch-warn-action-btn.recommended {
+  border-color: rgba(34, 197, 94, 0.55);
+  background: rgba(34, 197, 94, 0.12);
+}
+
+.prelaunch-warn-action-btn.recommended:hover:not(:disabled) {
+  border-color: #22c55e;
+  background: rgba(34, 197, 94, 0.18);
+}
+
+.prelaunch-warn-action-btn.danger-ghost {
+  border-style: dashed;
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.prelaunch-warn-action-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.prelaunch-warn-action-title {
+  font-size: 13px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.prelaunch-warn-action-sub {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
 /* Zero-DM tester auto-claim approval banner */
 .tester-claim-banner-wrap {
   padding: 12px 24px 0;

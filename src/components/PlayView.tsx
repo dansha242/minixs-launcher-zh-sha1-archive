@@ -86,6 +86,7 @@ interface PlayViewProps {
   onStartPresentMon: () => void;
   onStopPresentMon: () => void;
   onGrantPresentMonEtw: () => void;
+  onApplySafeNvProfile: () => void;
   labRunReady: LabRunReadyEvent | null;
   onOpenLabRunReady: (runId: string) => void;
   onDismissLabRunReady: () => void;
@@ -130,6 +131,39 @@ function defaultSecondaryTabLabel(tab: NavTab): string {
     default:
       return "Open Play";
   }
+}
+
+type BannerSize = "compact" | "normal" | "hero";
+type BannerColor = "red" | "amber" | "blue" | "purple" | "emerald";
+
+function resolveBannerColor(
+  color?: string | null,
+  severity?: string | null,
+  fallbackInfo: BannerColor = "purple"
+): BannerColor {
+  const c = (color ?? "").trim().toLowerCase();
+  if (c === "red" || c === "amber" || c === "blue" || c === "purple" || c === "emerald") {
+    return c;
+  }
+  const s = (severity ?? "").trim().toLowerCase();
+  if (s === "error") return "red";
+  if (s === "warn" || s === "warning") return "amber";
+  return fallbackInfo;
+}
+
+function resolveBannerSize(
+  size?: string | null,
+  severity?: string | null,
+  fallback: BannerSize = "normal"
+): BannerSize {
+  const z = (size ?? "").trim().toLowerCase();
+  if (z === "compact" || z === "normal" || z === "hero") {
+    return z;
+  }
+  if ((severity ?? "").trim().toLowerCase() === "error") {
+    return "hero";
+  }
+  return fallback;
 }
 
 function statusMeta(
@@ -194,6 +228,7 @@ export function PlayView({
   onStartPresentMon,
   onStopPresentMon,
   onGrantPresentMonEtw,
+  onApplySafeNvProfile,
   labRunReady,
   onOpenLabRunReady,
   onDismissLabRunReady,
@@ -219,6 +254,7 @@ export function PlayView({
   const [dontShowColdForVersion, setDontShowColdForVersion] = useState(false);
   const [dismissedCommitWarn, setDismissedCommitWarn] = useState(false);
   const [dismissedEtwBanner, setDismissedEtwBanner] = useState(false);
+  const [dismissedSafeProfileTip, setDismissedSafeProfileTip] = useState(false);
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
 
   useEffect(() => {
@@ -388,6 +424,7 @@ export function PlayView({
       ? "SW-RT"
       : "RT Off",
     ...(isV2Build && s.hdr ? ["HDR"] : []),
+    ...(isV2Build && s.stream_budget_mb ? [`${s.stream_budget_mb} MB budget`] : []),
     s.fps_limit >= 1000 ? "Uncapped" : `${s.fps_limit} FPS`,
     isV2Build
       ? "Controller + M&K"
@@ -744,7 +781,7 @@ export function PlayView({
         </div>
       )}
 
-      {/* Top Purple Hero Banner — remotely overridable via advisories.json (`placement: "top"`) */}
+      {/* Top Hero Banner — remotely overridable via advisories.json (`placement: "top"`, `size`, `color`) */}
       {!dismissedV2Notice && (() => {
         const remoteTop =
           advisories?.global_banner?.placement === "top" &&
@@ -752,9 +789,21 @@ export function PlayView({
             ? advisories.global_banner
             : null;
 
+        const bannerColor: BannerColor = remoteTop
+          ? resolveBannerColor(remoteTop.color, remoteTop.severity, "purple")
+          : "purple";
+        const bannerSize: BannerSize = remoteTop
+          ? resolveBannerSize(remoteTop.size, remoteTop.severity, "normal")
+          : "normal";
+        const isAlertVisual = bannerColor === "red" || bannerColor === "amber";
+
         const heroBadge =
           remoteTop?.badge?.trim() ||
-          (remoteTop ? "MINIXS · ANNOUNCEMENT" : "PORTWATCH LAB · HELP BENCHMARK MINIXS");
+          (remoteTop
+            ? bannerColor === "red"
+              ? "MINIXS · CRITICAL ADVISORY"
+              : "MINIXS · ANNOUNCEMENT"
+            : "PORTWATCH LAB · HELP BENCHMARK MINIXS");
         const heroHeadline = remoteTop
           ? remoteTop.title?.trim() || remoteTop.message.trim()
           : "MiniXS v2.0.0 is live! Help us climb the PortWatch leaderboard.";
@@ -778,11 +827,44 @@ export function PlayView({
           ? (remoteTop?.secondary_label?.trim() || defaultSecondaryTabLabel(heroSecondaryTab))
           : null;
 
+        const badgeIcon = isAlertVisual ? (
+          <AlertTriangle size={bannerSize === "hero" ? 14 : 13} strokeWidth={2.2} />
+        ) : remoteTop ? (
+          <Sparkles size={13} strokeWidth={2.1} />
+        ) : (
+          <FlaskConical size={13} strokeWidth={2.1} />
+        );
+
+        const actionsEl = (heroCtaUrl || heroSecondaryTab) && (
+          <div className="v2-hero-actions">
+            {heroCtaUrl && heroCtaLabel && (
+              <button
+                type="button"
+                className="btn btn-primary v2-hero-cta-primary"
+                onClick={() => onOpenExternalUrl(heroCtaUrl)}
+              >
+                <ExternalLink size={bannerSize === "compact" ? 12 : 14} strokeWidth={2} />
+                <span>{heroCtaLabel}</span>
+              </button>
+            )}
+            {heroSecondaryTab && heroSecondaryLabel && (
+              <button
+                type="button"
+                className="btn v2-hero-cta-secondary"
+                onClick={() => onNavigate(heroSecondaryTab)}
+              >
+                <FlaskConical size={bannerSize === "compact" ? 12 : 13} strokeWidth={1.9} />
+                <span>{heroSecondaryLabel}</span>
+              </button>
+            )}
+          </div>
+        );
+
         return (
           <div className="v2-dev-notice-wrap">
             <section
-              className="v2-hero-card"
-              role="region"
+              className={`v2-hero-card banner-color-${bannerColor} banner-size-${bannerSize}`}
+              role={bannerColor === "red" ? "alert" : "region"}
               aria-label={heroHeadline}
             >
               <button
@@ -792,42 +874,31 @@ export function PlayView({
                 title="Dismiss banner"
                 aria-label="Dismiss top hero banner"
               >
-                <X size={15} />
+                <X size={bannerSize === "compact" ? 13 : 15} />
               </button>
               <div className="v2-hero-body">
-                <span className="v2-hero-badge mono">
-                  {remoteTop ? (
-                    <Sparkles size={13} strokeWidth={2.1} />
-                  ) : (
-                    <FlaskConical size={13} strokeWidth={2.1} />
-                  )}
-                  <span>{heroBadge}</span>
-                </span>
-                <h2 className="v2-hero-headline">{heroHeadline}</h2>
-                {heroSubtitle && <p className="v2-hero-subtitle">{heroSubtitle}</p>}
-                {(heroCtaUrl || heroSecondaryTab) && (
-                  <div className="v2-hero-actions">
-                    {heroCtaUrl && heroCtaLabel && (
-                      <button
-                        type="button"
-                        className="btn btn-primary v2-hero-cta-primary"
-                        onClick={() => onOpenExternalUrl(heroCtaUrl)}
-                      >
-                        <ExternalLink size={14} strokeWidth={2} />
-                        <span>{heroCtaLabel}</span>
-                      </button>
-                    )}
-                    {heroSecondaryTab && heroSecondaryLabel && (
-                      <button
-                        type="button"
-                        className="btn v2-hero-cta-secondary"
-                        onClick={() => onNavigate(heroSecondaryTab)}
-                      >
-                        <FlaskConical size={13} strokeWidth={1.9} />
-                        <span>{heroSecondaryLabel}</span>
-                      </button>
-                    )}
-                  </div>
+                {bannerSize === "compact" ? (
+                  <>
+                    <div className="v2-hero-compact-copy">
+                      <span className="v2-hero-badge mono">
+                        {badgeIcon}
+                        <span>{heroBadge}</span>
+                      </span>
+                      <strong className="v2-hero-headline">{heroHeadline}</strong>
+                      {heroSubtitle && <span className="v2-hero-subtitle">{heroSubtitle}</span>}
+                    </div>
+                    {actionsEl}
+                  </>
+                ) : (
+                  <>
+                    <span className="v2-hero-badge mono">
+                      {badgeIcon}
+                      <span>{heroBadge}</span>
+                    </span>
+                    <h2 className="v2-hero-headline">{heroHeadline}</h2>
+                    {heroSubtitle && <p className="v2-hero-subtitle">{heroSubtitle}</p>}
+                    {actionsEl}
+                  </>
                 )}
               </div>
             </section>
@@ -1074,6 +1145,94 @@ export function PlayView({
         </div>
       </section>
 
+      {/* 1-Click 8 GB VRAM / 16 GB RAM Safe Profile Prompt & Active Reminder */}
+      {!isBusy &&
+        config.active_profile_id === "safe-8gb-16gb" && (
+          <div style={{ padding: "10px 24px 0" }}>
+            <div
+              className="notice-strip"
+              role="status"
+              style={{ justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}
+            >
+              <div style={{ display: "flex", alignItems: "flex-start", gap: 8, flex: 1, minWidth: 260 }}>
+                <Info size={15} strokeWidth={1.9} style={{ color: "var(--accent)", flexShrink: 0, marginTop: 1 }} />
+                <span style={{ fontSize: 12, color: "var(--text-secondary)", lineHeight: 1.45 }}>
+                  <strong style={{ color: "var(--text-primary)" }}>
+                    8 GB VRAM / 16 GB RAM Safe Profile active
+                  </strong>{" "}
+                  (Series S &middot; {hardware.gpu.supports_dlss ? "DLSS Quality" : "FSR Quality"} &middot; RT Off &middot;{" "}
+                  <span className="mono">--stream-budget 2500</span>).
+                  {hardware.gpu.vendor === "nvidia" && (
+                    <>
+                      {" "}
+                      Recommended on 16 GB RAM NVIDIA rigs: apply{" "}
+                      <span className="mono">nv-profile --mb 1024</span> once to cap shader heap RAM.
+                    </>
+                  )}
+                </span>
+              </div>
+              {hardware.gpu.vendor === "nvidia" && activeBuild && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ height: 27, padding: "0 11px", fontSize: 11.5, flexShrink: 0 }}
+                  onClick={onApplySafeNvProfile}
+                  title="Runs nv-profile --mb 1024 via UAC Administrator prompt (recommended for 8 GB VRAM + 16 GB RAM NVIDIA PCs)"
+                >
+                  Apply nv-profile --mb 1024 (Admin)
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+      {!isBusy &&
+        hardware.gpu.vram_tier === "low8_gb" &&
+        hardware.system_ram_mb > 0 &&
+        hardware.system_ram_mb <= 18432 &&
+        config.active_profile_id !== "safe-8gb-16gb" &&
+        config.profiles.some((p) => p.id === "safe-8gb-16gb") &&
+        !dismissedSafeProfileTip && (
+          <div style={{ padding: "10px 24px 0" }}>
+            <div
+              className="notice-strip"
+              role="status"
+              style={{ justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}
+            >
+              <div style={{ display: "flex", alignItems: "flex-start", gap: 8, flex: 1, minWidth: 260 }}>
+                <Sparkles size={15} strokeWidth={1.9} style={{ color: "var(--accent)", flexShrink: 0, marginTop: 1 }} />
+                <span style={{ fontSize: 12, color: "var(--text-secondary)", lineHeight: 1.45 }}>
+                  <strong style={{ color: "var(--text-primary)" }}>
+                    8 GB VRAM + 16 GB RAM rig detected ({hardware.gpu.vram_gb_label} / {hardware.system_ram_gb_label}):
+                  </strong>{" "}
+                  Switch in 1 click to the <strong>8 GB VRAM / 16 GB RAM Safe</strong> profile
+                  (Series S, {hardware.gpu.supports_dlss ? "DLSS" : "FSR"} Quality,{" "}
+                  <span className="mono">--stream-budget 2500</span>) for rock-solid memory headroom.
+                </span>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ height: 27, padding: "0 11px", fontSize: 11.5 }}
+                  onClick={() => onSelectProfile("safe-8gb-16gb")}
+                >
+                  Apply 8 GB / 16 GB Safe Profile
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => setDismissedSafeProfileTip(true)}
+                  title="Dismiss"
+                  aria-label="Dismiss 8 GB VRAM / 16 GB RAM safe profile suggestion"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
       {!isBusy &&
         (config.active_profile_id === "portwatch-lab" ||
           config.active_profile_id === "portwatch-lab-rt") &&
@@ -1241,25 +1400,96 @@ export function PlayView({
         </div>
       )}
 
-      {advisories?.global_banner?.message && advisories.global_banner.placement !== "top" && (
-        <div style={{ padding: "10px 24px 0" }}>
-          <div
-            className={`notice-strip ${
-              advisories.global_banner.severity === "error"
-                ? "err"
-                : advisories.global_banner.severity === "warn"
-                ? "warn"
-                : ""
-            }`}
-            style={{ flexDirection: "column", alignItems: "flex-start", gap: 2 }}
-          >
-            {advisories.global_banner.title && <strong>{advisories.global_banner.title}</strong>}
-            <span style={{ color: "var(--text-secondary)", fontSize: 12 }}>
-              {advisories.global_banner.message}
-            </span>
+      {advisories?.global_banner?.message && advisories.global_banner.placement !== "top" && (() => {
+        const gb = advisories.global_banner;
+        const inlineColor = resolveBannerColor(gb.color, gb.severity, "blue");
+        const inlineSize = resolveBannerSize(gb.size, gb.severity, "normal");
+        const rawUrl = gb.cta_url?.trim() || "";
+        const ctaUrl = rawUrl.startsWith("https://") || rawUrl.startsWith("http://") ? rawUrl : null;
+        const ctaLabel = gb.cta_label?.trim() || (ctaUrl ? "Learn More" : null);
+        const secTab = resolveNavTab(gb.secondary_tab);
+        const secLabel = secTab ? (gb.secondary_label?.trim() || defaultSecondaryTabLabel(secTab)) : null;
+
+        return (
+          <div style={{ padding: "10px 24px 0" }}>
+            <section
+              className={`v2-hero-card banner-color-${inlineColor} banner-size-${inlineSize}`}
+              role={inlineColor === "red" ? "alert" : "status"}
+            >
+              <div className="v2-hero-body" style={{ paddingRight: 0 }}>
+                {inlineSize === "compact" ? (
+                  <>
+                    <div className="v2-hero-compact-copy">
+                      {gb.badge?.trim() && <span className="v2-hero-badge mono">{gb.badge.trim()}</span>}
+                      {gb.title?.trim() && <strong className="v2-hero-headline">{gb.title.trim()}</strong>}
+                      <span className="v2-hero-subtitle">{gb.message}</span>
+                    </div>
+                    {(ctaUrl || secTab) && (
+                      <div className="v2-hero-actions">
+                        {ctaUrl && ctaLabel && (
+                          <button
+                            type="button"
+                            className="btn btn-primary v2-hero-cta-primary"
+                            onClick={() => onOpenExternalUrl(ctaUrl)}
+                          >
+                            <ExternalLink size={12} strokeWidth={2} />
+                            <span>{ctaLabel}</span>
+                          </button>
+                        )}
+                        {secTab && secLabel && (
+                          <button
+                            type="button"
+                            className="btn v2-hero-cta-secondary"
+                            onClick={() => onNavigate(secTab)}
+                          >
+                            <span>{secLabel}</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    {gb.badge?.trim() && (
+                      <span className="v2-hero-badge mono">
+                        {(inlineColor === "red" || inlineColor === "amber") && (
+                          <AlertTriangle size={13} strokeWidth={2.2} />
+                        )}
+                        <span>{gb.badge.trim()}</span>
+                      </span>
+                    )}
+                    {gb.title?.trim() && <h3 className="v2-hero-headline">{gb.title.trim()}</h3>}
+                    <p className="v2-hero-subtitle">{gb.message}</p>
+                    {(ctaUrl || secTab) && (
+                      <div className="v2-hero-actions">
+                        {ctaUrl && ctaLabel && (
+                          <button
+                            type="button"
+                            className="btn btn-primary v2-hero-cta-primary"
+                            onClick={() => onOpenExternalUrl(ctaUrl)}
+                          >
+                            <ExternalLink size={14} strokeWidth={2} />
+                            <span>{ctaLabel}</span>
+                          </button>
+                        )}
+                        {secTab && secLabel && (
+                          <button
+                            type="button"
+                            className="btn v2-hero-cta-secondary"
+                            onClick={() => onNavigate(secTab)}
+                          >
+                            <span>{secLabel}</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            </section>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {launcherSelfWarning && (
         <div style={{ padding: "10px 24px 0" }}>

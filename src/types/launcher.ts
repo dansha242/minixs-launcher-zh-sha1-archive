@@ -54,6 +54,7 @@ export interface LaunchSettings {
   preload_before_launch: boolean;
   auto_preload_first_run: boolean;
   preload_threads?: "auto" | "low" | "medium" | "high" | "max" | string;
+  stream_budget_mb?: number | null;
   auto_capture_presentmon: boolean;
   dred_mode: "off" | "light" | "full" | string;
   log_level: "info" | "debug" | "trace" | string;
@@ -288,6 +289,8 @@ export interface AdvisoryBanner {
   title: string;
   message: string;
   placement?: "top" | "inline" | string;
+  size?: "compact" | "normal" | "hero" | string;
+  color?: "red" | "amber" | "blue" | "purple" | "emerald" | string;
   badge?: string;
   cta_label?: string;
   cta_url?: string;
