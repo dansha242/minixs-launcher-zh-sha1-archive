@@ -1282,40 +1282,40 @@ pub fn build_play_args_for_build(
         args.push("--preload".to_owned());
     }
 
-    let mut push_set = |name: &str, val: &str| {
+    let push_set = |args: &mut Vec<String>, name: &str, val: &str| {
         args.push("--set".to_owned());
         args.push(format!("{prefix}{name}={val}"));
     };
 
     if settings.upscaler == "fsr" {
-        push_set("UPSCALER", "6");
+        push_set(&mut args, "UPSCALER", "6");
     }
 
     match effective_ray_tracing_mode(settings) {
         "hw" => {
-            push_set("HW_RT", "1");
+            push_set(&mut args, "HW_RT", "1");
             if !is_v2_build {
-                push_set("RAYS", "1");
+                push_set(&mut args, "RAYS", "1");
             }
         }
         "sw" => {
             if is_v2_build {
                 // Software RT flags (VICTORY_BVH_BUILDER / VICTORY_RAYS / VICTORY_AMBIENT_RT /
                 // VICTORY_FIRSTLANE_OWN) are v1-only; disable v2.0 default HW RT explicitly.
-                push_set("HW_RT", "0");
+                push_set(&mut args, "HW_RT", "0");
                 args.push("--set".to_owned());
                 args.push("LARP_HW_RT=0".to_owned());
             } else {
-                push_set("BVH_BUILDER", "1");
-                push_set("RAYS", "1");
-                push_set("FIRSTLANE_OWN", "1");
-                push_set("AMBIENT_RT", "0.5,2.0,0.8");
+                push_set(&mut args, "BVH_BUILDER", "1");
+                push_set(&mut args, "RAYS", "1");
+                push_set(&mut args, "FIRSTLANE_OWN", "1");
+                push_set(&mut args, "AMBIENT_RT", "0.5,2.0,0.8");
             }
         }
         _ => {
             // CRITICAL: MiniVI v2.0 (larp) enables Hardware Ray Tracing BY DEFAULT unless
             // VICTORY_HW_RT=0 / LARP_HW_RT=0 is explicitly passed. v1 safely treats HW_RT=0 as off.
-            push_set("HW_RT", "0");
+            push_set(&mut args, "HW_RT", "0");
             if is_v2_build {
                 args.push("--set".to_owned());
                 args.push("LARP_HW_RT=0".to_owned());
@@ -1324,27 +1324,27 @@ pub fn build_play_args_for_build(
     }
 
     if settings.fullscreen {
-        push_set("FULLSCREEN", "1");
+        push_set(&mut args, "FULLSCREEN", "1");
     }
 
     if settings.stats_overlay {
-        push_set("OVERLAY", "1");
+        push_set(&mut args, "OVERLAY", "1");
     }
 
     if matches!(settings.dred_mode.as_str(), "light" | "full") {
-        push_set("D3D12_DRED", &settings.dred_mode);
+        push_set(&mut args, "D3D12_DRED", &settings.dred_mode);
     }
 
     if matches!(settings.log_level.as_str(), "debug" | "trace") {
-        push_set("LOG", &settings.log_level);
+        push_set(&mut args, "LOG", &settings.log_level);
     }
 
     if let Some(adapter) = settings.gpu_adapter.as_deref().filter(|s| !s.trim().is_empty()) {
-        push_set("ADAPTER", adapter.trim());
+        push_set(&mut args, "ADAPTER", adapter.trim());
     }
 
     if settings.skip_intro {
-        push_set("SKIP_BINK", "1");
+        push_set(&mut args, "SKIP_BINK", "1");
     }
 
     // NOTE: Do NOT pin `VICTORY_MNK` via `--set` on the CLI because `play.rs` preserves
