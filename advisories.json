@@ -1,10 +1,10 @@
 {
   "global_banner": {
-    "severity": "info",
+    "severity": "warning",
     "placement": "top",
-    "badge": "PORTWATCH LAB · HELP BENCHMARK MINIXS",
-    "title": "MiniXS v2.0.0 is live! Help us climb the PortWatch leaderboard.",
-    "message": "Run a 1+ minute Lab Run and submit your results for MiniXS on PortWatch Lab so players can see real FPS, RAM & VRAM numbers on your GPU.",
+    "badge": "IMPORTANT · RT OFF REQUIRES SERIES S",
+    "title": "Use Series S for RT Off (Series X requires HW RT On)",
+    "message": "Running Series X with RT Off causes white/blue overexposure. Switch Console Profile to Series S for RT Off / PortWatch Normal runs, or keep HW RT On for Series X. A fix for Series X RT Off is in progress!",
     "cta_label": "Open PortWatch Lab",
     "cta_url": "https://portwatch-vi.xyz/lab/",
     "secondary_tab": "lab"
