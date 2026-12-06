@@ -872,7 +872,7 @@ fn format_dlss_mode_label(raw: &str) -> String {
     }
 }
 
-fn format_resolution_label(raw: &str) -> String {
+fn format_switch_resolution_label(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
         "4k" | "2160" | "2160p" => "4K".to_owned(),
         "1440" | "1440p" => "1440p".to_owned(),
@@ -915,7 +915,7 @@ fn parse_metadata_from_header(file_name: &str, header: &ParsedLogHeader) -> Play
         if let Some(next) = tokens.get(i + 1) {
             match tok {
                 "--res" => {
-                    meta.resolution = Some(format_resolution_label(next));
+                    meta.resolution = Some(format_switch_resolution_label(next));
                     i += 2;
                     continue;
                 }
@@ -964,7 +964,7 @@ fn parse_metadata_from_header(file_name: &str, header: &ParsedLogHeader) -> Play
                 }
                 "RES" | "RESOLUTION" | "MENU_S_RES" => {
                     if !val.is_empty() && meta.resolution.is_none() {
-                        meta.resolution = Some(format_resolution_label(val));
+                        meta.resolution = Some(format_switch_resolution_label(val));
                     }
                 }
                 "DLSS" => {
