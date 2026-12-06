@@ -84,10 +84,11 @@ use crate::telemetry::{
 };
 use crate::updater::{
     check_build_toolchain, check_launcher_update, check_release_install_allowed,
-    fetch_minivi_releases, fetch_recent_commits, fetch_remote_advisories, install_launcher_update,
-    install_minivi_release, is_self_update_in_progress, register_local_build,
-    sync_and_build_from_source, BuildToolchainStatus, LauncherAdvisories, LauncherUpdateInfo,
-    MiniViReleaseInfo, SourceCommitInfo,
+    cleanup_stale_update_dirs, delete_managed_build_from_disk, fetch_minivi_releases,
+    fetch_recent_commits, fetch_remote_advisories, install_launcher_update, install_minivi_release,
+    is_self_update_in_progress, managed_builds_dir, reconcile_installed_builds,
+    register_local_build, sync_and_build_from_source, BuildToolchainStatus, LauncherAdvisories,
+    LauncherUpdateInfo, MiniViReleaseInfo, SourceCommitInfo,
 };
 
 pub struct AppState {
@@ -180,7 +181,13 @@ fn preflight_for_cfg(cfg: &LauncherConfig, hw: &HardwareInfo) -> PreflightReport
 
 #[tauri::command]
 async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapState, String> {
-    let cfg = state.config.lock().await.clone();
+    let cfg = {
+        let mut guard = state.config.lock().await;
+        if reconcile_installed_builds(&mut guard, &managed_builds_dir()) {
+            let _ = save_config_to(&config_file_path(), &guard);
+        }
+        guard.clone()
+    };
     let preflight = preflight_for_cfg(&cfg, &state.hardware);
     let toolchain = check_build_toolchain();
     let (status, preload_progress, presentmon_recording, session_logs) = {
@@ -683,7 +690,20 @@ async fn remove_build(
     build_id: String,
     state: State<'_, AppState>,
 ) -> Result<ConfigAndPreflight, String> {
+    {
+        let runner_guard = state.runner.lock().await;
+        if matches!(
+            runner_guard.status.phase,
+            ProcessPhase::Running | ProcessPhase::Preloading | ProcessPhase::HelperRunning
+        ) {
+            return Err("Stop the active MiniVI session before deleting a build.".to_owned());
+        }
+    }
     let mut cfg = state.config.lock().await;
+    if let Some(target) = cfg.builds.iter().find(|b| b.id == build_id).cloned() {
+        delete_managed_build_from_disk(&target, &managed_builds_dir())
+            .map_err(|e| format!("{e:#}"))?;
+    }
     cfg.builds.retain(|b| b.id != build_id);
     if cfg.active_build_id.as_deref() == Some(build_id.as_str()) {
         cfg.active_build_id = cfg.builds.first().map(|b| b.id.clone());
@@ -2372,6 +2392,10 @@ pub fn run() {
     let recommendation = recommend_settings(&hardware);
     let mut cfg = load_config_from(&config_file_path());
     let mut dirty = false;
+    cleanup_stale_update_dirs(&crate::config::launcher_data_dir().join("updates"));
+    if reconcile_installed_builds(&mut cfg, &managed_builds_dir()) {
+        dirty = true;
+    }
     if !cfg.auto_settings_applied {
         cfg.launch_settings = recommendation.settings.clone();
         cfg.auto_settings_applied = true;

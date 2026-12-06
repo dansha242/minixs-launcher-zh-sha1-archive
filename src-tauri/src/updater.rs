@@ -14,7 +14,9 @@ use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
-use crate::config::{file_sha256, launcher_data_dir, looks_like_title_executable, InstalledBuild};
+use crate::config::{
+    file_sha256, launcher_data_dir, looks_like_title_executable, InstalledBuild, LauncherConfig,
+};
 use crate::runner::{
     check_self_update_allowed, ProcessLogLine, ProcessPhase, ProcessStatusPayload, SharedRunner,
 };
@@ -2465,6 +2467,201 @@ pub fn register_local_build(
     })
 }
 
+/// Canonical managed folder where downloaded GitHub MiniVI releases live (`%LOCALAPPDATA%\MiniVI-Launcher\builds`).
+pub fn managed_builds_dir() -> PathBuf {
+    launcher_data_dir().join("builds")
+}
+
+fn find_build_exe_in_dir(dir: &Path) -> Option<PathBuf> {
+    let primary = dir.join(PRIMARY_EXE_NAME);
+    if primary.is_file() {
+        return Some(primary);
+    }
+    let legacy = dir.join(LEGACY_EXE_NAME);
+    if legacy.is_file() {
+        return Some(legacy);
+    }
+    None
+}
+
+fn normalize_path_key(path: &Path) -> String {
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let s = resolved.to_string_lossy().replace('/', "\\");
+    let stripped = s.strip_prefix(r"\\?\").unwrap_or(&s);
+    stripped.to_ascii_lowercase()
+}
+
+/// Reconciles `cfg.builds` against the actual managed `builds/` directory on disk so the filesystem
+/// is the source of truth for downloaded GitHub releases:
+/// 1. Prunes any `source == "github"` entry whose `.exe` no longer exists on disk.
+/// 2. Discovers any `<builds_root>/<tag>/MiniVI.exe` (or `victory.exe`) on disk that isn't listed
+///    in `cfg.builds` yet (leaving already-registered entries untouched so startup stays fast).
+/// 3. Repairs `cfg.active_build_id` if it points to a removed/missing build.
+///
+/// Returns `true` when `cfg` was modified.
+pub fn reconcile_installed_builds(cfg: &mut LauncherConfig, builds_root: &Path) -> bool {
+    let mut changed = false;
+
+    // 1. Prune managed GitHub builds that are no longer on disk.
+    let before_len = cfg.builds.len();
+    cfg.builds
+        .retain(|b| b.source != "github" || Path::new(&b.exe_path).is_file());
+    if cfg.builds.len() != before_len {
+        changed = true;
+    }
+
+    // 2. Scan managed `builds/` folder for any on-disk builds missing from `config.json`.
+    if let Ok(entries) = std::fs::read_dir(builds_root) {
+        let mut known_paths: std::collections::HashSet<String> = cfg
+            .builds
+            .iter()
+            .map(|b| normalize_path_key(Path::new(&b.exe_path)))
+            .collect();
+        let mut known_ids: std::collections::HashSet<String> =
+            cfg.builds.iter().map(|b| b.id.clone()).collect();
+
+        let mut discovered: Vec<(u64, InstalledBuild)> = Vec::new();
+        for entry in entries.flatten() {
+            let dir_path = entry.path();
+            if !dir_path.is_dir() {
+                continue;
+            }
+            let Some(folder_name) = dir_path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let folder_name = folder_name.trim();
+            if folder_name.is_empty() {
+                continue;
+            }
+            let Some(exe_path) = find_build_exe_in_dir(&dir_path) else {
+                continue;
+            };
+            let path_key = normalize_path_key(&exe_path);
+            let expected_id = format!("gh-{folder_name}");
+            if known_paths.contains(&path_key) || known_ids.contains(&expected_id) {
+                continue;
+            }
+            let Ok(sha) = file_sha256(&exe_path) else {
+                continue;
+            };
+            let mtime_secs = std::fs::metadata(&exe_path)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let installed_at = chrono::DateTime::from_timestamp(mtime_secs as i64, 0)
+                .map(|dt| dt.to_rfc3339())
+                .unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
+
+            known_paths.insert(path_key);
+            known_ids.insert(expected_id.clone());
+            discovered.push((
+                mtime_secs,
+                InstalledBuild {
+                    id: expected_id,
+                    name: format!("MiniVI {folder_name}"),
+                    version: folder_name.to_owned(),
+                    exe_path: exe_path.to_string_lossy().into_owned(),
+                    source: "github".to_owned(),
+                    sha256: sha,
+                    installed_at,
+                },
+            ));
+        }
+
+        if !discovered.is_empty() {
+            // Newest on-disk builds first
+            discovered.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.version.cmp(&b.1.version)));
+            for (_, build) in discovered {
+                cfg.builds.push(build);
+            }
+            changed = true;
+        }
+    }
+
+    // 3. Ensure `active_build_id` points to a real remaining build.
+    let active_valid = cfg
+        .active_build_id
+        .as_deref()
+        .is_some_and(|id| cfg.builds.iter().any(|b| b.id == id));
+    if !active_valid {
+        let next_active = cfg.builds.first().map(|b| b.id.clone());
+        if cfg.active_build_id != next_active {
+            cfg.active_build_id = next_active;
+            changed = true;
+        }
+    }
+
+    changed
+}
+
+/// Deletes a launcher-managed GitHub release folder (`<builds_root>/<tag>/`) from disk.
+///
+/// Strictly refuses to touch `local` or `source` builds, or any path outside `builds_root`.
+/// Returns `Ok(true)` if files were deleted from disk, `Ok(false)` if not a managed build or already absent.
+pub fn delete_managed_build_from_disk(build: &InstalledBuild, builds_root: &Path) -> Result<bool> {
+    if build.source != "github" {
+        return Ok(false);
+    }
+    let exe_path = Path::new(&build.exe_path);
+    let Some(build_dir) = exe_path.parent() else {
+        return Ok(false);
+    };
+    if !build_dir.exists() || !builds_root.exists() {
+        return Ok(false);
+    }
+
+    let canon_root = std::fs::canonicalize(builds_root)
+        .with_context(|| format!("resolving builds directory {}", builds_root.display()))?;
+    let canon_dir = std::fs::canonicalize(build_dir)
+        .with_context(|| format!("resolving build folder {}", build_dir.display()))?;
+
+    // Safety rail: ONLY delete a direct child subdirectory of `builds_root`.
+    if canon_dir == canon_root || canon_dir.parent() != Some(canon_root.as_path()) {
+        return Ok(false);
+    }
+
+    std::fs::remove_dir_all(&canon_dir).with_context(|| {
+        format!(
+            "Could not delete build files in {} (make sure MiniVI is closed)",
+            canon_dir.display()
+        )
+    })?;
+    Ok(true)
+}
+
+/// Removes stale version staging subdirectories (`updates/v*`) left over after past launcher
+/// self-updates while keeping `update.log` and any folder touched within the last 120 seconds.
+pub fn cleanup_stale_update_dirs(updates_root: &Path) {
+    let Ok(entries) = std::fs::read_dir(updates_root) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let is_version_dir = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with('v') || n.starts_with('V'));
+        if !is_version_dir {
+            continue;
+        }
+        let recent = std::fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| now.duration_since(t).ok())
+            .is_some_and(|age| age.as_secs() < 120);
+        if recent {
+            continue;
+        }
+        let _ = std::fs::remove_dir_all(&path);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3283,5 +3480,120 @@ mod tests {
 
         // Verified tester with non-empty key can install prereleases
         assert!(check_release_install_allowed(&alpha, Some("mvi_t_validtester123")).is_ok());
+    }
+
+    #[test]
+    fn reconciles_builds_folder_deletes_managed_builds_and_cleans_update_dirs() {
+        let root = tempfile::tempdir().unwrap();
+        let builds_root = root.path().join("builds");
+        let existing_dir = builds_root.join("v2026.12.05.01");
+        let orphan_dir = builds_root.join("v2026.12.04.10");
+        let external_dir = root.path().join("external");
+        std::fs::create_dir_all(&existing_dir).unwrap();
+        std::fs::create_dir_all(&orphan_dir).unwrap();
+        std::fs::create_dir_all(&external_dir).unwrap();
+
+        let existing_exe = existing_dir.join(PRIMARY_EXE_NAME);
+        let orphan_exe = orphan_dir.join(PRIMARY_EXE_NAME);
+        let local_exe = external_dir.join("MiniVI.exe");
+        std::fs::write(&existing_exe, b"existing-build-bytes").unwrap();
+        std::fs::write(&orphan_exe, b"orphan-build-bytes").unwrap();
+        std::fs::write(&local_exe, b"local-user-build-bytes").unwrap();
+
+        let mut cfg = LauncherConfig::default();
+        cfg.builds = vec![
+            InstalledBuild {
+                id: "gh-v2026.12.05.01".to_owned(),
+                name: "MiniVI v2026.12.05.01".to_owned(),
+                version: "v2026.12.05.01".to_owned(),
+                exe_path: existing_exe.to_string_lossy().into_owned(),
+                source: "github".to_owned(),
+                sha256: "keep-existing-sha".to_owned(),
+                installed_at: "2026-12-05T10:00:00Z".to_owned(),
+            },
+            // Dead GitHub build (missing from disk) -> must be pruned!
+            InstalledBuild {
+                id: "gh-v2026.12.01.01".to_owned(),
+                name: "MiniVI v2026.12.01.01".to_owned(),
+                version: "v2026.12.01.01".to_owned(),
+                exe_path: builds_root
+                    .join("v2026.12.01.01")
+                    .join(PRIMARY_EXE_NAME)
+                    .to_string_lossy()
+                    .into_owned(),
+                source: "github".to_owned(),
+                sha256: "dead-sha".to_owned(),
+                installed_at: "2026-12-01T10:00:00Z".to_owned(),
+            },
+            // External local build -> must be preserved and NEVER deleted from disk!
+            InstalledBuild {
+                id: "local-123".to_owned(),
+                name: "Local (MiniVI.exe)".to_owned(),
+                version: "local-123".to_owned(),
+                exe_path: local_exe.to_string_lossy().into_owned(),
+                source: "local".to_owned(),
+                sha256: "local-sha".to_owned(),
+                installed_at: "2026-12-05T11:00:00Z".to_owned(),
+            },
+        ];
+        cfg.active_build_id = Some("gh-v2026.12.01.01".to_owned());
+
+        // 1. Reconcile syncs config with real `builds/` contents on disk
+        assert!(reconcile_installed_builds(&mut cfg, &builds_root));
+        assert!(
+            !cfg.builds.iter().any(|b| b.id == "gh-v2026.12.01.01"),
+            "missing github build must be pruned"
+        );
+        assert!(
+            cfg.builds.iter().any(|b| b.id == "gh-v2026.12.04.10" && b.source == "github"),
+            "on-disk orphan build must be discovered"
+        );
+        assert_eq!(
+            cfg.builds
+                .iter()
+                .find(|b| b.id == "gh-v2026.12.05.01")
+                .unwrap()
+                .sha256,
+            "keep-existing-sha",
+            "existing build metadata must not be needlessly rehashed"
+        );
+        assert_eq!(
+            cfg.active_build_id.as_deref(),
+            Some("gh-v2026.12.05.01"),
+            "dead active_build_id must fall back to a valid build"
+        );
+        // Second reconcile is a no-op
+        assert!(!reconcile_installed_builds(&mut cfg, &builds_root));
+
+        // 2. Deleting a managed GitHub build ACTUALLY deletes its folder from disk
+        let orphan_build = cfg
+            .builds
+            .iter()
+            .find(|b| b.id == "gh-v2026.12.04.10")
+            .unwrap()
+            .clone();
+        assert!(delete_managed_build_from_disk(&orphan_build, &builds_root).unwrap());
+        assert!(!orphan_dir.exists(), "managed build folder must be deleted from disk");
+
+        // 3. Deleting a `local` build NEVER deletes the user's file on disk
+        let local_build = cfg.builds.iter().find(|b| b.id == "local-123").unwrap().clone();
+        assert!(!delete_managed_build_from_disk(&local_build, &builds_root).unwrap());
+        assert!(local_exe.is_file(), "local user file must NEVER be deleted");
+
+        // 4. Forged `github` entry pointing outside `builds_root` is also refused safely
+        let forged = InstalledBuild {
+            source: "github".to_owned(),
+            ..local_build
+        };
+        assert!(!delete_managed_build_from_disk(&forged, &builds_root).unwrap());
+        assert!(local_exe.is_file(), "file outside builds_root must NEVER be deleted");
+
+        // 5. cleanup_stale_update_dirs preserves update.log (recent dirs skipped cleanly)
+        let updates_root = root.path().join("updates");
+        std::fs::create_dir_all(updates_root.join("v0.1.40")).unwrap();
+        let log_file = updates_root.join("update.log");
+        std::fs::write(&log_file, b"ok").unwrap();
+        cleanup_stale_update_dirs(&updates_root);
+        assert!(log_file.is_file(), "update.log must be preserved");
     }
 }

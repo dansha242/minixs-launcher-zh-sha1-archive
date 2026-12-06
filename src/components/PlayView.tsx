@@ -1702,7 +1702,11 @@ export function PlayView({
                             className="icon-btn"
                             onClick={() => onRemoveBuild(b.id)}
                             disabled={isBusy}
-                            title="Remove from list"
+                            title={
+                              b.source === "github"
+                                ? "Delete downloaded build from disk"
+                                : "Remove from list (keeps local file)"
+                            }
                           >
                             <Trash2 size={13} />
                           </button>

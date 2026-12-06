@@ -756,13 +756,19 @@ export default function App() {
   };
 
   const handleRemoveBuild = async (buildId: string) => {
+    const target = state?.config.builds.find((b) => b.id === buildId) ?? null;
     try {
       const res = await api.removeBuild(buildId);
       setState((prev) =>
         prev ? { ...prev, config: res.config, preflight: res.preflight } : prev
       );
+      showToast(
+        target?.source === "github"
+          ? `Deleted ${target.version} from disk.`
+          : "Removed build from list."
+      );
     } catch (e) {
-      showToast(`Could not remove build: ${e}`);
+      showToast(`Could not remove build: ${e}`, "error");
     }
   };
 
