@@ -1339,9 +1339,9 @@ export function SettingsView({
             <div className="flat-row-main">
               <span className="flat-row-title">Telemetry Endpoint URL (Optional Override)</span>
               <span className="flat-row-sub">
-                Cloudflare Worker base URL (e.g.{" "}
-                <span className="mono">https://telemetry.example.workers.dev</span>). Leave empty to
-                use compiled-in default (or stay disabled if unset).
+                Telemetry &amp; QA API base URL (default:{" "}
+                <span className="mono">https://api.minixs.dev</span>). Leave empty to use the
+                built-in default.
               </span>
             </div>
             <div style={{ display: "flex", gap: 6, alignItems: "center", flexShrink: 0 }}>
@@ -1349,7 +1349,7 @@ export function SettingsView({
                 type="url"
                 className="input mono"
                 style={{ width: 260 }}
-                placeholder="https://telemetry.example.workers.dev"
+                placeholder="https://api.minixs.dev"
                 value={telemetryEndpointDraft}
                 onChange={(e) => setTelemetryEndpointDraft(e.target.value)}
               />

@@ -1075,6 +1075,13 @@ pub fn load_config_from(path: &Path) -> LauncherConfig {
         .ok()
         .and_then(|raw| serde_json::from_str::<LauncherConfig>(&raw).ok())
         .unwrap_or_default();
+    if cfg
+        .telemetry_endpoint_url
+        .as_deref()
+        .is_some_and(crate::telemetry::is_legacy_default_telemetry_endpoint)
+    {
+        cfg.telemetry_endpoint_url = None;
+    }
     if cfg.profiles.is_empty() {
         cfg.profiles.push(LaunchProfile {
             id: "default".to_owned(),
@@ -1890,5 +1897,30 @@ mod tests {
         let exe_only_dir = tempfile::tempdir().unwrap();
         std::fs::write(exe_only_dir.path().join("sample_game.exe"), b"MZ").unwrap();
         assert!(validate_game_dir_path(exe_only_dir.path()).is_ok());
+    }
+
+    #[test]
+    fn load_config_auto_migrates_legacy_workers_dev_telemetry_endpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.json");
+
+        // Saved legacy workers.dev endpoint migrates to None (so compiled-in https://api.minixs.dev is used)
+        let mut legacy = LauncherConfig::default();
+        legacy.telemetry_endpoint_url = Some(
+            "https://minivi-launcher-telemetry.androtim2006-cloudflare.workers.dev/".to_owned(),
+        );
+        save_config_to(&cfg_path, &legacy).unwrap();
+        let loaded = load_config_from(&cfg_path);
+        assert_eq!(loaded.telemetry_endpoint_url, None);
+
+        // Explicit custom third-party/staging endpoint override is preserved
+        let mut custom = LauncherConfig::default();
+        custom.telemetry_endpoint_url = Some("https://staging.minixs.dev".to_owned());
+        save_config_to(&cfg_path, &custom).unwrap();
+        let loaded_custom = load_config_from(&cfg_path);
+        assert_eq!(
+            loaded_custom.telemetry_endpoint_url.as_deref(),
+            Some("https://staging.minixs.dev")
+        );
     }
 }

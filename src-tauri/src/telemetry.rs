@@ -23,8 +23,27 @@ pub const PERF_LOG_MIN_CHARS: usize = 32;
 /// `MINIVI_TELEMETRY_ENDPOINT`, or at runtime in Settings -> Telemetry Endpoint URL).
 pub const DEFAULT_TELEMETRY_ENDPOINT: &str = match option_env!("MINIVI_TELEMETRY_ENDPOINT") {
     Some(url) => url,
-    None => "https://minivi-launcher-telemetry.androtim2006-cloudflare.workers.dev",
+    None => "https://api.minixs.dev",
 };
+
+/// Superseded default `*.workers.dev` host (auto-migrated to the built-in default so regions
+/// where `workers.dev` is blocked switch transparently to `https://api.minixs.dev`).
+pub const LEGACY_TELEMETRY_ENDPOINT_HOST: &str =
+    "minivi-launcher-telemetry.androtim2006-cloudflare.workers.dev";
+
+/// Returns `true` if `url` points at the superseded default `*.workers.dev` host.
+pub fn is_legacy_default_telemetry_endpoint(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    let Some(rest) = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = authority.split(':').next().unwrap_or("");
+    host == LEGACY_TELEMETRY_ENDPOINT_HOST
+}
 
 const TELEMETRY_TIMEOUT_SECS: u64 = 3;
 
@@ -178,12 +197,14 @@ pub fn needs_telemetry_consent(cfg: &LauncherConfig, app_version: &str) -> bool 
 }
 
 /// Resolves the effective telemetry endpoint URL (Settings override takes precedence over compiled-in default).
+/// Any legacy saved override pointing at the superseded default `*.workers.dev` host transparently
+/// falls back to `DEFAULT_TELEMETRY_ENDPOINT`.
 pub fn resolve_telemetry_endpoint(cfg: &LauncherConfig) -> Option<String> {
     let candidate = cfg
         .telemetry_endpoint_url
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty() && !is_legacy_default_telemetry_endpoint(s))
         .unwrap_or_else(|| DEFAULT_TELEMETRY_ENDPOINT.trim());
     if candidate.starts_with("https://") || candidate.starts_with("http://") {
         Some(candidate.to_owned())
@@ -3322,10 +3343,17 @@ mod tests {
         assert_eq!(p_norm.preset.as_deref(), Some("portwatch-normal"));
         assert_eq!(p_norm.rt_mode.as_deref(), Some("off"));
 
-        // Default endpoint resolution & Settings override
+        // Default endpoint resolution, legacy workers.dev auto-fallback, & Settings override
         assert_eq!(
             resolve_telemetry_endpoint(&cfg).as_deref(),
-            Some("https://minivi-launcher-telemetry.androtim2006-cloudflare.workers.dev")
+            Some("https://api.minixs.dev")
+        );
+        cfg.telemetry_endpoint_url = Some(
+            "https://minivi-launcher-telemetry.androtim2006-cloudflare.workers.dev/ping".to_owned(),
+        );
+        assert_eq!(
+            resolve_telemetry_endpoint(&cfg).as_deref(),
+            Some("https://api.minixs.dev")
         );
         cfg.telemetry_endpoint_url = Some("https://custom.example.workers.dev".to_owned());
         assert_eq!(
@@ -3984,20 +4012,19 @@ mod tests {
         cfg.launch_settings.cache_dir = Some(r"C:\Users\Alice\MiniVICache".to_owned());
         cfg.launch_settings.ray_tracing_mode = "hw".to_owned();
         cfg.launch_settings.ray_tracing = true;
-        cfg.telemetry_endpoint_url =
-            Some("https://minivi-launcher-telemetry.androtim2006-cloudflare.workers.dev/ping".to_owned());
+        cfg.telemetry_endpoint_url = Some("https://api.minixs.dev/ping".to_owned());
 
         assert_eq!(
             resolve_tester_endpoint_url(&cfg, "tester/verify").as_deref(),
-            Some("https://minivi-launcher-telemetry.androtim2006-cloudflare.workers.dev/tester/verify")
+            Some("https://api.minixs.dev/tester/verify")
         );
         assert_eq!(
             resolve_tester_endpoint_url(&cfg, "tester/feedback").as_deref(),
-            Some("https://minivi-launcher-telemetry.androtim2006-cloudflare.workers.dev/tester/feedback")
+            Some("https://api.minixs.dev/tester/feedback")
         );
         assert_eq!(
             resolve_tester_endpoint_url(&cfg, "tester/my-reports").as_deref(),
-            Some("https://minivi-launcher-telemetry.androtim2006-cloudflare.workers.dev/tester/my-reports")
+            Some("https://api.minixs.dev/tester/my-reports")
         );
 
         let hw = sample_hw();
