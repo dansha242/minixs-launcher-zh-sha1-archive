@@ -187,8 +187,8 @@ export function parseWhatsNewBullets(
 }
 
 export const FALLBACK_LAUNCHER_HIGHLIGHTS: string[] = [
-  "MiniXS Launcher v0.2.0: seamlessly migrates Windows installs from MiniVI Launcher to MiniXS Launcher while preserving all settings, saves, and shader caches.",
-  "Ready for MiniXS v2.0.0: fixed SemVer vs legacy CalVer update ordering so users on v2026.12.04.10 or -test.N builds always see v2.0.0 as a new update and download MiniXS.exe + SHA-256 cleanly.",
-  "Lab Runs & PresentMon UX upgrade: guards against empty or < 300-frame CSV exports with a clear warning badge and adds a 1-click \"Enable Silent PresentMon Capture (one-time)\" banner on Play & Lab Runs (no Admin needed).",
-  "Added optional Shader Compile Threads preset (Auto / Low / Medium / High / Max for 32+ GB RAM) under Advanced Settings, plus a clear Settings tip to keep in-game F10 Graphics on default.",
+  "New PortWatch Lab top hero banner on Play celebrating the MiniXS v2.0.0 public launch with 1-click links to Open PortWatch Lab and Open Lab Runs.",
+  "Top Play banner is now remotely overridable via advisories.json so future announcements and calls-to-action update live without a launcher release.",
+  "Updated all built-in GitHub repository, release, issue, and advisories URLs to Androtim/MiniXS and Androtim/MiniXS-Launcher.",
+  "Includes seamless Windows folder migration from MiniVI Launcher to MiniXS Launcher plus the Lab Runs < 300-frame PresentMon CSV guard.",
 ];
