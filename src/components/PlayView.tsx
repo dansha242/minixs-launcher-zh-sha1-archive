@@ -690,43 +690,32 @@ export function PlayView({
         </div>
       )}
 
-      {/* MiniVI v2.0 Development Notice Banner */}
+      {/* MiniVI v2.0 Tester Recruitment Hero Card (Non-Testers) / Compact Early Access Bar (Testers) */}
       {!dismissedV2Notice && (
         <div className="v2-dev-notice-wrap">
-          <section
-            className="v2-dev-notice-banner"
-            role="status"
-            aria-label="MiniVI v2.0 Development Notice"
-          >
-            <div className="v2-dev-notice-main">
-              <div className="v2-dev-notice-head">
-                <span className="v2-dev-notice-tag mono">
-                  {isVerifiedTester ? (
-                    <>
-                      <ShieldCheck size={12} strokeWidth={2} />
-                      <span>MINIVI V2.0 · EARLY ACCESS</span>
-                    </>
-                  ) : (
-                    <>
-                      <Sparkles size={12} strokeWidth={2} />
-                      <span>MINIVI V2.0 · IN DEVELOPMENT</span>
-                    </>
-                  )}
-                </span>
-                <strong className="v2-dev-notice-title">
-                  MiniVI v2.0 is in development — there won&apos;t be regular updates for a few days
-                  while we build and test a major new version.
-                </strong>
-              </div>
-              {isVerifiedTester && (
+          {isVerifiedTester ? (
+            <section
+              className="v2-dev-notice-banner"
+              role="status"
+              aria-label="MiniVI v2.0 Early Access Active"
+            >
+              <div className="v2-dev-notice-main">
+                <div className="v2-dev-notice-head">
+                  <span className="v2-dev-notice-tag mono">
+                    <ShieldCheck size={12} strokeWidth={2} />
+                    <span>MINIVI V2.0 · EARLY ACCESS ACTIVE</span>
+                  </span>
+                  <strong className="v2-dev-notice-title">
+                    You have early access to MiniVI v2.0 pre-release builds in the version picker
+                    below.
+                  </strong>
+                </div>
                 <p className="v2-dev-notice-sub">
-                  You already have early access to v2.0 pre-release builds in the version picker
-                  below — report findings anytime in <strong>QA &amp; Feedback</strong>.
+                  Report bugs, crashes, or frame-pacing findings anytime in{" "}
+                  <strong>QA &amp; Feedback</strong>.
                 </p>
-              )}
-            </div>
-            <div className="v2-dev-notice-actions">
-              {isVerifiedTester ? (
+              </div>
+              <div className="v2-dev-notice-actions">
                 <button
                   type="button"
                   className="btn btn-primary"
@@ -734,35 +723,77 @@ export function PlayView({
                 >
                   Open QA &amp; Feedback
                 </button>
-              ) : (
                 <button
                   type="button"
-                  className="btn btn-primary"
-                  onClick={onApplyForTester}
+                  className="btn"
+                  onClick={() => onOpenExternalUrl(FLUXER_COMMUNITY_URL)}
+                  title="Join #testers on the official MiniVI Fluxer community"
                 >
-                  Apply to become a tester
+                  <ExternalLink size={12} />
+                  <span>Join #testers on Fluxer</span>
                 </button>
-              )}
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => setDismissedV2Notice(true)}
+                  title="Dismiss notice"
+                  aria-label="Dismiss MiniVI v2.0 early access notice"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            </section>
+          ) : (
+            <section
+              className="v2-hero-card"
+              role="region"
+              aria-label="MiniVI v2.0 — Now Accepting Testers"
+            >
               <button
                 type="button"
-                className="btn"
-                onClick={() => onOpenExternalUrl(FLUXER_COMMUNITY_URL)}
-                title="Join the official MiniVI Fluxer community for live support, v2.0 updates, and bug discussion"
-              >
-                <ExternalLink size={12} />
-                <span>Join MiniVI on Fluxer</span>
-              </button>
-              <button
-                type="button"
-                className="icon-btn"
+                className="icon-btn v2-hero-dismiss"
                 onClick={() => setDismissedV2Notice(true)}
                 title="Dismiss notice"
-                aria-label="Dismiss MiniVI v2.0 development notice"
+                aria-label="Dismiss MiniVI v2.0 tester recruitment banner"
               >
-                <X size={14} />
+                <X size={15} />
               </button>
-            </div>
-          </section>
+              <div className="v2-hero-body">
+                <span className="v2-hero-badge mono">
+                  <Sparkles size={13} strokeWidth={2.1} />
+                  <span>MINIVI V2.0 · NOW ACCEPTING TESTERS</span>
+                </span>
+                <h2 className="v2-hero-headline">
+                  Help test MiniVI v2.0 — Early Access is open!
+                </h2>
+                <p className="v2-hero-subtitle">
+                  Featuring the new <strong className="mono">larp</strong> core, flat{" "}
+                  <strong>&lt;10 GB</strong> RAM leak fixes, smart VRAM auto-presets, 1st-class AMD
+                  RDNA 2/3/4 support, and async audio — while stable v1 stays untouched for everyone
+                  else.
+                </p>
+                <div className="v2-hero-actions">
+                  <button
+                    type="button"
+                    className="btn btn-primary v2-hero-cta-primary"
+                    onClick={onApplyForTester}
+                  >
+                    <Sparkles size={14} strokeWidth={2} />
+                    <span>Apply to Become a Tester</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn v2-hero-cta-secondary"
+                    onClick={() => onOpenExternalUrl(FLUXER_COMMUNITY_URL)}
+                    title="Join the official MiniVI Fluxer community for live support, v2.0 updates, and bug discussion"
+                  >
+                    <ExternalLink size={13} />
+                    <span>Join MiniVI on Fluxer</span>
+                  </button>
+                </div>
+              </div>
+            </section>
+          )}
         </div>
       )}
 

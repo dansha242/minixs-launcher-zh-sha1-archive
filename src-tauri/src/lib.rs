@@ -44,7 +44,11 @@ use crate::logs::{
     analyze_log, filter_crashes_log_since, find_latest_crashes_log, list_victory_logs,
     read_log_for_analysis, read_log_tail, LogAnalysis, LogFileSummary,
 };
-use crate::preflight::{run_preflight_for_build, PreflightReport};
+use crate::preflight::{
+    build_requires_agility_sdk_620, ensure_v2_agility_sdk_provisioned,
+    provision_agility_sdk_from_local_sources, run_preflight_for_build, shared_agility_cache_dir,
+    PreflightReport,
+};
 use crate::presentmon::{
     download_presentmon_binary, get_presentmon_status as probe_presentmon_status,
     grant_perf_log_users_via_uac, PresentMonStatus,
@@ -88,7 +92,7 @@ use crate::updater::{
     fetch_recent_commits, fetch_remote_advisories, install_launcher_update, install_minivi_release,
     is_self_update_in_progress, managed_builds_dir, reconcile_installed_builds,
     register_local_build, sync_and_build_from_source, BuildToolchainStatus, LauncherAdvisories,
-    LauncherUpdateInfo, MiniViReleaseInfo, SourceCommitInfo,
+    LauncherUpdateInfo, MiniViReleaseInfo, SourceBuildProgress, SourceCommitInfo,
 };
 
 pub struct AppState {
@@ -169,6 +173,18 @@ fn build_sanitize_context(cfg: &LauncherConfig) -> SanitizeContext {
 
 fn preflight_for_cfg(cfg: &LauncherConfig, hw: &HardwareInfo) -> PreflightReport {
     let active = cfg.active_build();
+    if let Some(build) = active {
+        let exe_path = Path::new(&build.exe_path);
+        if build_requires_agility_sdk_620(Some(&build.version), Some(exe_path)) {
+            if let Some(build_dir) = exe_path.parent() {
+                let _ = provision_agility_sdk_from_local_sources(
+                    build_dir,
+                    &shared_agility_cache_dir(),
+                    &managed_builds_dir(),
+                );
+            }
+        }
+    }
     run_preflight_for_build(
         cfg.title_dir.as_deref(),
         cfg.title_exe.as_deref(),
@@ -596,6 +612,27 @@ async fn install_release(
         .await
         .map_err(|e| format!("{e:#}"))?;
 
+    // Auto-provision D3D12 Agility SDK 1.620+ for v2.0 builds immediately on download (copies
+    // from shared cache / sibling build folder, or runs `MiniVI.exe get-d3d12` + caches it).
+    let installed_exe = PathBuf::from(&installed.exe_path);
+    let _ = ensure_v2_agility_sdk_provisioned(
+        &installed_exe,
+        Some(&installed.version),
+        &shared_agility_cache_dir(),
+        &managed_builds_dir(),
+        |msg| {
+            let _ = app.emit(
+                "source-build-progress",
+                SourceBuildProgress {
+                    stage: "installing".to_owned(),
+                    percent: 94.0,
+                    message: msg.to_owned(),
+                },
+            );
+        },
+    )
+    .await;
+
     let mut cfg = state.config.lock().await;
     cfg.builds.retain(|b| b.id != installed.id);
     cfg.active_build_id = Some(installed.id.clone());
@@ -670,17 +707,58 @@ async fn add_local_build(
 #[tauri::command]
 async fn select_active_build(
     build_id: String,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ConfigAndPreflight, String> {
-    let mut cfg = state.config.lock().await;
-    if !cfg.builds.iter().any(|b| b.id == build_id) {
-        return Err("Selected build was not found in launcher registry.".to_owned());
+    let selected = {
+        let mut cfg = state.config.lock().await;
+        let Some(found) = cfg.builds.iter().find(|b| b.id == build_id).cloned() else {
+            return Err("Selected build was not found in launcher registry.".to_owned());
+        };
+        cfg.active_build_id = Some(build_id);
+        save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+        found
+    };
+
+    let selected_exe = PathBuf::from(&selected.exe_path);
+    if selected_exe.is_file() {
+        let mut emitted_status = false;
+        let _ = ensure_v2_agility_sdk_provisioned(
+            &selected_exe,
+            Some(&selected.version),
+            &shared_agility_cache_dir(),
+            &managed_builds_dir(),
+            |msg| {
+                emitted_status = true;
+                let _ = app.emit(
+                    "process-status",
+                    ProcessStatusPayload {
+                        phase: ProcessPhase::HelperRunning,
+                        task_label: msg.to_owned(),
+                        exit_code: None,
+                        message: msg.to_owned(),
+                    },
+                );
+            },
+        )
+        .await;
+        if emitted_status {
+            let _ = app.emit(
+                "process-status",
+                ProcessStatusPayload {
+                    phase: ProcessPhase::Idle,
+                    task_label: String::new(),
+                    exit_code: None,
+                    message: String::new(),
+                },
+            );
+        }
     }
-    cfg.active_build_id = Some(build_id);
-    save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+
+    let cfg = state.config.lock().await.clone();
     let preflight = preflight_for_cfg(&cfg, &state.hardware);
     Ok(ConfigAndPreflight {
-        config: cfg.clone(),
+        config: cfg,
         preflight,
     })
 }
@@ -726,6 +804,40 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
     if !build_exe.is_file() {
         return Err("The selected MiniVI.exe build is missing on disk.".to_owned());
     }
+
+    // Ensure v2.0 builds always have D3D12 Agility SDK 1.620+ right before launching (instant copy
+    // from shared cache / sibling build folder, or auto-run `MiniVI.exe get-d3d12` + cache it).
+    let agility_prov = ensure_v2_agility_sdk_provisioned(
+        &build_exe,
+        Some(&build.version),
+        &shared_agility_cache_dir(),
+        &managed_builds_dir(),
+        |msg| {
+            let _ = app.emit(
+                "process-status",
+                ProcessStatusPayload {
+                    phase: ProcessPhase::HelperRunning,
+                    task_label: msg.to_owned(),
+                    exit_code: None,
+                    message: msg.to_owned(),
+                },
+            );
+        },
+    )
+    .await;
+    if let Err(err) = agility_prov {
+        let _ = app.emit(
+            "process-status",
+            ProcessStatusPayload {
+                phase: ProcessPhase::Idle,
+                task_label: String::new(),
+                exit_code: None,
+                message: err.clone(),
+            },
+        );
+        return Err(err);
+    }
+
     let title_exe = cfg
         .title_exe_path()
         .ok_or_else(|| "Pick your game folder or executable in Setup first.".to_owned())?;

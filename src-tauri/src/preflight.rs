@@ -1,12 +1,17 @@
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use crate::config::{
-    is_disallowed_game_exe_name, looks_like_title_executable, resolve_title_executable,
-    validate_game_dir_path, victory_home_dir,
+    is_disallowed_game_exe_name, launcher_data_dir, looks_like_title_executable,
+    resolve_title_executable, validate_game_dir_path, victory_home_dir,
 };
 use crate::hardware::HardwareInfo;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const FSR_FILES: [&str; 2] = [
     "amd_fidelityfx_loader_dx12.dll",
@@ -69,13 +74,98 @@ pub fn validate_dll(path: &Path) -> Result<u64, String> {
 }
 
 /// Reads the Agility SDK version (`1.<sdk>.x.x`) from a `D3D12Core.dll` binary if present.
-fn read_agility_version(path: &Path) -> Option<u32> {
+pub fn read_agility_version(path: &Path) -> Option<u32> {
     let bytes = std::fs::read(path).ok()?;
     let signature = 0xFEEF_04BD_u32.to_le_bytes();
     let at = bytes.windows(4).position(|w| w == signature)?;
     let most = u32::from_le_bytes(bytes.get(at + 8..at + 12)?.try_into().ok()?);
     let (major, minor) = (most >> 16, most & 0xffff);
     (major == 1 && minor >= 600).then_some(minor)
+}
+
+/// Reads an exported `D3D12SDKVersion` `u32` symbol from a Windows PE executable (`MiniVI.exe`),
+/// returning `Some(620)` etc. when present. Safely returns `None` for non-PE or non-exporting files.
+pub fn read_exe_d3d12_sdk_version(exe_path: &Path) -> Option<u32> {
+    let bytes = std::fs::read(exe_path).ok()?;
+    if bytes.len() < 0x40 || &bytes[..2] != b"MZ" {
+        return None;
+    }
+    let read_u16 = |off: usize| -> Option<u16> {
+        Some(u16::from_le_bytes(bytes.get(off..off + 2)?.try_into().ok()?))
+    };
+    let read_u32 = |off: usize| -> Option<u32> {
+        Some(u32::from_le_bytes(bytes.get(off..off + 4)?.try_into().ok()?))
+    };
+
+    let pe_off = read_u32(0x3c)? as usize;
+    if bytes.get(pe_off..pe_off + 4)? != b"PE\0\0" {
+        return None;
+    }
+    let coff_off = pe_off + 4;
+    let num_sections = read_u16(coff_off + 2)? as usize;
+    let opt_size = read_u16(coff_off + 16)? as usize;
+    let opt_off = coff_off + 20;
+    let magic = read_u16(opt_off)?;
+    let (num_dirs_off, data_dirs_off) = match magic {
+        0x20b => (opt_off + 108, opt_off + 112), // PE32+ (x64)
+        0x10b => (opt_off + 92, opt_off + 96),   // PE32 (x86)
+        _ => return None,
+    };
+    if read_u32(num_dirs_off)? == 0 {
+        return None;
+    }
+    let export_rva = read_u32(data_dirs_off)?;
+    if export_rva == 0 {
+        return None;
+    }
+
+    let sec_table_off = opt_off.checked_add(opt_size)?;
+    let mut sections: Vec<(u32, u32, u32)> = Vec::with_capacity(num_sections.min(128));
+    for i in 0..num_sections.min(128) {
+        let s = sec_table_off.checked_add(i * 40)?;
+        let vsize = read_u32(s + 8)?;
+        let vaddr = read_u32(s + 12)?;
+        let rsize = read_u32(s + 16)?;
+        let rptr = read_u32(s + 20)?;
+        let span = rsize.max(vsize);
+        if span > 0 {
+            sections.push((vaddr, span, rptr));
+        }
+    }
+    let rva_to_off = |rva: u32| -> Option<usize> {
+        for &(vaddr, span, rptr) in &sections {
+            if rva >= vaddr && rva < vaddr.saturating_add(span) {
+                let off = (rptr as usize).checked_add((rva - vaddr) as usize)?;
+                if off < bytes.len() {
+                    return Some(off);
+                }
+            }
+        }
+        None
+    };
+
+    let exp_off = rva_to_off(export_rva)?;
+    let num_names = read_u32(exp_off + 24)? as usize;
+    let funcs_off = rva_to_off(read_u32(exp_off + 28)?)?;
+    let names_off = rva_to_off(read_u32(exp_off + 32)?)?;
+    let ords_off = rva_to_off(read_u32(exp_off + 36)?)?;
+
+    for i in 0..num_names.min(4096) {
+        let name_rva = read_u32(names_off + i * 4)?;
+        let Some(name_off) = rva_to_off(name_rva) else {
+            continue;
+        };
+        let rest = bytes.get(name_off..name_off.saturating_add(32).min(bytes.len()))?;
+        let end = rest.iter().position(|&b| b == 0).unwrap_or(rest.len());
+        if &rest[..end] == b"D3D12SDKVersion" {
+            let ord = read_u16(ords_off + i * 2)? as usize;
+            let sym_rva = read_u32(funcs_off + ord * 4)?;
+            let sym_off = rva_to_off(sym_rva)?;
+            let sdk_ver = read_u32(sym_off)?;
+            return (sdk_ver >= 600 && sdk_ver < 10_000).then_some(sdk_ver);
+        }
+    }
+    None
 }
 
 fn find_streamline(victory_home: &Path, build_dir: Option<&Path>) -> Option<PathBuf> {
@@ -282,6 +372,195 @@ pub fn requires_agility_sdk_620(build_version: Option<&str>) -> bool {
         }
     }
     false
+}
+
+/// Returns `true` when either the build's version tag (`v2.*` or CalVer `>= v2026.12.06`) OR
+/// the PE `D3D12SDKVersion` export inside `MiniVI.exe` requires Agility SDK `1.620+`.
+pub fn build_requires_agility_sdk_620(
+    build_version: Option<&str>,
+    build_exe: Option<&Path>,
+) -> bool {
+    if requires_agility_sdk_620(build_version) {
+        return true;
+    }
+    build_exe
+        .and_then(read_exe_d3d12_sdk_version)
+        .is_some_and(|v| v >= MINIVI_V2_MIN_AGILITY_SDK_VERSION)
+}
+
+/// Shared launcher cache folder for D3D12 Agility SDK `1.620+` (`<launcher_data>/d3d12-agility-1.620`).
+pub fn shared_agility_cache_dir() -> PathBuf {
+    launcher_data_dir().join("d3d12-agility-1.620")
+}
+
+/// Returns the detected Agility SDK minor version (`>= 620`) if `d3d12_dir/D3D12Core.dll` is
+/// present, passes PE header/size validation, and reports version `>= 1.620`.
+pub fn valid_agility_sdk_620_version(d3d12_dir: &Path) -> Option<u32> {
+    let core = d3d12_dir.join("D3D12Core.dll");
+    if !core.is_file() || validate_dll(&core).is_err() {
+        return None;
+    }
+    read_agility_version(&core).filter(|&v| v >= MINIVI_V2_MIN_AGILITY_SDK_VERSION)
+}
+
+fn copy_d3d12_dir_contents(src_dir: &Path, dst_dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dst_dir)
+        .map_err(|e| format!("Could not create {}: {e}", dst_dir.display()))?;
+    let entries = std::fs::read_dir(src_dir)
+        .map_err(|e| format!("Could not read {}: {e}", src_dir.display()))?;
+    for entry in entries.flatten() {
+        let src_path = entry.path();
+        if !src_path.is_file() {
+            continue;
+        }
+        let Some(name) = src_path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.ends_with(".part") || name.ends_with(".tmp") {
+            continue;
+        }
+        let dst_path = dst_dir.join(name);
+        std::fs::copy(&src_path, &dst_path).map_err(|e| {
+            format!(
+                "Could not copy {} to {}: {e}",
+                src_path.display(),
+                dst_path.display()
+            )
+        })?;
+    }
+    if valid_agility_sdk_620_version(dst_dir).is_none() {
+        return Err(format!(
+            "Copied D3D12 files into {}, but D3D12Core.dll did not validate as Agility SDK 1.620+.",
+            dst_dir.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Saves a validated `>= 1.620` `D3D12/` directory into the shared launcher cache if the cache is
+/// empty or holds an older version.
+pub fn save_agility_sdk_to_cache(src_d3d12_dir: &Path, cache_dir: &Path) -> bool {
+    let Some(src_ver) = valid_agility_sdk_620_version(src_d3d12_dir) else {
+        return false;
+    };
+    if let Some(cached_ver) = valid_agility_sdk_620_version(cache_dir) {
+        if cached_ver >= src_ver {
+            return true;
+        }
+    }
+    copy_d3d12_dir_contents(src_d3d12_dir, cache_dir).is_ok()
+}
+
+/// Attempts to satisfy `<build_dir>/D3D12/D3D12Core.dll` (`>= 1.620`) strictly from local sources:
+/// 1. Already valid in `<build_dir>/D3D12` -> opportunistically warms `cache_dir` and returns `Ok(true)`.
+/// 2. Valid in `cache_dir` -> copies into `<build_dir>/D3D12` and returns `Ok(true)`.
+/// 3. Valid in any sibling `<builds_root>/*/D3D12/` -> saves into `cache_dir` AND copies into `<build_dir>/D3D12`, returning `Ok(true)`.
+/// 4. Otherwise returns `Ok(false)` so the caller can invoke `<build_dir>/MiniVI.exe get-d3d12`.
+pub fn provision_agility_sdk_from_local_sources(
+    build_dir: &Path,
+    cache_dir: &Path,
+    builds_root: &Path,
+) -> Result<bool, String> {
+    let target_d3d12 = build_dir.join("D3D12");
+    if valid_agility_sdk_620_version(&target_d3d12).is_some() {
+        save_agility_sdk_to_cache(&target_d3d12, cache_dir);
+        return Ok(true);
+    }
+
+    if valid_agility_sdk_620_version(cache_dir).is_some() {
+        copy_d3d12_dir_contents(cache_dir, &target_d3d12)?;
+        return Ok(true);
+    }
+
+    // Search sibling build folders (`builds/*/D3D12`) for the newest valid >= 1.620 copy.
+    if let Ok(entries) = std::fs::read_dir(builds_root) {
+        let mut best: Option<(u32, PathBuf)> = None;
+        for entry in entries.flatten() {
+            let sibling_dir = entry.path();
+            if !sibling_dir.is_dir() || sibling_dir == build_dir {
+                continue;
+            }
+            let sibling_d3d12 = sibling_dir.join("D3D12");
+            if let Some(ver) = valid_agility_sdk_620_version(&sibling_d3d12) {
+                if best.as_ref().is_none_or(|(best_v, _)| ver > *best_v) {
+                    best = Some((ver, sibling_d3d12));
+                }
+            }
+        }
+        if let Some((_, best_src)) = best {
+            let _ = save_agility_sdk_to_cache(&best_src, cache_dir);
+            copy_d3d12_dir_contents(&best_src, &target_d3d12)?;
+            return Ok(true);
+        }
+    }
+
+    Ok(false)
+}
+
+/// Ensures any MiniVI v2.0 build has D3D12 Agility SDK `1.620+` placed in `<build_dir>/D3D12/`
+/// before launch (or immediately after download):
+/// - First copies instantly from `cache_dir` or any sibling `builds/*/D3D12/` with `>= 620`.
+/// - If no local copy exists yet, automatically runs `<build_dir>/MiniVI.exe get-d3d12` and caches
+///   the installed `D3D12/` directory for future builds.
+pub async fn ensure_v2_agility_sdk_provisioned<F>(
+    build_exe: &Path,
+    build_version: Option<&str>,
+    cache_dir: &Path,
+    builds_root: &Path,
+    mut on_status: F,
+) -> Result<bool, String>
+where
+    F: FnMut(&str),
+{
+    if !build_requires_agility_sdk_620(build_version, Some(build_exe)) {
+        return Ok(false);
+    }
+    let build_dir = build_exe
+        .parent()
+        .ok_or_else(|| "Could not determine build directory for MiniVI.exe.".to_owned())?;
+
+    if provision_agility_sdk_from_local_sources(build_dir, cache_dir, builds_root)? {
+        return Ok(true);
+    }
+
+    on_status("Installing D3D12 Agility SDK 1.620...");
+    let mut cmd = tokio::process::Command::new(build_exe);
+    cmd.arg("get-d3d12")
+        .current_dir(build_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let output = tokio::time::timeout(Duration::from_secs(120), cmd.output())
+        .await
+        .map_err(|_| {
+            "Timed out installing D3D12 Agility SDK 1.620+ (MiniVI.exe get-d3d12 exceeded 120s)."
+                .to_owned()
+        })?
+        .map_err(|e| format!("Failed to run MiniVI.exe get-d3d12: {e}"))?;
+
+    let target_d3d12 = build_dir.join("D3D12");
+    if valid_agility_sdk_620_version(&target_d3d12).is_some() {
+        save_agility_sdk_to_cache(&target_d3d12, cache_dir);
+        return Ok(true);
+    }
+
+    let stderr_tail = String::from_utf8_lossy(&output.stderr);
+    let stdout_tail = String::from_utf8_lossy(&output.stdout);
+    let detail = stderr_tail
+        .lines()
+        .rev()
+        .chain(stdout_tail.lines().rev())
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("D3D12Core.dll 1.620+ was not found after get-d3d12");
+    Err(format!(
+        "MiniVI v2.0 requires D3D12 Agility SDK 1.620+ (auto-install failed: {detail}). Click Install/Repair in Setup or retry when online."
+    ))
 }
 
 #[allow(dead_code)]
@@ -549,9 +828,11 @@ pub fn run_preflight_with_home_console_and_version(
         items.push(build_virtual_memory_preflight_item(info, console_profile));
     }
 
-    // 3. D3D12 Agility SDK (Required on Windows 10 for v1.x; >= 1.620 required on BOTH Windows 10
-    //    and Windows 11 for MiniVI v2.0 / `v2.*` builds)
-    let needs_agility_620 = requires_agility_sdk_620(build_version);
+    // 3. D3D12 Agility SDK (Required on Windows 10 for v1.x; >= 1.620 REQUIRED and blocking on
+    //    BOTH Windows 10 and Windows 11 for MiniVI v2.0 / `v2.*` / CalVer `>= v2026.12.06` / PE export >= 620)
+    let needs_agility_620 =
+        build_requires_agility_sdk_620(build_version, build_exe.map(Path::new));
+    let mut agility_ok_for_v2 = true;
     let agility_path = build_dir.map(|d| d.join("D3D12").join("D3D12Core.dll"));
     match agility_path {
         Some(ref p) if p.is_file() => match validate_dll(p) {
@@ -560,6 +841,7 @@ pub fn run_preflight_with_home_console_and_version(
                 if needs_agility_620
                     && detected_ver.is_none_or(|v| v < MINIVI_V2_MIN_AGILITY_SDK_VERSION)
                 {
+                    agility_ok_for_v2 = false;
                     let summary = match detected_ver {
                         Some(v) => format!(
                             "Agility SDK 1.{v} is older than 1.620 required by MiniVI v2.0"
@@ -569,9 +851,9 @@ pub fn run_preflight_with_home_console_and_version(
                     items.push(PreflightItem {
                         id: "d3d12_sdk".to_owned(),
                         label: "D3D12 Agility SDK".to_owned(),
-                        status: CheckStatus::Warning,
+                        status: CheckStatus::Missing,
                         summary,
-                        detail: "MiniVI v2.0 requires Agility SDK 1.620+ on Windows 10 and 11. Click Install/Repair to run MiniVI.exe get-d3d12.".to_owned(),
+                        detail: "MiniVI v2.0 requires Agility SDK 1.620+ on Windows 10 and 11 (otherwise launching crashes with 0x887E0003). Click Install/Repair to run MiniVI.exe get-d3d12.".to_owned(),
                         helper_action: Some("get-d3d12".to_owned()),
                     });
                 } else {
@@ -590,6 +872,9 @@ pub fn run_preflight_with_home_console_and_version(
                 }
             }
             Err(err) => {
+                if needs_agility_620 {
+                    agility_ok_for_v2 = false;
+                }
                 items.push(PreflightItem {
                     id: "d3d12_sdk".to_owned(),
                     label: "D3D12 Agility SDK".to_owned(),
@@ -602,12 +887,13 @@ pub fn run_preflight_with_home_console_and_version(
         },
         _ => {
             if needs_agility_620 {
+                agility_ok_for_v2 = false;
                 items.push(PreflightItem {
                     id: "d3d12_sdk".to_owned(),
                     label: "D3D12 Agility SDK".to_owned(),
-                    status: CheckStatus::Warning,
+                    status: CheckStatus::Missing,
                     summary: "Agility SDK 1.620+ required for MiniVI v2.0".to_owned(),
-                    detail: "MiniVI v2.0 requires Agility SDK 1.620+ on Windows 10 and 11. Click Install/Repair to run MiniVI.exe get-d3d12.".to_owned(),
+                    detail: "MiniVI v2.0 requires Agility SDK 1.620+ on Windows 10 and 11 (otherwise launching crashes with 0x887E0003). Click Install/Repair to run MiniVI.exe get-d3d12.".to_owned(),
                     helper_action: Some("get-d3d12".to_owned()),
                 });
             } else if hw.is_windows_10 {
@@ -748,7 +1034,7 @@ pub fn run_preflight_with_home_console_and_version(
         .unwrap_or_default();
 
     PreflightReport {
-        ready_to_play: title_dir_valid && build_valid,
+        ready_to_play: title_dir_valid && build_valid && agility_ok_for_v2,
         title_dir_valid,
         build_valid,
         victory_home_exists: victory_home.is_dir(),
@@ -1048,7 +1334,7 @@ mod tests {
         }
 
         // 2. v2.0 (`v2.0.0-alpha.1`, `v2026.12.06.01-test.1`, `v2026.12.08.01`) on Windows 11 with
-        //    missing D3D12Core.dll -> Warning (not Optional)
+        //    missing D3D12Core.dll -> Blocking Missing error (not soft Warning / Optional)
         for v2_tag in ["v2.0.0-alpha.1", "v2026.12.06.01-test.1", "v2026.12.08.01"] {
             let r_v2_missing = run_preflight_with_home_console_and_version(
                 None,
@@ -1067,9 +1353,10 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 sdk_v2_missing.status,
-                CheckStatus::Warning,
-                "expected Warning for {v2_tag}"
+                CheckStatus::Missing,
+                "expected blocking Missing for {v2_tag}"
             );
+            assert!(!r_v2_missing.ready_to_play);
             assert!(sdk_v2_missing.detail.contains("1.620+"));
             assert!(sdk_v2_missing.detail.contains("get-d3d12"));
         }
@@ -1090,7 +1377,7 @@ mod tests {
         std::fs::create_dir_all(&d3d12_dir).unwrap();
         let dll_path = d3d12_dir.join("D3D12Core.dll");
 
-        // 3. v2.0 CalVer (`v2026.12.06.01-test.1` & `v2026.12.08.01`) with Agility SDK 1.614 (< 620) -> Warning
+        // 3. v2.0 CalVer (`v2026.12.06.01-test.1` & `v2026.12.08.01`) with Agility SDK 1.614 (< 620) -> Blocking Missing
         std::fs::write(&dll_path, make_agility_dll(614)).unwrap();
         for v2_tag in ["v2.0.0", "v2026.12.06.01-test.1", "v2026.12.08.01"] {
             let r_v2_old = run_preflight_with_home_console_and_version(
@@ -1104,7 +1391,12 @@ mod tests {
                 None,
             );
             let sdk_v2_old = r_v2_old.items.iter().find(|i| i.id == "d3d12_sdk").unwrap();
-            assert_eq!(sdk_v2_old.status, CheckStatus::Warning, "expected Warning for {v2_tag}");
+            assert_eq!(
+                sdk_v2_old.status,
+                CheckStatus::Missing,
+                "expected blocking Missing for {v2_tag}"
+            );
+            assert!(!r_v2_old.ready_to_play);
             assert!(sdk_v2_old.summary.contains("1.614"));
             assert!(sdk_v2_old.detail.contains("1.620+"));
         }
@@ -1126,5 +1418,79 @@ mod tests {
             assert_eq!(sdk_v2_ok.status, CheckStatus::Ok, "expected Ok for {v2_tag}");
             assert!(sdk_v2_ok.summary.contains("1.620"));
         }
+    }
+
+    #[test]
+    fn provisions_agility_1620_from_sibling_build_and_shared_cache_and_reads_pe_export() {
+        let make_agility_dll = |minor: u32| -> Vec<u8> {
+            let mut bytes = vec![0u8; 2048];
+            bytes[0] = b'M';
+            bytes[1] = b'Z';
+            let sig = 0xFEEF_04BD_u32.to_le_bytes();
+            let ms = ((1u32 << 16) | (minor & 0xffff)).to_le_bytes();
+            bytes[256..260].copy_from_slice(&sig);
+            bytes[264..268].copy_from_slice(&ms);
+            bytes
+        };
+
+        let root = tempfile::tempdir().unwrap();
+        let builds_root = root.path().join("builds");
+        let cache_dir = root.path().join("d3d12-agility-1.620");
+        let test1_dir = builds_root.join("v2026.12.06.01-test.1");
+        let test2_dir = builds_root.join("v2026.12.06.02-test.2");
+        let test3_dir = builds_root.join("v2026.12.06.03-test.3");
+        std::fs::create_dir_all(test1_dir.join("D3D12")).unwrap();
+        std::fs::create_dir_all(&test2_dir).unwrap();
+        std::fs::create_dir_all(&test3_dir).unwrap();
+
+        // Populate test.1 with valid Agility SDK 1.620
+        std::fs::write(test1_dir.join("D3D12").join("D3D12Core.dll"), make_agility_dll(620)).unwrap();
+        std::fs::write(test1_dir.join("D3D12").join("d3d12SDKLayers.dll"), make_agility_dll(620)).unwrap();
+
+        // 1. Updating to test.2 automatically copies D3D12/* from sibling test.1 AND warms shared cache
+        assert!(provision_agility_sdk_from_local_sources(&test2_dir, &cache_dir, &builds_root).unwrap());
+        assert_eq!(valid_agility_sdk_620_version(&test2_dir.join("D3D12")), Some(620));
+        assert!(test2_dir.join("D3D12").join("d3d12SDKLayers.dll").is_file());
+        assert_eq!(valid_agility_sdk_620_version(&cache_dir), Some(620));
+
+        // 2. Even after deleting test.1 & test.2, test.3 provisions instantly from shared cache!
+        std::fs::remove_dir_all(&test1_dir).unwrap();
+        std::fs::remove_dir_all(&test2_dir).unwrap();
+        assert!(provision_agility_sdk_from_local_sources(&test3_dir, &cache_dir, &builds_root).unwrap());
+        assert_eq!(valid_agility_sdk_620_version(&test3_dir.join("D3D12")), Some(620));
+
+        // 3. Synthetic PE32+ image exporting D3D12SDKVersion = 620 is detected even for local builds!
+        let mut pe = vec![0u8; 0x1000];
+        pe[0..2].copy_from_slice(b"MZ");
+        pe[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes()); // e_lfanew = 0x80
+        pe[0x80..0x84].copy_from_slice(b"PE\0\0");
+        pe[0x84 + 2..0x84 + 4].copy_from_slice(&1u16.to_le_bytes()); // NumberOfSections = 1
+        pe[0x84 + 16..0x84 + 18].copy_from_slice(&240u16.to_le_bytes()); // SizeOfOptionalHeader = 240
+        let opt = 0x84 + 20;
+        pe[opt..opt + 2].copy_from_slice(&0x20bu16.to_le_bytes()); // PE32+
+        pe[opt + 108..opt + 112].copy_from_slice(&16u32.to_le_bytes()); // NumberOfRvaAndSizes
+        pe[opt + 112..opt + 116].copy_from_slice(&0x1000u32.to_le_bytes()); // Export Dir RVA = 0x1000
+        let sec = opt + 240;
+        pe[sec + 8..sec + 12].copy_from_slice(&0x800u32.to_le_bytes()); // VirtualSize
+        pe[sec + 12..sec + 16].copy_from_slice(&0x1000u32.to_le_bytes()); // VirtualAddress
+        pe[sec + 16..sec + 20].copy_from_slice(&0x800u32.to_le_bytes()); // SizeOfRawData
+        pe[sec + 20..sec + 24].copy_from_slice(&0x400u32.to_le_bytes()); // PointerToRawData = 0x400
+        // Export Directory at raw 0x400 (RVA 0x1000)
+        let exp = 0x400;
+        pe[exp + 24..exp + 28].copy_from_slice(&1u32.to_le_bytes()); // NumberOfNames = 1
+        pe[exp + 28..exp + 32].copy_from_slice(&0x1040u32.to_le_bytes()); // AddressOfFunctions
+        pe[exp + 32..exp + 36].copy_from_slice(&0x1050u32.to_le_bytes()); // AddressOfNames
+        pe[exp + 36..exp + 40].copy_from_slice(&0x1060u32.to_le_bytes()); // AddressOfNameOrdinals
+        pe[0x440..0x444].copy_from_slice(&0x1080u32.to_le_bytes()); // Function[0] RVA = 0x1080
+        pe[0x450..0x454].copy_from_slice(&0x1090u32.to_le_bytes()); // Name[0] RVA = 0x1090
+        pe[0x460..0x462].copy_from_slice(&0u16.to_le_bytes()); // Ordinal[0] = 0
+        pe[0x480..0x484].copy_from_slice(&620u32.to_le_bytes()); // D3D12SDKVersion = 620
+        let sym_name = b"D3D12SDKVersion\0";
+        pe[0x490..0x490 + sym_name.len()].copy_from_slice(sym_name);
+
+        let pe_path = test3_dir.join("MiniVI.exe");
+        std::fs::write(&pe_path, &pe).unwrap();
+        assert_eq!(read_exe_d3d12_sdk_version(&pe_path), Some(620));
+        assert!(build_requires_agility_sdk_620(Some("local-abc123"), Some(&pe_path)));
     }
 }

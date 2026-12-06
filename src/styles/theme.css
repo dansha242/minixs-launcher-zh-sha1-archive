@@ -4058,3 +4058,106 @@ body,
   gap: 8px;
   flex-shrink: 0;
 }
+
+/* ── Prominent MiniVI v2.0 Tester Recruitment Hero Card (Non-Testers) ────── */
+.v2-hero-card {
+  position: relative;
+  padding: 20px 24px 20px 22px;
+  border-radius: 11px;
+  border: 1.5px solid rgba(139, 92, 246, 0.58);
+  border-left: 5px solid #8b5cf6;
+  background:
+    radial-gradient(circle at 92% 18%, rgba(59, 130, 246, 0.22), transparent 52%),
+    linear-gradient(135deg, rgba(139, 92, 246, 0.2), rgba(37, 99, 235, 0.11) 60%, rgba(15, 23, 42, 0.28));
+  box-shadow: 0 8px 26px rgba(139, 92, 246, 0.14);
+}
+
+[data-theme="light"] .v2-hero-card {
+  border-color: rgba(124, 58, 237, 0.45);
+  border-left-color: #7c3aed;
+  background:
+    radial-gradient(circle at 92% 18%, rgba(37, 99, 235, 0.12), transparent 52%),
+    linear-gradient(135deg, rgba(124, 58, 237, 0.12), rgba(37, 99, 235, 0.06));
+  box-shadow: 0 6px 20px rgba(124, 58, 237, 0.1);
+}
+
+.v2-hero-dismiss {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+}
+
+.v2-hero-body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding-right: 32px;
+}
+
+.v2-hero-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(167, 139, 250, 0.55);
+  background: rgba(139, 92, 246, 0.22);
+  color: #ddd6fe;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+[data-theme="light"] .v2-hero-badge {
+  border-color: rgba(124, 58, 237, 0.4);
+  background: rgba(124, 58, 237, 0.14);
+  color: #6d28d9;
+}
+
+.v2-hero-headline {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  color: var(--text-primary);
+}
+
+.v2-hero-subtitle {
+  margin: 0;
+  max-width: 760px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.v2-hero-subtitle strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.v2-hero-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+
+.v2-hero-cta-primary {
+  height: 36px;
+  padding: 0 16px;
+  font-size: 13px;
+  font-weight: 600;
+  gap: 7px;
+  box-shadow: 0 4px 14px rgba(59, 130, 246, 0.28);
+}
+
+.v2-hero-cta-secondary {
+  height: 36px;
+  padding: 0 14px;
+  font-size: 12.5px;
+  font-weight: 500;
+  gap: 6px;
+}
