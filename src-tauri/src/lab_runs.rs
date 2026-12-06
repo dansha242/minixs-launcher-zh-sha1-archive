@@ -3863,7 +3863,24 @@ WARN larp_gpu::residency: mild pressure observed
     #[test]
     fn empty_and_short_presentmon_csv_are_flagged_incomplete() {
         let dir = tempfile::tempdir().unwrap();
-        let hw = HardwareInfo::default();
+        let hw = crate::hardware::HardwareInfo {
+            gpu: crate::hardware::make_gpu_info(
+                "NVIDIA GeForce RTX 4060 Ti".to_owned(),
+                0x10DE,
+                0,
+                8192,
+                8192,
+            ),
+            all_gpus: vec![],
+            system_ram_mb: 32768,
+            system_ram_gb_label: "32 GB".to_owned(),
+            os_name: "Windows 11".to_owned(),
+            os_build: 26100,
+            is_windows_10: false,
+            cpu_logical_cores: 16,
+            cpu_name: "Test CPU".to_owned(),
+            gpu_driver: Some("621.24".to_owned()),
+        };
         let runs_path = dir.path().join("lab_runs.json");
         let mut rec = start_lab_run(
             &runs_path,
@@ -3883,7 +3900,7 @@ WARN larp_gpu::residency: mild pressure observed
         refresh_lab_run_metrics(&mut rec, dir.path());
         assert!(!rec.attachments.presentmon_ready);
         assert_eq!(rec.attachments.presentmon_valid_frames, Some(0));
-        let md_empty = format_objective_report_markdown(&rec);
+        let md_empty = build_objective_report_markdown(&rec);
         assert!(
             md_empty.contains("Only 0 frames captured"),
             "expected explicit 0-frame warning in report, got: {md_empty}"
@@ -3901,7 +3918,7 @@ WARN larp_gpu::residency: mild pressure observed
         refresh_lab_run_metrics(&mut rec, dir.path());
         assert!(!rec.attachments.presentmon_ready);
         assert_eq!(rec.attachments.presentmon_valid_frames, Some(120));
-        let md_short = format_objective_report_markdown(&rec);
+        let md_short = build_objective_report_markdown(&rec);
         assert!(
             md_short.contains("Only 120 frames captured"),
             "expected explicit 120-frame warning in report, got: {md_short}"
