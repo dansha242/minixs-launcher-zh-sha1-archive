@@ -1,8 +1,13 @@
 {
   "global_banner": {
     "severity": "info",
-    "title": "MiniXS v2.0.0 is live — Help test on PortWatch Lab!",
-    "message": "MiniXS v2.0.0 is out now! Help benchmark MiniXS across GPUs — record a Lab Run in the Lab Runs tab and endorse/submit results for MiniXS on PortWatch Lab (portwatch-vi.xyz/lab)."
+    "placement": "top",
+    "badge": "PORTWATCH LAB · HELP BENCHMARK MINIXS",
+    "title": "MiniXS v2.0.0 is live! Help us climb the PortWatch leaderboard.",
+    "message": "Run a 1+ minute Lab Run and submit your results for MiniXS on PortWatch Lab so players can see real FPS, RAM & VRAM numbers on your GPU.",
+    "cta_label": "Open PortWatch Lab",
+    "cta_url": "https://portwatch-vi.xyz/lab/",
+    "secondary_tab": "lab"
   },
   "recommended_minivi_tag": "v2.0.0",
   "recalled_builds": {},
