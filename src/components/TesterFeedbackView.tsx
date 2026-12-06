@@ -246,9 +246,7 @@ export function TesterFeedbackView({
   onSubmitFeedback,
 }: TesterFeedbackViewProps) {
   // Inline tester key unlock bar & guest application tab state
-  const [guestMode, setGuestMode] = useState<"key" | "apply">(() =>
-    autoOpenApplication ? "apply" : "key"
-  );
+  const [guestMode, setGuestMode] = useState<"key" | "apply">("apply");
   const applySectionRef = useRef<HTMLDivElement | null>(null);
   const [keyDraft, setKeyDraft] = useState("");
   const [verifyingKey, setVerifyingKey] = useState(false);
@@ -770,22 +768,22 @@ export function TesterFeedbackView({
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={guestMode === "key"}
-                  className={`qa-guest-tab ${guestMode === "key" ? "active" : ""}`}
-                  onClick={() => setGuestMode("key")}
-                >
-                  <KeyRound size={12} />
-                  <span>Enter Invite Key</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
                   aria-selected={guestMode === "apply"}
                   className={`qa-guest-tab ${guestMode === "apply" ? "active" : ""}`}
                   onClick={() => setGuestMode("apply")}
                 >
                   <UserPlus size={12} />
                   <span>Apply to Become a Tester</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={guestMode === "key"}
+                  className={`qa-guest-tab ${guestMode === "key" ? "active" : ""}`}
+                  onClick={() => setGuestMode("key")}
+                >
+                  <KeyRound size={12} />
+                  <span>Enter Invite Key</span>
                 </button>
               </div>
             </div>
