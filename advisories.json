@@ -1,18 +1,24 @@
 {
-  "global_banner": {
-    "severity": "error",
-    "size": "hero",
-    "color": "red",
-    "placement": "top",
-    "badge": "CRITICAL · RT OFF REQUIRES SERIES S",
-    "title": "Use Series S for RT Off (Series X requires HW RT On)",
-    "message": "Running Series X with RT Off causes white/blue overexposure. Switch Console Profile to Series S for RT Off / PortWatch Normal runs, or keep HW RT On for Series X. A fix for Series X RT Off is being built right now!",
-    "cta_label": "Open PortWatch Lab",
-    "cta_url": "https://portwatch-vi.xyz/lab/",
-    "secondary_tab": "lab"
-  },
-  "recommended_minivi_tag": "v2.0.0",
-  "recalled_builds": {},
-  "recalled_shas": {},
-  "launcher_warnings": {}
+    "launcher_warnings":  {
+
+                          },
+    "recalled_shas":  {
+
+                      },
+    "global_banner":  {
+                          "message":  "Update to MiniXS v2.0.1 for the new Empty-TLAS RT-Off fix (Series X \u0026 Series S RT Off now render cleanly without flashing or overexposure), black texture/hair/headlight fixes, and stability wins — zero shader recompile required. Benchmark v2.0.1 on PortWatch Lab!",
+                          "cta_label":  "Open PortWatch Lab",
+                          "placement":  "top",
+                          "size":  "normal",
+                          "severity":  "info",
+                          "color":  "emerald",
+                          "cta_url":  "https://portwatch-vi.xyz/lab/",
+                          "badge":  "LIVE · v2.0.1",
+                          "secondary_tab":  "lab",
+                          "title":  "MiniXS v2.0.1 is LIVE — Series X \u0026 Series S RT-Off Fixed (0% Cache Rebuild!)"
+                      },
+    "recalled_builds":  {
+
+                        },
+    "recommended_minivi_tag":  "v2.0.1"
 }
