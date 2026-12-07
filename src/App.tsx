@@ -326,7 +326,16 @@ export default function App() {
       try {
         const boot = await api.getBootstrapState();
         if (!active) return;
-        setState(boot);
+        const bootPreload = boot.preload_progress
+          ? {
+              ...boot.preload_progress,
+              started_at_ms:
+                boot.preload_progress.started_at_ms && boot.preload_progress.started_at_ms > 0
+                  ? boot.preload_progress.started_at_ms
+                  : Date.now() - Math.max(0, boot.preload_progress.elapsed_secs) * 1000,
+            }
+          : null;
+        setState({ ...boot, preload_progress: bootPreload });
         if (boot.presentmon_recording) {
           setPresentMonRecording(boot.presentmon_recording);
         }
@@ -445,7 +454,17 @@ export default function App() {
 
       unlisteners.push(
         await api.onPreloadProgress((ev) => {
-          setState((prev) => (prev ? { ...prev, preload_progress: ev } : prev));
+          setState((prev) => {
+            if (!prev) return prev;
+            if (!ev) return { ...prev, preload_progress: null };
+            const started_at_ms =
+              ev.started_at_ms && ev.started_at_ms > 0
+                ? ev.started_at_ms
+                : prev.preload_progress?.started_at_ms && prev.preload_progress.started_at_ms > 0
+                ? prev.preload_progress.started_at_ms
+                : Date.now() - Math.max(0, ev.elapsed_secs) * 1000;
+            return { ...prev, preload_progress: { ...ev, started_at_ms } };
+          });
         })
       );
 

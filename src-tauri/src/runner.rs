@@ -39,6 +39,13 @@ pub struct ProcessLogLine {
     pub text: String,
 }
 
+fn now_unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PreloadProgressPayload {
     pub active: bool,
@@ -53,6 +60,10 @@ pub struct PreloadProgressPayload {
     pub detail: String,
     pub elapsed_secs: u64,
     pub eta_secs: Option<u64>,
+    /// Unix timestamp in milliseconds when this preload session started, preserved across
+    /// stage updates and tab switches so the UI Elapsed timer never resets on remount.
+    #[serde(default)]
+    pub started_at_ms: u64,
 }
 
 impl PreloadProgressPayload {
@@ -74,6 +85,7 @@ impl PreloadProgressPayload {
             detail: "Indexing title archives — first update appears after 1,000 shaders.".to_owned(),
             elapsed_secs: 0,
             eta_secs: None,
+            started_at_ms: now_unix_ms(),
         }
     }
 
@@ -88,9 +100,10 @@ impl PreloadProgressPayload {
             overall_percent: Some(30.0),
             completed: None,
             total: None,
-            detail: "Compiling used pipelines for this MiniVI build (warm --used)...".to_owned(),
+            detail: "Compiling used pipelines for this MiniXS build (warm --used)...".to_owned(),
             elapsed_secs: 0,
             eta_secs: None,
+            started_at_ms: now_unix_ms(),
         }
     }
 }
@@ -1245,6 +1258,10 @@ pub fn parse_preload_progress(
     let is_first_run_warmup = prev.is_some_and(|p| p.is_first_run_warmup);
     let stage_total = prev.map(|p| p.stage_total).unwrap_or(2);
     let is_two_stage = stage_total <= 2;
+    let started_at_ms = prev
+        .map(|p| p.started_at_ms)
+        .filter(|&ts| ts > 0)
+        .unwrap_or_else(now_unix_ms);
 
     // Stage 1: Translating shaders progress (intentionally NO ETA — files 1..29 are tiny while
     // files 30..34 contain ~95% of shaders, so file-count ETA climbs misleadingly).
@@ -1274,6 +1291,7 @@ pub fn parse_preload_progress(
             detail: format!("{shaders} shaders cached · file {file} / {files}"),
             elapsed_secs: secs,
             eta_secs: None,
+            started_at_ms,
         });
     }
 
@@ -1295,6 +1313,7 @@ pub fn parse_preload_progress(
             detail: format!("{shaders} shaders cached ({failed} skipped) in {secs}s"),
             elapsed_secs: secs,
             eta_secs: None,
+            started_at_ms,
         });
     }
 
@@ -1330,6 +1349,7 @@ pub fn parse_preload_progress(
             },
             elapsed_secs: 0,
             eta_secs: None,
+            started_at_ms,
         });
     }
 
@@ -1365,6 +1385,7 @@ pub fn parse_preload_progress(
             detail: format!("{done} / {total} pipelines compiled"),
             elapsed_secs: secs,
             eta_secs: estimate_pipeline_eta(secs, done, total),
+            started_at_ms,
         });
     }
 
@@ -1385,6 +1406,7 @@ pub fn parse_preload_progress(
             detail: format!("{made} pipelines compiled in {secs}s"),
             elapsed_secs: secs,
             eta_secs: None,
+            started_at_ms,
         });
     }
 
@@ -1409,6 +1431,7 @@ pub fn parse_preload_progress(
             },
             elapsed_secs: 0,
             eta_secs: None,
+            started_at_ms,
         });
     }
 
@@ -1435,6 +1458,7 @@ pub fn parse_preload_progress(
             detail: format!("{done} / {total} packed in library"),
             elapsed_secs: secs,
             eta_secs: estimate_eta(secs, pct),
+            started_at_ms,
         });
     }
 
@@ -1456,6 +1480,7 @@ pub fn parse_preload_progress(
             detail: format!("{done} / {total} packed in {secs}s"),
             elapsed_secs: secs,
             eta_secs: None,
+            started_at_ms,
         });
     }
 
@@ -1477,6 +1502,7 @@ pub fn parse_preload_progress(
             detail: line.chars().take(120).collect(),
             elapsed_secs: 0,
             eta_secs: None,
+            started_at_ms,
         });
     }
 
@@ -1687,7 +1713,7 @@ fn spawn_managed_process_inner(
         let _ = app.emit("process-status", &guard.status);
 
         if phase == ProcessPhase::Preloading {
-            let init = if is_warm_used_step {
+            let mut init = if is_warm_used_step {
                 PreloadProgressPayload::initial_warm_used(is_first_run_warmup)
             } else {
                 PreloadProgressPayload::initial_with_stages(
@@ -1695,6 +1721,11 @@ fn spawn_managed_process_inner(
                     if is_full_offline_preload { 3 } else { 2 },
                 )
             };
+            if is_warm_used_step {
+                if let Some(prev_start_secs) = guard.last_launch_epoch_secs.filter(|&s| s > 0) {
+                    init.started_at_ms = prev_start_secs.saturating_mul(1000);
+                }
+            }
             guard.preload_progress = Some(init.clone());
             let _ = app.emit("preload-progress", Some(&init));
         } else {
@@ -2691,12 +2722,15 @@ mod tests {
     #[test]
     fn parses_all_three_real_minivi_preload_stages_and_eta() {
         // Stage 1: translate::precompile — MUST NOT emit misleading file-count ETA
-        let init_two = PreloadProgressPayload::initial_with_stages(true, 2);
+        let mut init_two = PreloadProgressPayload::initial_with_stages(true, 2);
+        assert!(init_two.started_at_ms > 0);
+        init_two.started_at_ms = 1_700_000_000_000;
         let s1 = parse_preload_progress(
             "25000 shaders in the cache, file 812 of 2410 (33 %, 41 % of bytes), 173 s",
             Some(&init_two),
         )
         .unwrap();
+        assert_eq!(s1.started_at_ms, 1_700_000_000_000);
         assert_eq!(s1.stage_index, 1);
         assert_eq!(s1.stage_total, 2);
         assert_eq!(s1.stage_percent, Some(41.0));
@@ -2709,6 +2743,7 @@ mod tests {
             Some(&s1),
         )
         .unwrap();
+        assert_eq!(s1_done.started_at_ms, 1_700_000_000_000);
         assert_eq!(s1_done.stage_percent, Some(100.0));
         assert_eq!(s1_done.overall_percent, Some(30.0));
 
@@ -2718,6 +2753,7 @@ mod tests {
             Some(&s1_done),
         )
         .unwrap();
+        assert_eq!(s2_hdr.started_at_ms, 1_700_000_000_000);
         assert_eq!(s2_hdr.stage_index, 2);
         assert_eq!(s2_hdr.total, Some(6496));
         assert_eq!(s2_hdr.eta_secs, None);

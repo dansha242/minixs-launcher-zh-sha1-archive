@@ -19,12 +19,20 @@ function formatDuration(totalSecs: number): string {
 }
 
 export function PreloadProgressBar({ progress, onStop, onSkip }: PreloadProgressBarProps) {
-  const [startedAt] = useState(() => Date.now());
-  const [liveElapsed, setLiveElapsed] = useState(progress.elapsed_secs);
+  const [mountFallback] = useState(() => Date.now());
+  const startedAt =
+    progress.started_at_ms && progress.started_at_ms > 0
+      ? progress.started_at_ms
+      : mountFallback;
+  const computeElapsed = () => {
+    const wall = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+    return Math.max(progress.elapsed_secs, wall);
+  };
+  const [liveElapsed, setLiveElapsed] = useState(computeElapsed);
 
   useEffect(() => {
     const tick = () => {
-      const wall = Math.floor((Date.now() - startedAt) / 1000);
+      const wall = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
       setLiveElapsed(Math.max(progress.elapsed_secs, wall));
     };
     tick();
@@ -46,7 +54,7 @@ export function PreloadProgressBar({ progress, onStop, onSkip }: PreloadProgress
             color: "var(--accent)",
           }}
         >
-          Warming shaders for this MiniVI update — one-time per build so models &amp; terrain load
+          Warming shaders for this MiniXS update — one-time per build so models &amp; terrain load
           cleanly
         </div>
       )}

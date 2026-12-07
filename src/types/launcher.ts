@@ -191,6 +191,7 @@ export interface PreloadProgressPayload {
   detail: string;
   elapsed_secs: number;
   eta_secs: number | null;
+  started_at_ms?: number;
 }
 
 export interface LogFileSummary {
