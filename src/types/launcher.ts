@@ -143,6 +143,7 @@ export interface LauncherConfig {
   tester_application_id?: number | null;
   hide_prerelease_warning?: boolean;
   nv_shader_heap_applied_exe?: string | null;
+  nv_shader_heap_applied_mb?: number | null;
 }
 
 export type CheckStatus = "ok" | "warning" | "missing" | "corrupt" | "optional";

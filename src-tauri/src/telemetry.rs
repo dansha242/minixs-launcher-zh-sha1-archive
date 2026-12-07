@@ -1241,10 +1241,11 @@ pub fn build_telemetry_preview(
     }
 }
 
-/// Heartbeat interval (4 minutes) — safely inside the Worker's 5-minute (300s) ONLINE NOW window.
-pub const TELEMETRY_HEARTBEAT_INTERVAL_SECS: u64 = 240;
-/// Standalone `GET /online` fallback interval (5 minutes) — used only when opted out & window visible.
-pub const ONLINE_POLL_INTERVAL_SECS: u64 = 300;
+/// Heartbeat interval (90 seconds) — keeps live online presence fresh on Cloudflare Workers Paid
+/// while staying well inside the Worker's 5-minute (300s) ONLINE NOW window.
+pub const TELEMETRY_HEARTBEAT_INTERVAL_SECS: u64 = 90;
+/// Standalone `GET /online` fallback interval (60 seconds) — used only when opted out & window visible.
+pub const ONLINE_POLL_INTERVAL_SECS: u64 = 60;
 
 #[derive(Debug, Clone, Deserialize)]
 struct PingResponse {
@@ -4356,9 +4357,9 @@ mod tests {
         assert_eq!(parse_ping_response_online(""), None);
         assert_eq!(parse_ping_response_online("not-json"), None);
 
-        // 3. Interval constants stay well inside Worker 300s online window while cutting quota
-        assert_eq!(TELEMETRY_HEARTBEAT_INTERVAL_SECS, 240);
-        assert_eq!(ONLINE_POLL_INTERVAL_SECS, 300);
+        // 3. Interval constants keep live online count fresh inside Worker 300s online window
+        assert_eq!(TELEMETRY_HEARTBEAT_INTERVAL_SECS, 90);
+        assert_eq!(ONLINE_POLL_INTERVAL_SECS, 60);
 
         // 4. Standalone GET /online tick skips opted-in users and hidden/minimized windows
         let mut cfg = LauncherConfig::default();

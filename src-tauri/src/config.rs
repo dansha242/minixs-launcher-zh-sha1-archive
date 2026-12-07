@@ -240,10 +240,13 @@ pub struct LauncherConfig {
     /// and show a subtle info pill instead.
     #[serde(default)]
     pub hide_prerelease_warning: bool,
-    /// Executable filename (e.g. `MiniXS.exe` or `MiniVI.exe`) for which the 2048 MB NVIDIA
-    /// Shader Heap profile (`nv-profile --mb 2048`) was successfully applied via UAC.
+    /// Executable filename (e.g. `MiniXS.exe` or `MiniVI.exe`) for which the NVIDIA
+    /// Shader Heap profile (`nv-profile --mb 1024|2048`) was successfully applied via UAC.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nv_shader_heap_applied_exe: Option<String>,
+    /// Shader heap size in MiB applied via `nv-profile` (`1024` or `2048`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nv_shader_heap_applied_mb: Option<u32>,
 }
 
 /// Records a Play launch on `minivi_version` and automatically marks `last_warmed_minivi_version`
@@ -314,6 +317,7 @@ impl Default for LauncherConfig {
             tester_application_id: None,
             hide_prerelease_warning: false,
             nv_shader_heap_applied_exe: None,
+            nv_shader_heap_applied_mb: None,
         }
     }
 }
@@ -1134,6 +1138,11 @@ pub const SILENT_RESTART_EXIT_CODE: i32 = 75;
 /// `VICTORY_NO_CONSOLE=1` and `VICTORY_RESTART_EXIT_CODE=75` for silent first-launch restarts.
 pub fn build_play_env(runtime_home: &Path, settings: &LaunchSettings) -> Vec<(String, String)> {
     let mut env = build_storage_env(runtime_home, settings);
+    let shots_dir = crate::screenshots::screenshots_dir(runtime_home);
+    env.push((
+        "LARP_SCREENSHOT_DIR".to_owned(),
+        shots_dir.to_string_lossy().into_owned(),
+    ));
     let restart_code = SILENT_RESTART_EXIT_CODE.to_string();
     env.push(("VICTORY_NO_CONSOLE".to_owned(), "1".to_owned()));
     env.push(("LARP_NO_CONSOLE".to_owned(), "1".to_owned()));
@@ -3105,12 +3114,18 @@ mod tests {
         assert!(!v2_pad.iter().any(|a| a.starts_with("LARP_CONTROLS=")));
         assert!(!v2_pad.iter().any(|a| a.starts_with("LARP_PROMPTS=")));
 
-        // 3. build_play_env emits both VICTORY_* and LARP_* console/restart env vars
+        // 3. build_play_env emits both VICTORY_* and LARP_* console/restart/screenshot env vars
         let env = build_play_env(dir.path(), &s);
         assert!(env.contains(&("VICTORY_NO_CONSOLE".to_owned(), "1".to_owned())));
         assert!(env.contains(&("LARP_NO_CONSOLE".to_owned(), "1".to_owned())));
         assert!(env.contains(&("VICTORY_RESTART_EXIT_CODE".to_owned(), "75".to_owned())));
         assert!(env.contains(&("LARP_RESTART_EXIT_CODE".to_owned(), "75".to_owned())));
+        assert!(env.contains(&(
+            "LARP_SCREENSHOT_DIR".to_owned(),
+            crate::screenshots::screenshots_dir(dir.path())
+                .to_string_lossy()
+                .into_owned(),
+        )));
     }
 
     #[test]

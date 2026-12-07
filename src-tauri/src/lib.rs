@@ -10,6 +10,7 @@ pub mod sanitizer;
 pub mod screenshots;
 pub mod telemetry;
 pub mod updater;
+mod window_state;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -208,6 +209,7 @@ fn preflight_for_cfg(cfg: &LauncherConfig, hw: &HardwareInfo) -> PreflightReport
         hw,
         &cfg.launch_settings.console_profile,
         cfg.nv_shader_heap_applied_exe.as_deref(),
+        cfg.nv_shader_heap_applied_mb,
     )
 }
 
@@ -1226,6 +1228,13 @@ async fn run_helper(
                         None
                     } else {
                         Some(active_exe_name.clone())
+                    };
+                    cfg_guard.nv_shader_heap_applied_mb = if is_remove {
+                        None
+                    } else if action == "nv-profile-1024" {
+                        Some(1024)
+                    } else {
+                        Some(2048)
                     };
                     let _ = save_config_to(&config_file_path(), &cfg_guard);
                 }
@@ -2849,12 +2858,13 @@ fn force_windows_foreground(hwnd: isize) {
     }
 }
 
-fn bring_window_to_foreground(win: &WebviewWindow, maximize: bool) {
+fn bring_window_to_foreground(win: &WebviewWindow) {
     let _ = win.unminimize();
     let _ = win.show();
-    if maximize {
-        let _ = win.maximize();
-    }
+    raise_window(win);
+}
+
+fn raise_window(win: &WebviewWindow) {
     let _ = win.set_always_on_top(true);
     let _ = win.set_focus();
 
@@ -2870,10 +2880,33 @@ fn bring_window_to_foreground(win: &WebviewWindow, maximize: bool) {
     });
 }
 
+fn show_main_window(win: &WebviewWindow) {
+    let startup = win.state::<window_state::StartupWindowState>();
+    if !startup.begin_show() {
+        return;
+    }
+
+    let main_window = win.clone();
+    if let Err(err) = win.run_on_main_thread(move || {
+        let startup = main_window.state::<window_state::StartupWindowState>();
+        match startup.restore(&main_window) {
+            Ok(Some(true)) => {}
+            Ok(Some(false)) => raise_window(&main_window),
+            Ok(None) => bring_window_to_foreground(&main_window),
+            Err(err) => {
+                eprintln!("Failed to restore window settings: {err:#}");
+                bring_window_to_foreground(&main_window);
+            }
+        }
+    }) {
+        eprintln!("Failed to show main window: {err}");
+    }
+}
+
 #[tauri::command]
 async fn finish_startup_updater(app: AppHandle) -> Result<(), String> {
     if let Some(main_win) = app.get_webview_window("main") {
-        bring_window_to_foreground(&main_win, true);
+        show_main_window(&main_win);
     }
     if let Some(updater_win) = app.get_webview_window("updater") {
         let _ = updater_win.close();
@@ -2971,6 +3004,25 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(state)
+        .manage(window_state::StartupWindowState::load())
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                let startup = window.state::<window_state::StartupWindowState>();
+                match event {
+                    tauri::WindowEvent::Resized(_) => {
+                        if let Err(err) = startup.track_state(window) {
+                            eprintln!("Failed to track window state: {err:#}");
+                        }
+                    }
+                    tauri::WindowEvent::CloseRequested { .. } => {
+                        if let Err(err) = startup.save_visible_window(window) {
+                            eprintln!("Failed to save window settings: {err:#}");
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        })
         .setup(move |app| {
             let has_reattached = reattached_session.is_some();
             if let Some(rec) = reattached_session {
@@ -2999,7 +3051,7 @@ pub fn run() {
 
                 match updater_res {
                     Ok(updater_win) => {
-                        bring_window_to_foreground(&updater_win, false);
+                        bring_window_to_foreground(&updater_win);
                         // Safety fallback: if the updater webview ever stalls without starting
                         // an update, reveal the main window so startup can never hang hidden.
                         let fallback_handle = app.handle().clone();
@@ -3008,7 +3060,7 @@ pub fn run() {
                             if !is_self_update_in_progress() {
                                 if let Some(main_win) = fallback_handle.get_webview_window("main") {
                                     if !main_win.is_visible().unwrap_or(false) {
-                                        bring_window_to_foreground(&main_win, true);
+                                        show_main_window(&main_win);
                                     }
                                 }
                                 if let Some(u) = fallback_handle.get_webview_window("updater") {
@@ -3019,19 +3071,23 @@ pub fn run() {
                     }
                     Err(_) => {
                         if let Some(main_win) = app.get_webview_window("main") {
-                            bring_window_to_foreground(&main_win, true);
+                            show_main_window(&main_win);
                         }
                     }
                 }
             } else if let Some(main_win) = app.get_webview_window("main") {
-                bring_window_to_foreground(&main_win, true);
+                show_main_window(&main_win);
                 if relaunched_after_update {
                     // Second gentle foreground pulse once WebView2 completes initial paint so
                     // Windows reliably raises the relaunched launcher above other windows.
                     let main_retry = main_win.clone();
                     std::thread::spawn(move || {
                         std::thread::sleep(std::time::Duration::from_millis(380));
-                        bring_window_to_foreground(&main_retry, true);
+                        match main_retry.is_minimized() {
+                            Ok(false) => raise_window(&main_retry),
+                            Ok(true) => {}
+                            Err(err) => eprintln!("Failed to check window state: {err}"),
+                        }
                     });
                 }
             }

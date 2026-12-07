@@ -1228,44 +1228,60 @@ export function PlayView({
 
       {/* 1-Click 8 GB VRAM / 16 GB RAM Safe Profile Prompt & Active Reminder */}
       {!isBusy &&
-        config.active_profile_id === "safe-8gb-16gb" && (
-          <div style={{ padding: "10px 24px 0" }}>
-            <div
-              className="notice-strip"
-              role="status"
-              style={{ justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}
-            >
-              <div style={{ display: "flex", alignItems: "flex-start", gap: 8, flex: 1, minWidth: 260 }}>
-                <Info size={15} strokeWidth={1.9} style={{ color: "var(--accent)", flexShrink: 0, marginTop: 1 }} />
-                <span style={{ fontSize: 12, color: "var(--text-secondary)", lineHeight: 1.45 }}>
-                  <strong style={{ color: "var(--text-primary)" }}>
-                    8 GB VRAM / 16 GB RAM Safe Profile active
-                  </strong>{" "}
-                  (Series S &middot; {hardware.gpu.supports_dlss ? "DLSS Quality" : "FSR Quality"} &middot; RT Off &middot;{" "}
-                  <span className="mono">--stream-budget 2000</span>).
-                  {hardware.gpu.vendor === "nvidia" && (
-                    <>
-                      {" "}
-                      Recommended on 16 GB RAM NVIDIA rigs: apply{" "}
-                      <span className="mono">nv-profile --mb 1024</span> once to cap shader heap RAM.
-                    </>
-                  )}
-                </span>
+        config.active_profile_id === "safe-8gb-16gb" && (() => {
+          const activeExeName =
+            activeBuild?.exe_path.split(/[\\/]/).pop() ?? "MiniXS.exe";
+          const isSafeNv1024Applied = Boolean(
+            config.nv_shader_heap_applied_exe &&
+              config.nv_shader_heap_applied_exe.trim().toLowerCase() ===
+                activeExeName.toLowerCase() &&
+              config.nv_shader_heap_applied_mb === 1024
+          );
+          return (
+            <div style={{ padding: "10px 24px 0" }}>
+              <div
+                className="notice-strip"
+                role="status"
+                style={{ justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}
+              >
+                <div style={{ display: "flex", alignItems: "flex-start", gap: 8, flex: 1, minWidth: 260 }}>
+                  <Info size={15} strokeWidth={1.9} style={{ color: "var(--accent)", flexShrink: 0, marginTop: 1 }} />
+                  <span style={{ fontSize: 12, color: "var(--text-secondary)", lineHeight: 1.45 }}>
+                    <strong style={{ color: "var(--text-primary)" }}>
+                      8 GB VRAM / 16 GB RAM Safe Profile active
+                    </strong>{" "}
+                    (Series S &middot; {hardware.gpu.supports_dlss ? "DLSS Quality" : "FSR Quality"} &middot; RT Off &middot;{" "}
+                    <span className="mono">--stream-budget 2000</span>).
+                    {hardware.gpu.vendor === "nvidia" && !isSafeNv1024Applied && (
+                      <>
+                        {" "}
+                        Recommended on 16 GB RAM NVIDIA rigs: apply{" "}
+                        <span className="mono">nv-profile --mb 1024</span> once to cap shader heap RAM.
+                      </>
+                    )}
+                  </span>
+                </div>
+                {hardware.gpu.vendor === "nvidia" && activeBuild && (
+                  isSafeNv1024Applied ? (
+                    <span className="lab-badge ok" style={{ flexShrink: 0 }}>
+                      &#x2713; 1024 MB heap applied
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      style={{ height: 27, padding: "0 11px", fontSize: 11.5, flexShrink: 0 }}
+                      onClick={onApplySafeNvProfile}
+                      title="Runs nv-profile --mb 1024 via UAC Administrator prompt (recommended for 8 GB VRAM + 16 GB RAM NVIDIA PCs)"
+                    >
+                      Apply nv-profile --mb 1024 (Admin)
+                    </button>
+                  )
+                )}
               </div>
-              {hardware.gpu.vendor === "nvidia" && activeBuild && (
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  style={{ height: 27, padding: "0 11px", fontSize: 11.5, flexShrink: 0 }}
-                  onClick={onApplySafeNvProfile}
-                  title="Runs nv-profile --mb 1024 via UAC Administrator prompt (recommended for 8 GB VRAM + 16 GB RAM NVIDIA PCs)"
-                >
-                  Apply nv-profile --mb 1024 (Admin)
-                </button>
-              )}
             </div>
-          </div>
-        )}
+          );
+        })()}
 
       {!isBusy &&
         hardware.gpu.vram_tier === "low8_gb" &&

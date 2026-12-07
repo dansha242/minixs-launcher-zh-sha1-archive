@@ -1738,6 +1738,14 @@ fn spawn_managed_process_inner(
 
     let working_dir = exe_path.parent().map(Path::to_path_buf);
     let mut cmd = build_command(&exe_path, &args, working_dir.as_deref());
+    let shots_dir = crate::screenshots::screenshots_dir(&crate::config::victory_home_dir());
+    let _ = std::fs::create_dir_all(&shots_dir);
+    if !extra_env
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("LARP_SCREENSHOT_DIR"))
+    {
+        cmd.env("LARP_SCREENSHOT_DIR", &shots_dir);
+    }
     for (k, v) in &extra_env {
         cmd.env(k, v);
     }

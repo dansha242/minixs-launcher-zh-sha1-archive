@@ -16,10 +16,10 @@ use crate::runner::{ProcessLogLine, SharedRunner};
 pub const MAX_ZIP_SCREENSHOTS: usize = 5;
 /// Maximum cumulative byte size of bundled screenshots inside `minivi-report-*.zip` (25 MiB).
 pub const MAX_ZIP_SCREENSHOTS_BYTES: u64 = 25 * 1024 * 1024;
-/// Maximum time to poll for `MiniVI.exe`'s native `F12` backbuffer PNG (`minivi-*.png`)
+/// Maximum time to poll for `MiniXS.exe` / `MiniVI.exe`'s native `F12` backbuffer PNG (`minivi-*.png`)
 /// before falling back to launcher GDI window capture (`minivi-shot-*.png`).
-/// Flushing a 4K PNG from `MiniVI.exe` typically takes 300–1200 ms.
-pub const NATIVE_CAPTURE_MAX_WAIT_MS: u64 = 2000;
+/// Lossless 4K background PNG encoding can take 1–3.5 s on busy CPUs, so allow 4000 ms.
+pub const NATIVE_CAPTURE_MAX_WAIT_MS: u64 = 4000;
 /// Polling interval while waiting for `MiniVI.exe` to flush a native `F12` PNG.
 pub const NATIVE_CAPTURE_POLL_INTERVAL_MS: u64 = 100;
 

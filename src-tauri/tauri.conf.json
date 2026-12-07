@@ -14,12 +14,12 @@
       {
         "label": "main",
         "title": "MiniXS Launcher",
-        "width": 1140,
-        "height": 790,
+        "width": 1280,
+        "height": 820,
         "minWidth": 920,
         "minHeight": 640,
         "resizable": true,
-        "maximized": true,
+        "maximized": false,
         "center": true,
         "visible": false
       }

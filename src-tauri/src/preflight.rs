@@ -591,9 +591,11 @@ pub fn run_preflight_for_build(
         hw,
         console_profile,
         None,
+        None,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn run_preflight_for_build_with_nv_state(
     title_dir: Option<&str>,
     title_exe: Option<&str>,
@@ -602,6 +604,7 @@ pub fn run_preflight_for_build_with_nv_state(
     hw: &HardwareInfo,
     console_profile: &str,
     nv_shader_heap_applied_exe: Option<&str>,
+    nv_shader_heap_applied_mb: Option<u32>,
 ) -> PreflightReport {
     run_preflight_full(
         title_dir,
@@ -613,6 +616,7 @@ pub fn run_preflight_for_build_with_nv_state(
         console_profile,
         query_windows_commit_headroom(),
         nv_shader_heap_applied_exe,
+        nv_shader_heap_applied_mb,
     )
 }
 
@@ -679,6 +683,7 @@ pub fn run_preflight_with_home_console_and_version(
         console_profile,
         commit_info,
         None,
+        None,
     )
 }
 
@@ -693,6 +698,7 @@ pub fn run_preflight_full(
     console_profile: &str,
     commit_info: Option<CommitMemoryInfo>,
     nv_shader_heap_applied_exe: Option<&str>,
+    nv_shader_heap_applied_mb: Option<u32>,
 ) -> PreflightReport {
     let mut items = Vec::new();
 
@@ -1092,16 +1098,21 @@ pub fn run_preflight_full(
         let is_applied = prev_applied
             .is_some_and(|applied| applied.eq_ignore_ascii_case(&active_bin_name));
         let prev_other_exe = prev_applied.filter(|_| !is_applied);
+        let applied_mb = nv_shader_heap_applied_mb.filter(|&mb| mb > 0).unwrap_or(2048);
         items.push(PreflightItem {
             id: "nv_shader_heap".to_owned(),
-            label: "Shader Heap Fix (2048 MB)".to_owned(),
+            label: if is_applied {
+                format!("Shader Heap Fix ({applied_mb} MB)")
+            } else {
+                "Shader Heap Fix (2048 MB)".to_owned()
+            },
             status: if is_applied {
                 CheckStatus::Ok
             } else {
                 CheckStatus::Warning
             },
             summary: if is_applied {
-                format!("Applied (2048 MB NVIDIA profile for {active_bin_name})")
+                format!("Applied ({applied_mb} MB NVIDIA profile for {active_bin_name})")
             } else if let Some(prev) = prev_other_exe {
                 format!(
                     "Previously applied for {prev} — re-apply for {active_bin_name} to prevent 0x887A0005 crashes"
@@ -1706,6 +1717,7 @@ mod tests {
             "series-x",
             None,
             None,
+            None,
         );
         assert!(!flat_report.title_dir_valid);
         assert!(!flat_report.ready_to_play);
@@ -1732,6 +1744,7 @@ mod tests {
             "series-x",
             None,
             Some("MiniVI.exe"),
+            Some(2048),
         );
         assert!(reprompt_report.ready_to_play);
         let nv_reprompt = reprompt_report
@@ -1746,7 +1759,7 @@ mod tests {
             .detail
             .contains("MiniXS.exe nv-profile --mb 2048 --exe MiniXS.exe"));
 
-        // 4. Applied NVIDIA Shader Heap Fix for MiniXS.exe shows green Ok
+        // 4. Applied NVIDIA Shader Heap Fix for MiniXS.exe shows green Ok with exact applied MB
         let applied_report = run_preflight_full(
             Some(flat_game.to_str().unwrap()),
             None,
@@ -1757,11 +1770,31 @@ mod tests {
             "series-x",
             None,
             Some("MiniXS.exe"),
+            Some(2048),
         );
         assert!(applied_report.ready_to_play);
         let nv_item = applied_report.items.iter().find(|i| i.id == "nv_shader_heap").unwrap();
         assert_eq!(nv_item.status, CheckStatus::Ok);
+        assert_eq!(nv_item.label, "Shader Heap Fix (2048 MB)");
         assert!(nv_item.summary.contains("Applied (2048 MB"));
         assert!(nv_item.detail.contains("MiniXS.exe nv-profile --mb 2048 --exe MiniXS.exe"));
+
+        // 5. Applied 1024 MB safe profile shows 1024 MB accurately instead of hardcoding 2048 MB
+        let applied_1024 = run_preflight_full(
+            Some(flat_game.to_str().unwrap()),
+            None,
+            Some(build_exe.to_str().unwrap()),
+            Some("v2.0.2"),
+            &sample_hw(false),
+            &home,
+            "series-s",
+            None,
+            Some("MiniXS.exe"),
+            Some(1024),
+        );
+        let nv_1024 = applied_1024.items.iter().find(|i| i.id == "nv_shader_heap").unwrap();
+        assert_eq!(nv_1024.status, CheckStatus::Ok);
+        assert_eq!(nv_1024.label, "Shader Heap Fix (1024 MB)");
+        assert!(nv_1024.summary.contains("Applied (1024 MB NVIDIA profile for MiniXS.exe)"));
     }
 }

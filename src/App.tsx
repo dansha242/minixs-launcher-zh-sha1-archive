@@ -1108,6 +1108,12 @@ export default function App() {
                   ...prev.config,
                   nv_shader_heap_applied_exe:
                     action === "nv-profile-remove" ? null : activeExeName,
+                  nv_shader_heap_applied_mb:
+                    action === "nv-profile-remove"
+                      ? null
+                      : action === "nv-profile-1024"
+                      ? 1024
+                      : 2048,
                 },
               }
             : prev
@@ -1734,6 +1740,13 @@ export default function App() {
               hardware={state.hardware}
               recommendation={state.recommendation}
               activeBuildVersion={activeBuild?.version ?? null}
+              activeBuildExeName={
+                activeBuild?.exe_path
+                  ? activeBuild.exe_path.split(/[\\/]/).pop() ?? "MiniXS.exe"
+                  : null
+              }
+              nvShaderHeapAppliedExe={state.config.nv_shader_heap_applied_exe ?? null}
+              nvShaderHeapAppliedMb={state.config.nv_shader_heap_applied_mb ?? null}
               activeBuildIsV2={Boolean(state.preflight.is_v2_build)}
               settings={state.config.launch_settings}
               profiles={state.config.profiles}

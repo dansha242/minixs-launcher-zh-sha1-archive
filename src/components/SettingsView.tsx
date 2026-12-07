@@ -17,6 +17,9 @@ interface SettingsViewProps {
   hardware: HardwareInfo;
   recommendation: HardwareRecommendation;
   activeBuildVersion: string | null;
+  activeBuildExeName?: string | null;
+  nvShaderHeapAppliedExe?: string | null;
+  nvShaderHeapAppliedMb?: number | null;
   activeBuildIsV2?: boolean;
   settings: LaunchSettings;
   profiles: LaunchProfile[];
@@ -169,6 +172,9 @@ export function SettingsView({
   hardware,
   recommendation,
   activeBuildVersion,
+  activeBuildExeName,
+  nvShaderHeapAppliedExe,
+  nvShaderHeapAppliedMb,
   activeBuildIsV2,
   settings,
   profiles,
@@ -631,38 +637,52 @@ export function SettingsView({
         </div>
       )}
 
-      {isSafe8GbProfile && (
-        <div
-          className="notice-strip"
-          style={{ justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}
-        >
-          <div style={{ display: "flex", flexDirection: "column", gap: 3, flex: 1, minWidth: 260 }}>
-            <strong>8 GB VRAM / 16 GB RAM Safe Profile Active</strong>
-            <span style={{ color: "var(--text-secondary)", fontSize: 12 }}>
-              Tuned for 8 GB VRAM + 16 GB RAM rigs: Series S (1080p) &middot;{" "}
-              {hardware.gpu.supports_dlss ? "DLSS Quality" : "FSR Quality"} &middot; RT Off &middot;
-              Frame Gen Off &middot; <span className="mono">--stream-budget 2000</span>.
-              {hardware.gpu.vendor === "nvidia" && (
-                <>
-                  {" "}
-                  On NVIDIA GPUs, also apply <span className="mono">nv-profile --mb 1024</span> once
-                  so shader heap stays safely within 16 GB system RAM.
-                </>
-              )}
-            </span>
+      {isSafe8GbProfile && (() => {
+        const expectedExe = activeBuildExeName?.trim() || "MiniXS.exe";
+        const isSafeNv1024Applied = Boolean(
+          nvShaderHeapAppliedExe &&
+            nvShaderHeapAppliedExe.trim().toLowerCase() === expectedExe.toLowerCase() &&
+            nvShaderHeapAppliedMb === 1024
+        );
+        return (
+          <div
+            className="notice-strip"
+            style={{ justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}
+          >
+            <div style={{ display: "flex", flexDirection: "column", gap: 3, flex: 1, minWidth: 260 }}>
+              <strong>8 GB VRAM / 16 GB RAM Safe Profile Active</strong>
+              <span style={{ color: "var(--text-secondary)", fontSize: 12 }}>
+                Tuned for 8 GB VRAM + 16 GB RAM rigs: Series S (1080p) &middot;{" "}
+                {hardware.gpu.supports_dlss ? "DLSS Quality" : "FSR Quality"} &middot; RT Off &middot;
+                Frame Gen Off &middot; <span className="mono">--stream-budget 2000</span>.
+                {hardware.gpu.vendor === "nvidia" && !isSafeNv1024Applied && (
+                  <>
+                    {" "}
+                    On NVIDIA GPUs, also apply <span className="mono">nv-profile --mb 1024</span> once
+                    so shader heap stays safely within 16 GB system RAM.
+                  </>
+                )}
+              </span>
+            </div>
+            {hardware.gpu.vendor === "nvidia" && onApplySafeNvProfile && (
+              isSafeNv1024Applied ? (
+                <span className="lab-badge ok" style={{ flexShrink: 0 }}>
+                  &#x2713; 1024 MB heap applied
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ height: 27, padding: "0 11px", fontSize: 11.5, flexShrink: 0 }}
+                  onClick={onApplySafeNvProfile}
+                >
+                  Apply nv-profile --mb 1024 (Admin)
+                </button>
+              )
+            )}
           </div>
-          {hardware.gpu.vendor === "nvidia" && onApplySafeNvProfile && (
-            <button
-              type="button"
-              className="btn btn-primary"
-              style={{ height: 27, padding: "0 11px", fontSize: 11.5, flexShrink: 0 }}
-              onClick={onApplySafeNvProfile}
-            >
-              Apply nv-profile --mb 1024 (Admin)
-            </button>
-          )}
-        </div>
-      )}
+        );
+      })()}
 
       {isPortWatchLab && (
         <div
