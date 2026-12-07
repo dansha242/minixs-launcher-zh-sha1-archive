@@ -71,7 +71,8 @@ pub struct LaunchSettings {
     pub gpu_adapter: Option<String>,
     /// Skip intro video playback (`VICTORY_SKIP_BINK=1`).
     pub skip_intro: bool,
-    /// Enable mouse and keyboard input bindings (`VICTORY_MNK=1`, synced via `victory-settings.txt`).
+    /// Enable mouse and keyboard input bindings (`LARP_CONTROLS=mnk` + `LARP_PROMPTS=keys` on
+    /// MiniXS v2.0+, `VICTORY_MNK=1` via `victory-settings.txt` on v1).
     pub mouse_keyboard: bool,
     /// Optional custom shader/image cache directory (`VICTORY_CACHE_DIR`). `None` = `%LOCALAPPDATA%\victory\cache`.
     pub cache_dir: Option<String>,
@@ -1068,11 +1069,11 @@ pub const SILENT_RESTART_EXIT_CODE: i32 = 75;
 /// `VICTORY_NO_CONSOLE=1` and `VICTORY_RESTART_EXIT_CODE=75` for silent first-launch restarts.
 pub fn build_play_env(runtime_home: &Path, settings: &LaunchSettings) -> Vec<(String, String)> {
     let mut env = build_storage_env(runtime_home, settings);
+    let restart_code = SILENT_RESTART_EXIT_CODE.to_string();
     env.push(("VICTORY_NO_CONSOLE".to_owned(), "1".to_owned()));
-    env.push((
-        "VICTORY_RESTART_EXIT_CODE".to_owned(),
-        SILENT_RESTART_EXIT_CODE.to_string(),
-    ));
+    env.push(("LARP_NO_CONSOLE".to_owned(), "1".to_owned()));
+    env.push(("VICTORY_RESTART_EXIT_CODE".to_owned(), restart_code.clone()));
+    env.push(("LARP_RESTART_EXIT_CODE".to_owned(), restart_code));
     let preload_threads = normalize_preload_threads(&settings.preload_threads);
     if preload_threads != "auto" {
         env.push(("LARP_PRELOAD_THREADS".to_owned(), preload_threads.to_owned()));
@@ -1465,17 +1466,23 @@ pub fn build_play_args_for_build(
         args.push("--set".to_owned());
         args.push(format!("{prefix}{name}={val}"));
     };
+    let push_larp = |args: &mut Vec<String>, name: &str, val: &str| {
+        args.push("--set".to_owned());
+        args.push(format!("LARP_{name}={val}"));
+    };
 
     if settings.upscaler == "fsr" {
         push_set(&mut args, "UPSCALER", "6");
+        if is_v2_build {
+            push_larp(&mut args, "UPSCALER", "fsr");
+        }
     }
 
     match effective_ray_tracing_mode(settings) {
         "hw" => {
             push_set(&mut args, "HW_RT", "1");
             if is_v2_build {
-                args.push("--set".to_owned());
-                args.push("LARP_HW_RT=1".to_owned());
+                push_larp(&mut args, "HW_RT", "1");
             } else {
                 push_set(&mut args, "RAYS", "1");
             }
@@ -1485,8 +1492,7 @@ pub fn build_play_args_for_build(
                 // Software RT flags (VICTORY_BVH_BUILDER / VICTORY_RAYS / VICTORY_AMBIENT_RT /
                 // VICTORY_FIRSTLANE_OWN) are v1-only; disable v2.0 default HW RT explicitly.
                 push_set(&mut args, "HW_RT", "0");
-                args.push("--set".to_owned());
-                args.push("LARP_HW_RT=0".to_owned());
+                push_larp(&mut args, "HW_RT", "0");
             } else {
                 push_set(&mut args, "BVH_BUILDER", "1");
                 push_set(&mut args, "RAYS", "1");
@@ -1499,52 +1505,74 @@ pub fn build_play_args_for_build(
             // VICTORY_HW_RT=0 / LARP_HW_RT=0 is explicitly passed. v1 safely treats HW_RT=0 as off.
             push_set(&mut args, "HW_RT", "0");
             if is_v2_build {
-                args.push("--set".to_owned());
-                args.push("LARP_HW_RT=0".to_owned());
+                push_larp(&mut args, "HW_RT", "0");
             }
         }
     }
 
     if settings.fullscreen {
         push_set(&mut args, "FULLSCREEN", "1");
+        if is_v2_build {
+            push_larp(&mut args, "DISPLAY_MODE", "borderless");
+        }
     }
 
     if is_v2_build && settings.hdr {
-        args.push("--set".to_owned());
-        args.push("LARP_HDR=1".to_owned());
+        push_larp(&mut args, "HDR", "1");
     }
 
     if is_v2_build {
         let preload_threads = normalize_preload_threads(&settings.preload_threads);
         if preload_threads != "auto" {
-            args.push("--set".to_owned());
-            args.push(format!("LARP_PRELOAD_THREADS={preload_threads}"));
+            push_larp(&mut args, "PRELOAD_THREADS", preload_threads);
         }
     }
 
     if settings.stats_overlay {
         push_set(&mut args, "OVERLAY", "1");
+        if is_v2_build {
+            push_larp(&mut args, "PERF_OVERLAY", "1");
+        }
     }
 
     if matches!(settings.dred_mode.as_str(), "light" | "full") {
         push_set(&mut args, "D3D12_DRED", &settings.dred_mode);
+        if is_v2_build {
+            push_larp(&mut args, "D3D12_DRED", "1");
+        }
     }
 
     if matches!(settings.log_level.as_str(), "debug" | "trace") {
         push_set(&mut args, "LOG", &settings.log_level);
+        if is_v2_build {
+            push_larp(&mut args, "LOG", &settings.log_level);
+        }
     }
 
     if let Some(adapter) = settings.gpu_adapter.as_deref().filter(|s| !s.trim().is_empty()) {
-        push_set(&mut args, "ADAPTER", adapter.trim());
+        let trimmed = adapter.trim();
+        push_set(&mut args, "ADAPTER", trimmed);
+        if is_v2_build {
+            push_larp(&mut args, "ADAPTER", trimmed);
+        }
     }
 
     if settings.skip_intro {
         push_set(&mut args, "SKIP_BINK", "1");
+        if is_v2_build {
+            push_larp(&mut args, "SKIP_BINK", "1");
+        }
     }
 
-    // NOTE: Do NOT pin `VICTORY_MNK` via `--set` on the CLI because `play.rs` preserves
-    // `--set` flags across in-game F1 restarts, which would lock out F1 input toggles.
-    // Instead `VICTORY_MNK` is synced via `sync_victory_menu_file` into `victory-settings.txt`.
+    // MiniXS v2.0+ reads `LARP_CONTROLS=mnk` & `LARP_PROMPTS=keys` for Mouse & Keyboard mode
+    // (legacy `VICTORY_MNK=1` is ignored on v2.0). When `mouse_keyboard` is OFF, do NOT force
+    // `LARP_CONTROLS=mnk` so v2.0 stays on `auto` and controllers work out of the box.
+    // On v1 builds, `VICTORY_MNK` stays out of CLI `--set` (synced via `victory-settings.txt`)
+    // so in-game F1 input toggles keep working across restarts.
+    if is_v2_build && settings.mouse_keyboard {
+        push_larp(&mut args, "CONTROLS", "mnk");
+        push_larp(&mut args, "PROMPTS", "keys");
+    }
 
     if let Some(cache) = settings
         .cache_dir
@@ -1621,7 +1649,7 @@ pub fn sync_victory_menu_file(runtime_home: &Path, settings: &LaunchSettings) ->
         for line in raw.lines() {
             if let Some((k, v)) = line.split_once('=') {
                 let k = k.trim();
-                if k.starts_with("VICTORY_") || k.starts_with("MINIVI_") {
+                if k.starts_with("VICTORY_") || k.starts_with("MINIVI_") || k.starts_with("LARP_") {
                     entries.insert(k.to_owned(), v.trim().to_owned());
                 }
             }
@@ -1666,6 +1694,7 @@ pub fn sync_victory_menu_file(runtime_home: &Path, settings: &LaunchSettings) ->
         match effective_ray_tracing_mode(settings) {
             "hw" => {
                 entries.insert(hw_rt_key, "1".to_owned());
+                entries.insert("LARP_HW_RT".to_owned(), "1".to_owned());
                 if entries.contains_key(&bvh_key) {
                     entries.insert(bvh_key, String::new());
                 }
@@ -1675,6 +1704,9 @@ pub fn sync_victory_menu_file(runtime_home: &Path, settings: &LaunchSettings) ->
                 if entries.contains_key(&hw_rt_key) {
                     entries.insert(hw_rt_key, String::new());
                 }
+                if entries.contains_key("LARP_HW_RT") {
+                    entries.insert("LARP_HW_RT".to_owned(), "0".to_owned());
+                }
             }
             _ => {
                 if entries.contains_key(&bvh_key) {
@@ -1683,14 +1715,27 @@ pub fn sync_victory_menu_file(runtime_home: &Path, settings: &LaunchSettings) ->
                 if entries.contains_key(&hw_rt_key) {
                     entries.insert(hw_rt_key, String::new());
                 }
+                if entries.contains_key("LARP_HW_RT") {
+                    entries.insert("LARP_HW_RT".to_owned(), "0".to_owned());
+                }
             }
         }
 
         let mnk_key = key("MNK");
         if settings.mouse_keyboard {
             entries.insert(mnk_key, "1".to_owned());
-        } else if entries.contains_key(&mnk_key) {
-            entries.insert(mnk_key, String::new());
+            entries.insert("LARP_CONTROLS".to_owned(), "mnk".to_owned());
+            entries.insert("LARP_PROMPTS".to_owned(), "keys".to_owned());
+        } else {
+            if entries.contains_key(&mnk_key) {
+                entries.insert(mnk_key, String::new());
+            }
+            if entries.contains_key("LARP_CONTROLS") {
+                entries.insert("LARP_CONTROLS".to_owned(), "auto".to_owned());
+            }
+            if entries.contains_key("LARP_PROMPTS") {
+                entries.insert("LARP_PROMPTS".to_owned(), "auto".to_owned());
+            }
         }
 
         let mut content = String::from("# Synced by MiniVI Launcher (F1 menu keys preserved)\r\n");
@@ -1765,12 +1810,14 @@ mod tests {
         sync_victory_menu_file(dir.path(), &s).unwrap();
         let created = std::fs::read_to_string(&v_file).unwrap();
         assert!(created.contains("VICTORY_MNK=1"));
+        assert!(created.contains("LARP_CONTROLS=mnk"));
+        assert!(created.contains("LARP_PROMPTS=keys"));
         assert!(created.contains("VICTORY_MENU_FRAMEGEN=2"));
 
-        // Preserves custom keys and clears VICTORY_MNK when disabled in Launcher
+        // Preserves custom keys and resets M&K keys when disabled in Launcher
         std::fs::write(
             &v_file,
-            "VICTORY_MENU_CONSOLE=series-s\r\nVICTORY_MNK=1\r\nVICTORY_AMBIENT=0.9\r\n",
+            "VICTORY_MENU_CONSOLE=series-s\r\nVICTORY_MNK=1\r\nLARP_CONTROLS=mnk\r\nLARP_PROMPTS=keys\r\nVICTORY_AMBIENT=0.9\r\n",
         )
         .unwrap();
         s.mouse_keyboard = false;
@@ -1780,6 +1827,10 @@ mod tests {
         assert!(updated_v.contains("VICTORY_AMBIENT=0.9"));
         assert!(updated_v.contains("VICTORY_MNK=\r\n"));
         assert!(!updated_v.contains("VICTORY_MNK=1"));
+        assert!(updated_v.contains("LARP_CONTROLS=auto\r\n"));
+        assert!(updated_v.contains("LARP_PROMPTS=auto\r\n"));
+        assert!(!updated_v.contains("LARP_CONTROLS=mnk"));
+        assert!(!updated_v.contains("LARP_PROMPTS=keys"));
     }
 
     #[test]
@@ -2503,5 +2554,86 @@ mod tests {
                 .stream_budget_mb,
             None
         );
+    }
+
+    #[test]
+    fn v2_mouse_keyboard_and_larp_env_var_parity() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. mouse_keyboard = true on v2.0+ emits --set LARP_CONTROLS=mnk & --set LARP_PROMPTS=keys
+        //    plus every other toggle emits its corresponding LARP_* env var on v2.0+
+        let mut s = LaunchSettings::default();
+        s.upscaler = "fsr".to_owned();
+        s.ray_tracing = true;
+        s.ray_tracing_mode = "hw".to_owned();
+        s.fullscreen = true;
+        s.hdr = true;
+        s.stats_overlay = true;
+        s.dred_mode = "light".to_owned();
+        s.log_level = "debug".to_owned();
+        s.gpu_adapter = Some("NVIDIA GeForce RTX 4060 Ti".to_owned());
+        s.skip_intro = true;
+        s.mouse_keyboard = true;
+        s.cache_dir = Some(r"E:\MiniXS-Cache".to_owned());
+        s.data_dir = Some(r"E:\MiniXS-Saves".to_owned());
+
+        let v2_mnk = build_play_args_for_build(
+            Path::new(r"D:\Title\sample_title.exe"),
+            &s,
+            "VICTORY_",
+            true,
+        );
+        assert!(v2_mnk.windows(2).any(|w| w == ["--set", "LARP_CONTROLS=mnk"]));
+        assert!(v2_mnk.windows(2).any(|w| w == ["--set", "LARP_PROMPTS=keys"]));
+        assert!(v2_mnk.windows(2).any(|w| w == ["--set", "LARP_UPSCALER=fsr"]));
+        assert!(v2_mnk.windows(2).any(|w| w == ["--set", "LARP_HW_RT=1"]));
+        assert!(v2_mnk
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_DISPLAY_MODE=borderless"]));
+        assert!(v2_mnk.windows(2).any(|w| w == ["--set", "LARP_HDR=1"]));
+        assert!(v2_mnk.windows(2).any(|w| w == ["--set", "LARP_PERF_OVERLAY=1"]));
+        assert!(v2_mnk.windows(2).any(|w| w == ["--set", "LARP_D3D12_DRED=1"]));
+        assert!(v2_mnk.windows(2).any(|w| w == ["--set", "LARP_LOG=debug"]));
+        assert!(v2_mnk
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_ADAPTER=NVIDIA GeForce RTX 4060 Ti"]));
+        assert!(v2_mnk.windows(2).any(|w| w == ["--set", "LARP_SKIP_BINK=1"]));
+        assert!(v2_mnk
+            .windows(2)
+            .any(|w| w == ["--set", r"LARP_CACHE_DIR=E:\MiniXS-Cache"]));
+        assert!(v2_mnk
+            .windows(2)
+            .any(|w| w == ["--set", r"LARP_DATA_DIR=E:\MiniXS-Saves"]));
+
+        // Legacy v1 build does NOT emit LARP_CONTROLS / LARP_PROMPTS or CLI VICTORY_MNK
+        let v1_mnk = build_play_args_for_build(
+            Path::new(r"D:\Title\sample_title.exe"),
+            &s,
+            "VICTORY_",
+            false,
+        );
+        assert!(!v1_mnk.iter().any(|a| a.starts_with("LARP_CONTROLS=")));
+        assert!(!v1_mnk.iter().any(|a| a.starts_with("LARP_PROMPTS=")));
+        assert!(!v1_mnk.iter().any(|a| a.contains("VICTORY_MNK")));
+
+        // 2. mouse_keyboard = false on v2.0+ does NOT force LARP_CONTROLS=mnk or LARP_PROMPTS=keys
+        //    so controllers work out of the box (LARP_CONTROLS=auto / LARP_PROMPTS=auto)
+        let mut s_pad = s.clone();
+        s_pad.mouse_keyboard = false;
+        let v2_pad = build_play_args_for_build(
+            Path::new(r"D:\Title\sample_title.exe"),
+            &s_pad,
+            "VICTORY_",
+            true,
+        );
+        assert!(!v2_pad.iter().any(|a| a.starts_with("LARP_CONTROLS=")));
+        assert!(!v2_pad.iter().any(|a| a.starts_with("LARP_PROMPTS=")));
+
+        // 3. build_play_env emits both VICTORY_* and LARP_* console/restart env vars
+        let env = build_play_env(dir.path(), &s);
+        assert!(env.contains(&("VICTORY_NO_CONSOLE".to_owned(), "1".to_owned())));
+        assert!(env.contains(&("LARP_NO_CONSOLE".to_owned(), "1".to_owned())));
+        assert!(env.contains(&("VICTORY_RESTART_EXIT_CODE".to_owned(), "75".to_owned())));
+        assert!(env.contains(&("LARP_RESTART_EXIT_CODE".to_owned(), "75".to_owned())));
     }
 }

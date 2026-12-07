@@ -187,8 +187,7 @@ export function parseWhatsNewBullets(
 }
 
 export const FALLBACK_LAUNCHER_HIGHLIGHTS: string[] = [
-  "Fixed the built-in PortWatch Lab Report (Normal) profile so it always uses Ray Tracing Off (auto-repairs saved configs that previously stored Hardware RT), and defaulted 8 GB VRAM GPUs on PortWatch Lab Report (RT On) to a 1600 MB streaming budget so 4K + HW RT fits cleanly in VRAM.",
-  "High-impact remote advisories: advisories.json now supports size (compact / normal / hero) and color (red / amber / blue / purple / emerald) so critical bug alerts stand out clearly.",
-  "Added a blocking pre-launch warning modal when launching Series X + RT Off on MiniXS v2.0.0 (white/blue overexposure bug) with 1-click Switch to Series S (RT Off), Enable HW RT On (Series X), or Launch Anyway.",
-  "Added a built-in 1-click \"8 GB VRAM / 16 GB RAM Safe\" profile (Series S, DLSS/FSR Quality, RT Off, --stream-budget 2000) with a 1-click nv-profile --mb 1024 (Admin) helper for 16 GB RAM NVIDIA PCs.",
+  "Fixed Mouse & Keyboard mode on MiniXS v2.0+: enabling Mouse & Keyboard Input now passes native v2.0 keyboard controls & PC key-cap prompts (LARP_CONTROLS=mnk, LARP_PROMPTS=keys), while leaving it off keeps Auto mode so controllers work out of the box.",
+  "Restored the Mouse & Keyboard toggle in Settings on MiniXS v2.0+ builds and audited all launcher toggles so every setting emits its native LARP_* environment variable on v2.0+.",
+  "Includes v0.2.2 fixes: PortWatch Lab (Normal) RT Off auto-repair, 1600 MB 8 GB RT-On stream budget, Series X + RT Off pre-launch popup, high-impact remote advisories, and the 1-click 8 GB VRAM / 16 GB RAM Safe profile.",
 ];

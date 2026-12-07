@@ -426,10 +426,10 @@ export function PlayView({
     ...(isV2Build && s.hdr ? ["HDR"] : []),
     ...(isV2Build && s.stream_budget_mb ? [`${s.stream_budget_mb} MB budget`] : []),
     s.fps_limit >= 1000 ? "Uncapped" : `${s.fps_limit} FPS`,
-    isV2Build
-      ? "Controller + M&K"
-      : s.mouse_keyboard
+    s.mouse_keyboard
       ? "Keyboard + Mouse"
+      : isV2Build
+      ? "Controller (Auto)"
       : "Controller",
   ];
 

@@ -327,6 +327,11 @@ export function SettingsView({
     if (isV2Build && settings.stream_budget_mb && settings.stream_budget_mb > 0) {
       parts.push("--stream-budget", String(settings.stream_budget_mb));
     }
+    if (settings.upscaler === "fsr") {
+      parts.push(
+        isV2Build ? `--set ${prefix}UPSCALER=6 --set LARP_UPSCALER=fsr` : `--set ${prefix}UPSCALER=6`
+      );
+    }
     if (effectiveRtMode === "hw") {
       parts.push(
         isV2Build
@@ -342,7 +347,13 @@ export function SettingsView({
     } else {
       parts.push(isV2Build ? `--set ${prefix}HW_RT=0 --set LARP_HW_RT=0` : `--set ${prefix}HW_RT=0`);
     }
-    if (settings.fullscreen) parts.push(`--set ${prefix}FULLSCREEN=1`);
+    if (settings.fullscreen) {
+      parts.push(
+        isV2Build
+          ? `--set ${prefix}FULLSCREEN=1 --set LARP_DISPLAY_MODE=borderless`
+          : `--set ${prefix}FULLSCREEN=1`
+      );
+    }
     if (isV2Build && settings.hdr) parts.push("--set LARP_HDR=1");
     const preloadThreads = (settings.preload_threads ?? "auto").trim().toLowerCase();
     if (
@@ -354,11 +365,44 @@ export function SettingsView({
     ) {
       parts.push(`--set LARP_PRELOAD_THREADS=${preloadThreads}`);
     }
-    if (settings.stats_overlay) parts.push(`--set ${prefix}OVERLAY=1`);
-    if (settings.dred_mode !== "off") parts.push(`--set ${prefix}D3D12_DRED=${settings.dred_mode}`);
-    if (settings.log_level !== "info") parts.push(`--set ${prefix}LOG=${settings.log_level}`);
-    if (settings.gpu_adapter) parts.push(`--set ${prefix}ADAPTER="${settings.gpu_adapter}"`);
-    if (settings.skip_intro) parts.push(`--set ${prefix}SKIP_BINK=1`);
+    if (settings.stats_overlay) {
+      parts.push(
+        isV2Build
+          ? `--set ${prefix}OVERLAY=1 --set LARP_PERF_OVERLAY=1`
+          : `--set ${prefix}OVERLAY=1`
+      );
+    }
+    if (settings.dred_mode !== "off") {
+      parts.push(
+        isV2Build
+          ? `--set ${prefix}D3D12_DRED=${settings.dred_mode} --set LARP_D3D12_DRED=1`
+          : `--set ${prefix}D3D12_DRED=${settings.dred_mode}`
+      );
+    }
+    if (settings.log_level !== "info") {
+      parts.push(
+        isV2Build
+          ? `--set ${prefix}LOG=${settings.log_level} --set LARP_LOG=${settings.log_level}`
+          : `--set ${prefix}LOG=${settings.log_level}`
+      );
+    }
+    if (settings.gpu_adapter) {
+      parts.push(
+        isV2Build
+          ? `--set ${prefix}ADAPTER="${settings.gpu_adapter}" --set LARP_ADAPTER="${settings.gpu_adapter}"`
+          : `--set ${prefix}ADAPTER="${settings.gpu_adapter}"`
+      );
+    }
+    if (settings.skip_intro) {
+      parts.push(
+        isV2Build
+          ? `--set ${prefix}SKIP_BINK=1 --set LARP_SKIP_BINK=1`
+          : `--set ${prefix}SKIP_BINK=1`
+      );
+    }
+    if (isV2Build && settings.mouse_keyboard) {
+      parts.push("--set LARP_CONTROLS=mnk --set LARP_PROMPTS=keys");
+    }
     if (settings.cache_dir) {
       parts.push(
         `--set VICTORY_CACHE_DIR="${settings.cache_dir}" --set LARP_CACHE_DIR="${settings.cache_dir}"`
@@ -1008,37 +1052,35 @@ export function SettingsView({
             </select>
           </div>
 
-          {isV2Build ? (
-            <div className="flat-row">
-              <div className="flat-row-main">
-                <span className="flat-row-title">Controller &amp; Mouse + Keyboard Input</span>
-                <span className="flat-row-sub">
-                  Controller + Mouse &amp; Keyboard are both active simultaneously on v2.0 &mdash; no
-                  exclusive toggle needed (<span className="mono">VICTORY_MNK</span> is v1-only).
-                </span>
-              </div>
-              <span className="lab-badge ok" style={{ whiteSpace: "nowrap" }}>
-                Both Active (v2.0)
+          <div className="flat-row">
+            <div className="flat-row-main">
+              <span className="flat-row-title">Mouse &amp; Keyboard Input</span>
+              <span className="flat-row-sub">
+                {isV2Build ? (
+                  <>
+                    Enable for Mouse &amp; Keyboard controls with PC keyboard prompts (
+                    <span className="mono">LARP_CONTROLS=mnk</span>,{" "}
+                    <span className="mono">LARP_PROMPTS=keys</span>). Leave off for Auto mode so
+                    controllers work out of the box.
+                  </>
+                ) : (
+                  <>
+                    Temporarily disables physical controllers until coexistence ships. Enable for
+                    Keyboard + Mouse (<span className="mono">VICTORY_MNK=1</span>), or leave off for
+                    controllers (synced to victory-settings.txt so in-game F1 toggles also work).
+                  </>
+                )}
               </span>
             </div>
-          ) : (
-            <div className="flat-row">
-              <div className="flat-row-main">
-                <span className="flat-row-title">Mouse &amp; Keyboard Input</span>
-                <span className="flat-row-sub">
-                  Temporarily disables physical controllers until coexistence ships. Enable for Keyboard + Mouse (VICTORY_MNK=1), or leave off for controllers (synced to victory-settings.txt so in-game F1 toggles also work).
-                </span>
-              </div>
-              <label className="switch">
-                <input
-                  type="checkbox"
-                  checked={settings.mouse_keyboard}
-                  onChange={(e) => patch({ mouse_keyboard: e.target.checked })}
-                />
-                <span className="switch-track"><span className="switch-thumb" /></span>
-              </label>
-            </div>
-          )}
+            <label className="switch">
+              <input
+                type="checkbox"
+                checked={settings.mouse_keyboard}
+                onChange={(e) => patch({ mouse_keyboard: e.target.checked })}
+              />
+              <span className="switch-track"><span className="switch-thumb" /></span>
+            </label>
+          </div>
 
           <div className="flat-row">
             <div className="flat-row-main">

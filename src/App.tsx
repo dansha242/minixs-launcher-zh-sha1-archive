@@ -2253,8 +2253,11 @@ export default function App() {
                   <span>Keyboard + Mouse</span>
                 </span>
                 <span className="modal-choice-sub">
-                  Play without a controller (enables <span className="mono">VICTORY_MNK=1</span>).
-                  Turn off in Settings if you plug in a controller later.
+                  Play without a controller (enables{" "}
+                  <span className="mono">LARP_CONTROLS=mnk</span> &amp;{" "}
+                  <span className="mono">LARP_PROMPTS=keys</span> on v2.0+,{" "}
+                  <span className="mono">VICTORY_MNK=1</span> on v1). Turn off in Settings if you
+                  plug in a controller later.
                 </span>
               </button>
             </div>
