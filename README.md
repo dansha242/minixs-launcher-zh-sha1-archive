@@ -40,6 +40,11 @@ npx tauri build
 
 Select `scripts\mock-victory.bat` via **Local Exe** to test launching, live log streaming, shader warmup, simulated crashes (`MOCK_VICTORY_FAIL=1`), and `.zip` report bundling safely.
 
+## Credits & Upstream Projects
+
+MiniXS Launcher is an open-source companion desktop app for [`Androtim/MiniXS`](https://github.com/Androtim/MiniXS) (GPL-3.0-or-later), which builds on the broader open-source compatibility community — including [`larpcity/larp`](https://github.com/larpcity/larp) (formerly `gamingwithhomie/larp`), `CNF` / `Darner`, [`CaullenOmdahl/Boxon`](https://github.com/CaullenOmdahl/Boxon), [`iceboerg00/larp-amd`](https://github.com/iceboerg00/larp-amd), [`RicerBoy/DropItLikeItsHot`](https://github.com/RicerBoy/DropItLikeItsHot), [`wizard369op/wizardslop`](https://github.com/wizard369op/wizardslop), [`hawttawtyprincess/CNF-KittyGasm`](https://github.com/hawttawtyprincess/CNF-KittyGasm), [`JustNowaa/JustCity`](https://github.com/JustNowaa/JustCity), [`Tim-van-Oudheusden/VIctory-xmem-RDNA3`](https://github.com/Tim-van-Oudheusden/VIctory-xmem-RDNA3), [`ReTerryDavis/ReVIctory`](https://github.com/ReTerryDavis/ReVIctory), [`lobomfz/VIctory-xmem`](https://github.com/lobomfz/VIctory-xmem), [`Zelbrad/VIda-LARP`](https://github.com/Zelbrad/VIda-LARP), and community contributors (see [`Androtim/MiniXS/NOTICE`](https://github.com/Androtim/MiniXS/blob/v2.1/NOTICE) for full commit-by-commit attributions).
+
+Built with [Tauri v2](https://tauri.app/), [React](https://react.dev/), [Rust](https://www.rust-lang.org/), and optional [Intel PresentMon](https://github.com/GameTechDev/PresentMon) integration for [PortWatch Lab](https://portwatch-vi.xyz/) benchmarking.
 ## Non-Commercial & Rights-Holder Notice
 
 MiniXS Launcher (`Androtim/MiniXS-Launcher`) is a strictly non-commercial, open-source companion launcher (no donations, ads, or paid access) containing zero proprietary game files, binaries, assets, or decryption keys. If any rights holder has concerns or requests removal of any material, please contact minivi.landmine288@passmail.com and we will comply promptly and without dispute.
