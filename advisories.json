@@ -6,19 +6,19 @@
 
                       },
     "global_banner":  {
-                          "message":  "Update to MiniXS v2.0.1 for the new Empty-TLAS RT-Off fix (Series X \u0026 Series S RT Off now render cleanly without flashing or overexposure), black texture/hair/headlight fixes, and stability wins — zero shader recompile required. Benchmark v2.0.1 on PortWatch Lab!",
+                          "message":  "Update to MiniXS v2.0.2 for the AMD RDNA 2 RT shadow crash guard, AMD FSR fix, Launcher MnK + keyboard prompts \u0026 smooth driving camera, 6–8 GB benchmark VRAM cap, and faster CPU/audio/streaming perf — zero shader recompile! NVIDIA users: apply Shader Heap (nv-profile) for MiniXS.exe if you see 0x887A0005.",
                           "cta_label":  "Open PortWatch Lab",
                           "placement":  "top",
                           "size":  "normal",
                           "severity":  "info",
                           "color":  "emerald",
                           "cta_url":  "https://portwatch-vi.xyz/lab/",
-                          "badge":  "LIVE · v2.0.1",
+                          "badge":  "LIVE · v2.0.2",
                           "secondary_tab":  "lab",
-                          "title":  "MiniXS v2.0.1 is LIVE — Series X \u0026 Series S RT-Off Fixed (0% Cache Rebuild!)"
+                          "title":  "MiniXS v2.0.2 is LIVE — AMD RDNA 2 RT Guard, MnK/FSR Fixes \u0026 Perf Batch (0% Cache Rebuild!)"
                       },
     "recalled_builds":  {
 
                         },
-    "recommended_minivi_tag":  "v2.0.1"
+    "recommended_minivi_tag":  "v2.0.2"
 }
