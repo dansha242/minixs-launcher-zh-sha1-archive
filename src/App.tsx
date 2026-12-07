@@ -46,6 +46,7 @@ import type {
   PresentMonRecordingState,
   PresentMonStatus,
   ReportPreview,
+  SaveBackupInfo,
   ScreenshotInfo,
   SourceBuildProgress,
   SourceCommitInfo,
@@ -58,6 +59,8 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>("play");
 
   const [releases, setReleases] = useState<MiniViReleaseInfo[]>([]);
+  const [saveBackups, setSaveBackups] = useState<SaveBackupInfo[]>([]);
+  const [saveBackupBusy, setSaveBackupBusy] = useState(false);
   const [releasesLoading, setReleasesLoading] = useState(false);
   const [releasesError, setReleasesError] = useState<string | null>(null);
 
@@ -698,6 +701,14 @@ export default function App() {
   ]);
 
   useEffect(() => {
+    if (!state || activeTab !== "settings") return;
+    api
+      .listSaveBackups()
+      .then(setSaveBackups)
+      .catch(() => {});
+  }, [activeTab, Boolean(state)]);
+
+  useEffect(() => {
     if (!state || activeTab !== "logs") return;
     refreshReportPreview();
     api
@@ -1085,12 +1096,27 @@ export default function App() {
       await api.runHelper(action);
       if (action === "nv-profile" || action === "nv-profile-1024" || action === "nv-profile-remove") {
         const preflight = await api.refreshPreflight();
-        setState((prev) => (prev ? { ...prev, preflight } : prev));
+        const activeExeName = activeBuild?.exe_path
+          ? activeBuild.exe_path.split(/[\\/]/).pop() ?? "MiniXS.exe"
+          : "MiniXS.exe";
+        setState((prev) =>
+          prev
+            ? {
+                ...prev,
+                preflight,
+                config: {
+                  ...prev.config,
+                  nv_shader_heap_applied_exe:
+                    action === "nv-profile-remove" ? null : activeExeName,
+                },
+              }
+            : prev
+        );
         showToast(
           action === "nv-profile"
-            ? "Applied 2048 MB NVIDIA Shader Heap profile."
+            ? `Applied 2048 MB NVIDIA Shader Heap profile for ${activeExeName}.`
             : action === "nv-profile-1024"
-            ? "Applied 1024 MB NVIDIA Shader Heap profile."
+            ? `Applied 1024 MB NVIDIA Shader Heap profile for ${activeExeName}.`
             : "Reverted NVIDIA Shader Heap profile."
         );
       } else {
@@ -1650,6 +1676,7 @@ export default function App() {
                   showToast(`ETW permission setup skipped: ${e}`);
                 }
               }}
+              onApplyNvShaderHeap={() => handleRunHelper("nv-profile")}
               onApplySafeNvProfile={() => handleRunHelper("nv-profile-1024")}
               labRunReady={labRunReady}
               onOpenLabRunReady={(runId) => {
@@ -1712,6 +1739,79 @@ export default function App() {
               profiles={state.config.profiles}
               activeProfileId={state.config.active_profile_id}
               saveFolders={state.save_folders}
+              saveBackups={saveBackups}
+              saveBackupBusy={saveBackupBusy}
+              onCreateSaveBackup={async () => {
+                setSaveBackupBusy(true);
+                try {
+                  const created = await api.createSaveBackup();
+                  const list = await api.listSaveBackups().catch(() => [created]);
+                  setSaveBackups(list);
+                  showToast(
+                    `Backed up ${created.file_count} save file(s) (${created.label}).`
+                  );
+                } catch (e) {
+                  showToast(`Save backup failed: ${e}`, "error");
+                } finally {
+                  setSaveBackupBusy(false);
+                }
+              }}
+              onRestoreSaveBackup={async (backupId) => {
+                setSaveBackupBusy(true);
+                try {
+                  const list = await api.restoreSaveBackup(backupId);
+                  setSaveBackups(list);
+                  const save_folders = await api.listSaveFolders().catch(() => null);
+                  if (save_folders) {
+                    setState((prev) => (prev ? { ...prev, save_folders } : prev));
+                  }
+                  showToast("Restored save backup (previous saves backed up automatically).");
+                } catch (e) {
+                  showToast(`Restore failed: ${e}`, "error");
+                } finally {
+                  setSaveBackupBusy(false);
+                }
+              }}
+              onImportSaveFolder={async () => {
+                const picked = await api.pickFolder(
+                  "Select Local Save Folder to Import (00000000-0000-0000-0000-00007952987a)"
+                );
+                if (!picked) return;
+                setSaveBackupBusy(true);
+                try {
+                  const copied = await api.importSaveFolder(picked);
+                  const [list, save_folders] = await Promise.all([
+                    api.listSaveBackups().catch(() => null),
+                    api.listSaveFolders().catch(() => null),
+                  ]);
+                  if (list) setSaveBackups(list);
+                  if (save_folders) {
+                    setState((prev) => (prev ? { ...prev, save_folders } : prev));
+                  }
+                  showToast(
+                    `Imported ${copied} save file(s) (previous saves backed up automatically).`
+                  );
+                } catch (e) {
+                  showToast(`Save import failed: ${e}`, "error");
+                } finally {
+                  setSaveBackupBusy(false);
+                }
+              }}
+              onDeleteSaveBackup={async (backupId) => {
+                setSaveBackupBusy(true);
+                try {
+                  const list = await api.deleteSaveBackup(backupId);
+                  setSaveBackups(list);
+                  showToast("Deleted local save backup.");
+                } catch (e) {
+                  showToast(`Delete failed: ${e}`, "error");
+                } finally {
+                  setSaveBackupBusy(false);
+                }
+              }}
+              onOpenSavesFolder={() => {
+                api.openSavesFolder().catch((e) => showToast(`Could not open folder: ${e}`));
+              }}
               defaultCacheDir={state.default_cache_dir}
               defaultDataDir={state.default_data_dir}
               autoUpdateLauncher={state.config.auto_update_launcher}

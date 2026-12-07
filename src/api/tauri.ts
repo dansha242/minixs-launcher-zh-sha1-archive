@@ -30,6 +30,7 @@ import type {
   PublicQaFeedResult,
   ReportBundleResult,
   ReportPreview,
+  SaveBackupInfo,
   SaveFolderInfo,
   ScreenshotInfo,
   SendReportResult,
@@ -50,6 +51,16 @@ import type {
 export const api = {
   getBootstrapState: () => invoke<BootstrapState>("get_bootstrap_state"),
   listSaveFolders: () => invoke<SaveFolderInfo[]>("list_save_folders"),
+  listSaveBackups: () => invoke<SaveBackupInfo[]>("list_save_backups"),
+  createSaveBackup: (label?: string | null) =>
+    invoke<SaveBackupInfo>("create_save_backup", { label: label ?? null }),
+  restoreSaveBackup: (backupId: string) =>
+    invoke<SaveBackupInfo[]>("restore_save_backup", { backupId }),
+  importSaveFolder: (sourceDir: string) =>
+    invoke<number>("import_save_folder", { sourceDir }),
+  deleteSaveBackup: (backupId: string) =>
+    invoke<SaveBackupInfo[]>("delete_save_backup", { backupId }),
+  openSavesFolder: () => invoke<void>("open_saves_folder"),
   fetchAdvisories: (force = false) =>
     invoke<LauncherAdvisories>("fetch_advisories", { force }),
   checkSelfUpdate: (force = false) =>

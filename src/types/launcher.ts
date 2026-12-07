@@ -77,6 +77,15 @@ export interface SaveFolderInfo {
   is_default: boolean;
 }
 
+export interface SaveBackupInfo {
+  id: string;
+  label: string;
+  path: string;
+  created_epoch_secs: number;
+  file_count: number;
+  total_bytes: number;
+}
+
 export interface LaunchProfile {
   id: string;
   name: string;

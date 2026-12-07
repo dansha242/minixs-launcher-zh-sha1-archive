@@ -86,6 +86,7 @@ interface PlayViewProps {
   onStartPresentMon: () => void;
   onStopPresentMon: () => void;
   onGrantPresentMonEtw: () => void;
+  onApplyNvShaderHeap: () => void;
   onApplySafeNvProfile: () => void;
   labRunReady: LabRunReadyEvent | null;
   onOpenLabRunReady: (runId: string) => void;
@@ -228,6 +229,7 @@ export function PlayView({
   onStartPresentMon,
   onStopPresentMon,
   onGrantPresentMonEtw,
+  onApplyNvShaderHeap,
   onApplySafeNvProfile,
   labRunReady,
   onOpenLabRunReady,
@@ -255,6 +257,7 @@ export function PlayView({
   const [dismissedCommitWarn, setDismissedCommitWarn] = useState(false);
   const [dismissedEtwBanner, setDismissedEtwBanner] = useState(false);
   const [dismissedSafeProfileTip, setDismissedSafeProfileTip] = useState(false);
+  const [dismissedNvHeapBanner, setDismissedNvHeapBanner] = useState(false);
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
 
   useEffect(() => {
@@ -276,6 +279,8 @@ export function PlayView({
 
   const lowCommitWarning =
     preflight.items.find((i) => i.id === "windows_commit" && i.status === "warning") ?? null;
+  const nvShaderHeapWarning =
+    preflight.items.find((i) => i.id === "nv_shader_heap" && i.status === "warning") ?? null;
 
   const isBusy =
     processStatus.phase === "running" ||
@@ -1163,6 +1168,53 @@ export function PlayView({
           )}
         </div>
       </section>
+
+      {/* 1-Click NVIDIA Shader Heap Fix (MiniXS.exe) Prompt — prevents 0x887A0005 crashes */}
+      {!isBusy && activeBuild && nvShaderHeapWarning && !dismissedNvHeapBanner && (
+        <div style={{ padding: "10px 24px 0" }}>
+          <div
+            className="notice-strip warn"
+            role="status"
+            aria-label="NVIDIA Shader Heap Fix recommended"
+            style={{ justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}
+          >
+            <div style={{ display: "flex", alignItems: "flex-start", gap: 8, flex: 1, minWidth: 260 }}>
+              <AlertTriangle
+                size={15}
+                strokeWidth={1.9}
+                style={{ color: "var(--warn)", flexShrink: 0, marginTop: 1 }}
+              />
+              <span style={{ fontSize: 12, color: "var(--text-secondary)", lineHeight: 1.45 }}>
+                <strong style={{ color: "var(--text-primary)" }}>
+                  NVIDIA Shader Heap Fix: {nvShaderHeapWarning.summary}
+                </strong>{" "}
+                Click once to apply <span className="mono">nv-profile --mb 2048</span> via Admin
+                UAC so NVIDIA raises its shader heap from 512 MB to 2048 MB.
+              </span>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ height: 27, padding: "0 11px", fontSize: 11.5 }}
+                onClick={onApplyNvShaderHeap}
+                title={nvShaderHeapWarning.detail}
+              >
+                Apply Shader Heap Fix (Admin)
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => setDismissedNvHeapBanner(true)}
+                title="Dismiss"
+                aria-label="Dismiss NVIDIA Shader Heap Fix prompt"
+              >
+                <X size={13} />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* 1-Click 8 GB VRAM / 16 GB RAM Safe Profile Prompt & Active Reminder */}
       {!isBusy &&

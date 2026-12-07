@@ -1086,25 +1086,40 @@ pub fn run_preflight_full(
 
     // 6b. NVIDIA Shader Heap driver profile helper (NVIDIA GPUs + MiniXS v2.0 builds)
     if hw.gpu.vendor == crate::hardware::GpuVendor::Nvidia && needs_agility_620 {
-        let is_applied = nv_shader_heap_applied_exe
+        let prev_applied = nv_shader_heap_applied_exe
             .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let is_applied = prev_applied
             .is_some_and(|applied| applied.eq_ignore_ascii_case(&active_bin_name));
+        let prev_other_exe = prev_applied.filter(|_| !is_applied);
         items.push(PreflightItem {
             id: "nv_shader_heap".to_owned(),
             label: "Shader Heap Fix (2048 MB)".to_owned(),
             status: if is_applied {
                 CheckStatus::Ok
             } else {
-                CheckStatus::Optional
+                CheckStatus::Warning
             },
             summary: if is_applied {
                 format!("Applied (2048 MB NVIDIA profile for {active_bin_name})")
+            } else if let Some(prev) = prev_other_exe {
+                format!(
+                    "Previously applied for {prev} — re-apply for {active_bin_name} to prevent 0x887A0005 crashes"
+                )
             } else {
-                format!("1-click Admin NVIDIA shader heap fix for {active_bin_name}")
+                format!(
+                    "Recommended for {active_bin_name} — raises NVIDIA shader heap to 2048 MB (prevents 0x887A0005 crashes)"
+                )
             },
-            detail: format!(
-                "Runs {active_bin_name} nv-profile --mb 2048 --exe {active_bin_name} elevated (UAC prompt) to raise NVIDIA's shader heap to 2048 MB and cut pipeline stutter. Safe to revert anytime with Revert (nv-profile --remove)."
-            ),
+            detail: if let Some(prev) = prev_other_exe {
+                format!(
+                    "Your saved NVIDIA shader heap profile only registered {prev}, leaving {active_bin_name} on NVIDIA's 512 MB default (which can cause 0x887A0005 Device Lost crashes). Click Shader Heap Fix (Admin) to run {active_bin_name} nv-profile --mb 2048 --exe {active_bin_name} elevated (UAC prompt). Safe to revert anytime with Revert (nv-profile --remove)."
+                )
+            } else {
+                format!(
+                    "Runs {active_bin_name} nv-profile --mb 2048 --exe {active_bin_name} elevated (UAC prompt) to raise NVIDIA's shader heap from 512 MB to 2048 MB, prevent 0x887A0005 Device Lost crashes, and cut pipeline stutter. Safe to revert anytime with Revert (nv-profile --remove)."
+                )
+            },
             helper_action: Some("nv-profile".to_owned()),
         });
     }
@@ -1605,7 +1620,7 @@ mod tests {
         let home = temp.path().join("victory");
         let nv_hw = sample_hw(false);
 
-        // 1. NVIDIA + MiniVI v2.0 -> shows optional nv_shader_heap helper, does not block ready_to_play
+        // 1. NVIDIA + MiniVI v2.0 -> shows non-blocking warning nv_shader_heap helper until applied
         let report_nv_v2 = run_preflight_with_home_console_and_version(
             Some(title_dir.to_str().unwrap()),
             None,
@@ -1623,7 +1638,7 @@ mod tests {
             .iter()
             .find(|i| i.id == "nv_shader_heap")
             .expect("NVIDIA + v2.0 should include nv_shader_heap preflight item");
-        assert_eq!(nv_item.status, CheckStatus::Optional);
+        assert_eq!(nv_item.status, CheckStatus::Warning);
         assert_eq!(nv_item.helper_action.as_deref(), Some("nv-profile"));
         assert!(nv_item.detail.contains("nv-profile --mb 2048 --exe MiniVI.exe"));
         assert!(nv_item.detail.contains("nv-profile --remove"));
@@ -1704,14 +1719,39 @@ mod tests {
         assert!(sdk_item.summary.contains("Update recommended (1.620+)"));
         assert_eq!(sdk_item.helper_action.as_deref(), Some("get-d3d12"));
 
-        // 3. Applied NVIDIA Shader Heap Fix for MiniXS.exe shows green Ok
+        // 3. Previously applied only for MiniVI.exe while MiniXS.exe is active -> Warning re-prompt!
         std::fs::create_dir_all(flat_game.join("data")).unwrap();
         std::fs::write(build_dir.join("D3D12").join("D3D12Core.dll"), make_agility_dll(620)).unwrap();
+        let reprompt_report = run_preflight_full(
+            Some(flat_game.to_str().unwrap()),
+            None,
+            Some(build_exe.to_str().unwrap()),
+            Some("v2.0.2"),
+            &sample_hw(false),
+            &home,
+            "series-x",
+            None,
+            Some("MiniVI.exe"),
+        );
+        assert!(reprompt_report.ready_to_play);
+        let nv_reprompt = reprompt_report
+            .items
+            .iter()
+            .find(|i| i.id == "nv_shader_heap")
+            .unwrap();
+        assert_eq!(nv_reprompt.status, CheckStatus::Warning);
+        assert!(nv_reprompt.summary.contains("MiniVI.exe"));
+        assert!(nv_reprompt.summary.contains("MiniXS.exe"));
+        assert!(nv_reprompt
+            .detail
+            .contains("MiniXS.exe nv-profile --mb 2048 --exe MiniXS.exe"));
+
+        // 4. Applied NVIDIA Shader Heap Fix for MiniXS.exe shows green Ok
         let applied_report = run_preflight_full(
             Some(flat_game.to_str().unwrap()),
             None,
             Some(build_exe.to_str().unwrap()),
-            Some("v2.0.0"),
+            Some("v2.0.2"),
             &sample_hw(false),
             &home,
             "series-x",

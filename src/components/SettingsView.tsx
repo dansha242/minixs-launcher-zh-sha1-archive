@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ChevronDown, ChevronRight, Save, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, FolderOpen, RotateCcw, Save, Trash2, Upload } from "lucide-react";
 
 import type {
   EnvOverride,
@@ -8,6 +8,7 @@ import type {
   LaunchProfile,
   LaunchSettings,
   PresentMonStatus,
+  SaveBackupInfo,
   SaveFolderInfo,
   TelemetryPreview,
 } from "../types/launcher";
@@ -21,6 +22,13 @@ interface SettingsViewProps {
   profiles: LaunchProfile[];
   activeProfileId: string;
   saveFolders: SaveFolderInfo[];
+  saveBackups: SaveBackupInfo[];
+  saveBackupBusy: boolean;
+  onCreateSaveBackup: () => void;
+  onRestoreSaveBackup: (backupId: string) => void;
+  onImportSaveFolder: () => void;
+  onDeleteSaveBackup: (backupId: string) => void;
+  onOpenSavesFolder: () => void;
   defaultCacheDir: string;
   defaultDataDir: string;
   autoUpdateLauncher: boolean;
@@ -166,6 +174,13 @@ export function SettingsView({
   profiles,
   activeProfileId,
   saveFolders,
+  saveBackups,
+  saveBackupBusy,
+  onCreateSaveBackup,
+  onRestoreSaveBackup,
+  onImportSaveFolder,
+  onDeleteSaveBackup,
+  onOpenSavesFolder,
   defaultCacheDir,
   defaultDataDir,
   autoUpdateLauncher,
@@ -1168,6 +1183,122 @@ export function SettingsView({
                 </button>
               )}
             </div>
+          </div>
+
+          <div className="flat-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10, flexWrap: "wrap" }}>
+              <div className="flat-row-main">
+                <span className="flat-row-title">
+                  Local Save Backups &amp; Import
+                </span>
+                <span className="flat-row-sub">
+                  Back up, restore, or import your own local{" "}
+                  <span className="mono">00000000-0000-0000-0000-00007952987a</span> save storage.
+                  Restoring or importing automatically creates a safety backup of your current saves first.
+                </span>
+              </div>
+              <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", flexShrink: 0 }}>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={saveBackupBusy}
+                  onClick={onCreateSaveBackup}
+                  title="Copy your current local save files into a timestamped backup folder"
+                >
+                  <Save size={13} />
+                  <span>Backup Saves</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={saveBackupBusy || fullPreloadDisabled}
+                  onClick={onImportSaveFolder}
+                  title="Import one of your own local save folders into the active save directory (auto-backs up current saves first)"
+                >
+                  <Upload size={13} />
+                  <span>Import Folder...</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  onClick={onOpenSavesFolder}
+                  title="Open active saves folder in Windows Explorer"
+                >
+                  <FolderOpen size={13} />
+                  <span>Open Folder</span>
+                </button>
+              </div>
+            </div>
+            {saveBackups.length > 0 && (
+              <div
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 5,
+                  padding: "8px 10px",
+                  borderRadius: 6,
+                  border: "1px solid var(--border)",
+                  background: "var(--bg-control)",
+                }}
+              >
+                {saveBackups.slice(0, 8).map((b) => {
+                  const dateLabel =
+                    b.created_epoch_secs > 0
+                      ? new Date(b.created_epoch_secs * 1000).toLocaleString(undefined, {
+                          month: "short",
+                          day: "numeric",
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })
+                      : "";
+                  const kb = Math.max(1, Math.round(b.total_bytes / 1024));
+                  return (
+                    <div
+                      key={b.id}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 8,
+                        fontSize: 12,
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flexWrap: "wrap" }}>
+                        <strong style={{ color: "var(--text-primary)" }}>{b.label}</strong>
+                        <span className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                          {dateLabel ? `${dateLabel} · ` : ""}
+                          {b.file_count} file{b.file_count === 1 ? "" : "s"} · {kb} KB
+                        </span>
+                      </div>
+                      <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
+                        <button
+                          type="button"
+                          className="btn"
+                          style={{ height: 24, padding: "0 8px", fontSize: 11 }}
+                          disabled={saveBackupBusy || fullPreloadDisabled}
+                          onClick={() => onRestoreSaveBackup(b.id)}
+                          title="Restore this backup into your active save directory (creates a pre-restore safety backup first)"
+                        >
+                          <RotateCcw size={11} />
+                          <span>Restore</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          style={{ width: 24, height: 24 }}
+                          disabled={saveBackupBusy}
+                          onClick={() => onDeleteSaveBackup(b.id)}
+                          title="Delete this local backup"
+                          aria-label={`Delete save backup ${b.label}`}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           <div className="flat-row" style={{ alignItems: "flex-start" }}>

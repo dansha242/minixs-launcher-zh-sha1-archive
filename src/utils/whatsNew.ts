@@ -187,7 +187,7 @@ export function parseWhatsNewBullets(
 }
 
 export const FALLBACK_LAUNCHER_HIGHLIGHTS: string[] = [
-  "Fixed Mouse & Keyboard mode on MiniXS v2.0+: enabling Mouse & Keyboard Input now passes native v2.0 keyboard controls & PC key-cap prompts (LARP_CONTROLS=mnk, LARP_PROMPTS=keys), while leaving it off keeps Auto mode so controllers work out of the box.",
-  "Restored the Mouse & Keyboard toggle in Settings on MiniXS v2.0+ builds and audited all launcher toggles so every setting emits its native LARP_* environment variable on v2.0+.",
-  "Includes v0.2.2 fixes: PortWatch Lab (Normal) RT Off auto-repair, 1600 MB 8 GB RT-On stream budget, Series X + RT Off pre-launch popup, high-impact remote advisories, and the 1-click 8 GB VRAM / 16 GB RAM Safe profile.",
+  "NVIDIA Shader Heap Fix for MiniXS.exe (0x887A0005 prevention): Automatically re-prompts NVIDIA users whose previous profile only covered MiniVI.exe (or was not yet applied) with a 1-click Admin UAC button right on Play and Setup to raise MiniXS.exe's shader heap from 512 MB to 2048 MB.",
+  "Fixed the shader preload Elapsed timer resetting to 0s when switching tabs — the timer now tracks the backend start timestamp so switching between Play, Settings, and Logs always shows true elapsed time.",
+  "Added clean-room Local Save Backups & Import in Settings (Storage & Save Profiles) so you can back up, restore, or import your own local 00000000-0000-0000-0000-00007952987a save storage with automatic safety backups before every restore or import.",
 ];

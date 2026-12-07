@@ -144,6 +144,19 @@ pub struct SaveFolderInfo {
     pub is_default: bool,
 }
 
+/// Canonical per-title local save storage directory name inside `VICTORY_DATA_DIR` / `LARP_DATA_DIR`.
+pub const DEFAULT_SAVE_STORAGE_SUBDIR: &str = "00000000-0000-0000-0000-00007952987a";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SaveBackupInfo {
+    pub id: String,
+    pub label: String,
+    pub path: String,
+    pub created_epoch_secs: u64,
+    pub file_count: usize,
+    pub total_bytes: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LaunchProfile {
     pub id: String,
@@ -1252,6 +1265,347 @@ pub fn discover_save_folders(
     }
 
     results
+}
+
+/// Returns `%LOCALAPPDATA%\victory\save-backups` (clean-room local user backup folder, kept
+/// outside `data*` so it never clutters active save profile scanning).
+pub fn save_backups_dir(runtime_home: &Path) -> PathBuf {
+    runtime_home.join("save-backups")
+}
+
+fn sanitize_backup_slug(raw: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = false;
+    for ch in raw.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if (ch == '-' || ch == '_' || ch.is_whitespace()) && !last_dash && !out.is_empty() {
+            out.push('-');
+            last_dash = true;
+        }
+        if out.len() >= 36 {
+            break;
+        }
+    }
+    let trimmed = out.trim_matches('-').to_owned();
+    if trimmed.is_empty() {
+        "manual".to_owned()
+    } else {
+        trimmed
+    }
+}
+
+fn is_safe_backup_id(id: &str) -> bool {
+    let trimmed = id.trim();
+    !trimmed.is_empty()
+        && !trimmed.contains('/')
+        && !trimmed.contains('\\')
+        && !trimmed.contains("..")
+        && !trimmed.starts_with('.')
+}
+
+fn dir_stats_recursive(root: &Path, depth: u8) -> (usize, u64, u64) {
+    let mut newest = std::fs::metadata(root)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mut files = 0usize;
+    let mut bytes = 0u64;
+    if depth == 0 {
+        return (files, bytes, newest);
+    }
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return (files, bytes, newest);
+    };
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
+        let path = entry.path();
+        if ft.is_dir() {
+            let (f, b, m) = dir_stats_recursive(&path, depth - 1);
+            files += f;
+            bytes = bytes.saturating_add(b);
+            newest = newest.max(m);
+        } else if ft.is_file() {
+            files += 1;
+            if let Ok(meta) = entry.metadata() {
+                bytes = bytes.saturating_add(meta.len());
+                if let Ok(mtime) = meta.modified() {
+                    if let Ok(secs) = mtime.duration_since(std::time::UNIX_EPOCH) {
+                        newest = newest.max(secs.as_secs());
+                    }
+                }
+            }
+        }
+    }
+    (files, bytes, newest)
+}
+
+fn copy_dir_recursive_no_symlinks(src: &Path, dst: &Path, depth: u8) -> Result<usize> {
+    if depth == 0 {
+        anyhow::bail!("Save folder nesting depth exceeded safety limit.");
+    }
+    std::fs::create_dir_all(dst).with_context(|| format!("creating {}", dst.display()))?;
+    let mut copied = 0usize;
+    for entry in std::fs::read_dir(src).with_context(|| format!("reading {}", src.display()))? {
+        let entry = entry?;
+        let ft = entry.file_type()?;
+        if ft.is_symlink() {
+            continue;
+        }
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        if ft.is_dir() {
+            copied += copy_dir_recursive_no_symlinks(&from, &to, depth - 1)?;
+        } else if ft.is_file() {
+            std::fs::copy(&from, &to)
+                .with_context(|| format!("copying {} to {}", from.display(), to.display()))?;
+            copied += 1;
+        }
+    }
+    Ok(copied)
+}
+
+fn format_backup_label(id: &str) -> String {
+    // Strip leading `YYYYMMDD-HHMMSS-` prefix when present for cleaner display
+    let parts: Vec<&str> = id.splitn(3, '-').collect();
+    if parts.len() == 3
+        && parts[0].len() == 8
+        && parts[0].chars().all(|c| c.is_ascii_digit())
+        && parts[1].len() == 6
+        && parts[1].chars().all(|c| c.is_ascii_digit())
+    {
+        let slug = parts[2].replace('-', " ");
+        let mut chars = slug.chars();
+        match chars.next() {
+            Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+            None => id.to_owned(),
+        }
+    } else {
+        id.to_owned()
+    }
+}
+
+/// Lists all local user save backups inside `%LOCALAPPDATA%\victory\save-backups`, newest first.
+pub fn list_save_backups(runtime_home: &Path) -> Vec<SaveBackupInfo> {
+    let dir = save_backups_dir(runtime_home);
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Some(id) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned) else {
+            continue;
+        };
+        if !is_safe_backup_id(&id) {
+            continue;
+        }
+        let (file_count, total_bytes, created_epoch_secs) = dir_stats_recursive(&path, 6);
+        out.push(SaveBackupInfo {
+            label: format_backup_label(&id),
+            id,
+            path: path.to_string_lossy().into_owned(),
+            created_epoch_secs,
+            file_count,
+            total_bytes,
+        });
+    }
+    out.sort_by(|a, b| {
+        b.created_epoch_secs
+            .cmp(&a.created_epoch_secs)
+            .then_with(|| b.id.cmp(&a.id))
+    });
+    out
+}
+
+/// Resolves the user's active local save storage folder (`<active_data_dir>/00000000-...` if
+/// present with files, otherwise `<active_data_dir>` if non-empty).
+fn resolve_existing_save_source(active_data_dir: &Path) -> Option<PathBuf> {
+    let canonical_sub = active_data_dir.join(DEFAULT_SAVE_STORAGE_SUBDIR);
+    if canonical_sub.is_dir() && dir_stats_recursive(&canonical_sub, 6).0 > 0 {
+        return Some(canonical_sub);
+    }
+    if active_data_dir.is_dir() && dir_stats_recursive(active_data_dir, 6).0 > 0 {
+        return Some(active_data_dir.to_path_buf());
+    }
+    None
+}
+
+/// Copies the user's own local save files from `active_data_dir` into a timestamped folder under
+/// `<runtime_home>/save-backups/<timestamp>-<slug>/00000000-0000-0000-0000-00007952987a/`.
+pub fn create_save_backup(
+    runtime_home: &Path,
+    active_data_dir: &Path,
+    label: Option<&str>,
+) -> Result<SaveBackupInfo> {
+    let Some(src) = resolve_existing_save_source(active_data_dir) else {
+        anyhow::bail!(
+            "No local save files found in {} yet — play and save once before creating a backup.",
+            active_data_dir.display()
+        );
+    };
+    let slug = sanitize_backup_slug(label.unwrap_or("manual"));
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let backups_root = save_backups_dir(runtime_home);
+    std::fs::create_dir_all(&backups_root)
+        .with_context(|| format!("creating {}", backups_root.display()))?;
+
+    let mut id = format!("{stamp}-{slug}");
+    let mut backup_root = backups_root.join(&id);
+    let mut suffix = 2u32;
+    while backup_root.exists() {
+        id = format!("{stamp}-{slug}-{suffix}");
+        backup_root = backups_root.join(&id);
+        suffix += 1;
+    }
+
+    let dst_slot = backup_root.join(DEFAULT_SAVE_STORAGE_SUBDIR);
+    let copied = copy_dir_recursive_no_symlinks(&src, &dst_slot, 6)?;
+    if copied == 0 {
+        let _ = std::fs::remove_dir_all(&backup_root);
+        anyhow::bail!("No local save files were copied from {}.", src.display());
+    }
+
+    let (file_count, total_bytes, created_epoch_secs) = dir_stats_recursive(&backup_root, 6);
+    Ok(SaveBackupInfo {
+        label: format_backup_label(&id),
+        id,
+        path: backup_root.to_string_lossy().into_owned(),
+        created_epoch_secs,
+        file_count,
+        total_bytes,
+    })
+}
+
+/// Restores a previously created local save backup into `<active_data_dir>/00000000-...`,
+/// automatically creating a `pre-restore` safety backup of current saves first if non-empty.
+pub fn restore_save_backup(
+    runtime_home: &Path,
+    active_data_dir: &Path,
+    backup_id: &str,
+) -> Result<Option<SaveBackupInfo>> {
+    if !is_safe_backup_id(backup_id) {
+        anyhow::bail!("Invalid save backup identifier.");
+    }
+    let backup_root = save_backups_dir(runtime_home).join(backup_id);
+    if !backup_root.is_dir() {
+        anyhow::bail!("Save backup '{backup_id}' was not found.");
+    }
+    let backup_src = {
+        let sub = backup_root.join(DEFAULT_SAVE_STORAGE_SUBDIR);
+        if sub.is_dir() {
+            sub
+        } else {
+            backup_root.clone()
+        }
+    };
+    if dir_stats_recursive(&backup_src, 6).0 == 0 {
+        anyhow::bail!("Save backup '{backup_id}' contains no files.");
+    }
+
+    let safety_backup = if resolve_existing_save_source(active_data_dir).is_some() {
+        Some(create_save_backup(runtime_home, active_data_dir, Some("pre-restore"))?)
+    } else {
+        None
+    };
+
+    let target_slot = active_data_dir.join(DEFAULT_SAVE_STORAGE_SUBDIR);
+    if target_slot.is_dir() {
+        std::fs::remove_dir_all(&target_slot)
+            .with_context(|| format!("clearing {}", target_slot.display()))?;
+    }
+    copy_dir_recursive_no_symlinks(&backup_src, &target_slot, 6)?;
+    Ok(safety_backup)
+}
+
+/// Imports a user-selected local save folder into `<active_data_dir>/00000000-...`.
+/// Accepts either the `00000000-0000-0000-0000-00007952987a` folder itself, a parent folder
+/// containing it, or a local folder of save files. Automatically creates a `pre-import` safety
+/// backup of current saves first if non-empty.
+pub fn import_save_folder(
+    runtime_home: &Path,
+    active_data_dir: &Path,
+    source_dir: &Path,
+    title_dir: Option<&Path>,
+) -> Result<(usize, Option<SaveBackupInfo>)> {
+    if !source_dir.is_dir() {
+        anyhow::bail!("Selected save folder does not exist.");
+    }
+    if has_microsoft_game_config(source_dir) {
+        anyhow::bail!(
+            "That looks like your Xbox/GDK game install folder, not a save folder. Select a local save folder (such as {DEFAULT_SAVE_STORAGE_SUBDIR}) instead."
+        );
+    }
+    if let Some(tdir) = title_dir {
+        if normalized_path_key(source_dir) == normalized_path_key(tdir) {
+            anyhow::bail!("Cannot import the game install folder as a save folder.");
+        }
+    }
+
+    let effective_src = {
+        let nested = source_dir.join(DEFAULT_SAVE_STORAGE_SUBDIR);
+        if nested.is_dir() {
+            nested
+        } else {
+            source_dir.to_path_buf()
+        }
+    };
+
+    let target_slot = active_data_dir.join(DEFAULT_SAVE_STORAGE_SUBDIR);
+    let src_key = normalized_path_key(&effective_src);
+    let dst_key = normalized_path_key(&target_slot);
+    if src_key == dst_key
+        || src_key.starts_with(&format!("{dst_key}\\"))
+        || dst_key.starts_with(&format!("{src_key}\\"))
+    {
+        anyhow::bail!(
+            "Selected folder is already your active save storage directory — pick a different local folder to import."
+        );
+    }
+
+    if dir_stats_recursive(&effective_src, 6).0 == 0 {
+        anyhow::bail!(
+            "Selected folder ({}) contains no save files to import.",
+            effective_src.display()
+        );
+    }
+
+    let safety_backup = if resolve_existing_save_source(active_data_dir).is_some() {
+        Some(create_save_backup(runtime_home, active_data_dir, Some("pre-import"))?)
+    } else {
+        None
+    };
+
+    if target_slot.is_dir() {
+        std::fs::remove_dir_all(&target_slot)
+            .with_context(|| format!("clearing {}", target_slot.display()))?;
+    }
+    let copied = copy_dir_recursive_no_symlinks(&effective_src, &target_slot, 6)?;
+    Ok((copied, safety_backup))
+}
+
+/// Deletes a local save backup folder inside `<runtime_home>/save-backups/`.
+pub fn delete_save_backup(runtime_home: &Path, backup_id: &str) -> Result<()> {
+    if !is_safe_backup_id(backup_id) {
+        anyhow::bail!("Invalid save backup identifier.");
+    }
+    let target = save_backups_dir(runtime_home).join(backup_id);
+    if target.is_dir() {
+        std::fs::remove_dir_all(&target)
+            .with_context(|| format!("deleting {}", target.display()))?;
+    }
+    Ok(())
 }
 
 /// Resolves the effective env-var prefix (`"VICTORY_"` or `"MINIVI_"`).
@@ -2635,5 +2989,51 @@ mod tests {
         assert!(env.contains(&("LARP_NO_CONSOLE".to_owned(), "1".to_owned())));
         assert!(env.contains(&("VICTORY_RESTART_EXIT_CODE".to_owned(), "75".to_owned())));
         assert!(env.contains(&("LARP_RESTART_EXIT_CODE".to_owned(), "75".to_owned())));
+    }
+
+    #[test]
+    fn save_backup_restore_and_import_roundtrip_is_clean_and_safe() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("victory");
+        let active_data = home.join("data");
+        let slot_dir = active_data.join(DEFAULT_SAVE_STORAGE_SUBDIR);
+        std::fs::create_dir_all(&slot_dir).unwrap();
+        std::fs::write(slot_dir.join("slot_a.bin"), b"save-v1").unwrap();
+
+        // 1. Create a manual local backup
+        let b1 = create_save_backup(&home, &active_data, Some("Before QA Test")).unwrap();
+        assert_eq!(b1.file_count, 1);
+        assert!(b1.id.ends_with("-before-qa-test"));
+        assert!(Path::new(&b1.path)
+            .join(DEFAULT_SAVE_STORAGE_SUBDIR)
+            .join("slot_a.bin")
+            .is_file());
+        assert_eq!(list_save_backups(&home).len(), 1);
+
+        // 2. Import an external user folder (containing nested 00000000-...) auto-creates pre-import backup
+        let ext = dir.path().join("my-other-saves");
+        let ext_slot = ext.join(DEFAULT_SAVE_STORAGE_SUBDIR);
+        std::fs::create_dir_all(&ext_slot).unwrap();
+        std::fs::write(ext_slot.join("slot_b.bin"), b"imported-v2").unwrap();
+        let (copied, pre_import) = import_save_folder(&home, &active_data, &ext, None).unwrap();
+        assert_eq!(copied, 1);
+        assert!(pre_import.is_some());
+        assert!(slot_dir.join("slot_b.bin").is_file());
+        assert!(!slot_dir.join("slot_a.bin").is_file());
+
+        // 3. Restore original backup -> auto-creates pre-restore safety backup and restores slot_a.bin
+        let pre_restore = restore_save_backup(&home, &active_data, &b1.id).unwrap();
+        assert!(pre_restore.is_some());
+        assert_eq!(std::fs::read(slot_dir.join("slot_a.bin")).unwrap(), b"save-v1");
+        assert!(!slot_dir.join("slot_b.bin").is_file());
+
+        // 4. Rejects path traversal & self-import & game folder import
+        assert!(delete_save_backup(&home, "../data").is_err());
+        assert!(restore_save_backup(&home, &active_data, "..\\data").is_err());
+        assert!(import_save_folder(&home, &active_data, &slot_dir, None).is_err());
+
+        // 5. Deleting backup removes only that folder
+        delete_save_backup(&home, &b1.id).unwrap();
+        assert!(!Path::new(&b1.path).exists());
     }
 }

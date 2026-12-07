@@ -21,14 +21,17 @@ use tokio::sync::Mutex;
 
 use crate::config::{
     apply_launch_settings_to_config, build_play_args_for_build, build_play_env,
-    config_file_path, default_cache_dir, default_data_dir, discover_save_folders,
-    effective_env_prefix, ensure_builtin_profiles, is_builtin_profile_id, is_minivi_v2_version,
-    is_shader_cache_cold_for_build, load_config_from, migrate_config_rt_modes,
+    config_file_path, create_save_backup as create_save_backup_files, default_cache_dir,
+    default_data_dir, delete_save_backup as delete_save_backup_files, discover_save_folders,
+    effective_env_prefix, ensure_builtin_profiles, import_save_folder as import_save_folder_files,
+    is_builtin_profile_id, is_minivi_v2_version, is_shader_cache_cold_for_build,
+    list_save_backups as list_save_backup_entries, load_config_from, migrate_config_rt_modes,
     normalize_perf_log_share_mode, reconcile_builtin_profiles, record_minivi_version_launch,
-    sanitize_extra_vars, save_config_to, sync_victory_menu_file, update_custom_profile_in_config,
+    resolve_data_dir, restore_save_backup as restore_save_backup_files, sanitize_extra_vars,
+    save_config_to, sync_victory_menu_file, update_custom_profile_in_config,
     validate_game_dir_path, validate_game_dir_structure, validate_game_exe_path,
     version_supports_hw_rt, victory_home_dir, InstalledBuild, LaunchProfile, LaunchSettings,
-    LauncherConfig, SaveFolderInfo,
+    LauncherConfig, SaveBackupInfo, SaveFolderInfo,
 };
 use crate::hardware::{
     apply_v2_default_rt_on_build_switch, classify_preset_slug, classify_rt_mode, detect_hardware,
@@ -293,6 +296,96 @@ async fn list_save_folders(state: State<'_, AppState>) -> Result<Vec<SaveFolderI
         &runtime_home,
         cfg.launch_settings.data_dir.as_deref(),
     ))
+}
+
+#[tauri::command]
+async fn list_save_backups() -> Result<Vec<SaveBackupInfo>, String> {
+    let runtime_home = victory_home_dir();
+    Ok(list_save_backup_entries(&runtime_home))
+}
+
+#[tauri::command]
+async fn create_save_backup(
+    label: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<SaveBackupInfo, String> {
+    let cfg = state.config.lock().await.clone();
+    let runtime_home = victory_home_dir();
+    let active_data = resolve_data_dir(&runtime_home, &cfg.launch_settings);
+    tokio::task::spawn_blocking(move || {
+        create_save_backup_files(&runtime_home, &active_data, label.as_deref())
+    })
+    .await
+    .map_err(|e| format!("Save backup task failed: {e}"))?
+    .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn restore_save_backup(
+    backup_id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<SaveBackupInfo>, String> {
+    if state.runner.lock().await.active_pid.is_some() {
+        return Err("Stop MiniXS before restoring a save backup.".to_owned());
+    }
+    let cfg = state.config.lock().await.clone();
+    let runtime_home = victory_home_dir();
+    let active_data = resolve_data_dir(&runtime_home, &cfg.launch_settings);
+    tokio::task::spawn_blocking(move || {
+        restore_save_backup_files(&runtime_home, &active_data, &backup_id)?;
+        Ok::<Vec<SaveBackupInfo>, anyhow::Error>(list_save_backup_entries(&runtime_home))
+    })
+    .await
+    .map_err(|e| format!("Save restore task failed: {e}"))?
+    .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn import_save_folder(
+    source_dir: String,
+    state: State<'_, AppState>,
+) -> Result<usize, String> {
+    if state.runner.lock().await.active_pid.is_some() {
+        return Err("Stop MiniXS before importing a save folder.".to_owned());
+    }
+    let cfg = state.config.lock().await.clone();
+    let runtime_home = victory_home_dir();
+    let active_data = resolve_data_dir(&runtime_home, &cfg.launch_settings);
+    let title_dir = cfg.title_dir.map(PathBuf::from);
+    let src = PathBuf::from(source_dir.trim());
+    tokio::task::spawn_blocking(move || {
+        let (copied, _) =
+            import_save_folder_files(&runtime_home, &active_data, &src, title_dir.as_deref())?;
+        Ok::<usize, anyhow::Error>(copied)
+    })
+    .await
+    .map_err(|e| format!("Save import task failed: {e}"))?
+    .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn delete_save_backup(backup_id: String) -> Result<Vec<SaveBackupInfo>, String> {
+    let runtime_home = victory_home_dir();
+    tokio::task::spawn_blocking(move || {
+        delete_save_backup_files(&runtime_home, &backup_id)?;
+        Ok::<Vec<SaveBackupInfo>, anyhow::Error>(list_save_backup_entries(&runtime_home))
+    })
+    .await
+    .map_err(|e| format!("Delete backup task failed: {e}"))?
+    .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn open_saves_folder(state: State<'_, AppState>) -> Result<(), String> {
+    let cfg = state.config.lock().await.clone();
+    let runtime_home = victory_home_dir();
+    let dir = resolve_data_dir(&runtime_home, &cfg.launch_settings);
+    let _ = std::fs::create_dir_all(&dir);
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -3021,6 +3114,12 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_bootstrap_state,
             list_save_folders,
+            list_save_backups,
+            create_save_backup,
+            restore_save_backup,
+            import_save_folder,
+            delete_save_backup,
+            open_saves_folder,
             fetch_advisories,
             check_self_update,
             install_self_update,
