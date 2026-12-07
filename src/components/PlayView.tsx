@@ -415,8 +415,18 @@ export function PlayView({
   const isV2Build = Boolean(preflight.is_v2_build);
   const summaryParts = [
     s.console_profile === "series-s"
-      ? `Series S (${s.series_s_res}p)`
-      : `Series X (${s.resolution === "1080to1440" ? "1080p->1440p" : s.resolution === "4k" ? "4K" : "1440p"})`,
+      ? s.series_s_res === "native"
+        ? "Series S (Native)"
+        : `Series S (${s.series_s_res}p)`
+      : `Series X (${
+          s.resolution === "native"
+            ? "Native"
+            : s.resolution === "1080to1440"
+            ? "1080p->1440p"
+            : s.resolution === "4k"
+            ? "4K"
+            : "1440p"
+        })`,
     s.upscaler === "dlss"
       ? `DLSS ${s.dlss_mode}`
       : s.upscaler === "fsr"

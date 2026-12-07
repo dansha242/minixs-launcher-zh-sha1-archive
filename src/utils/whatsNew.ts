@@ -187,7 +187,7 @@ export function parseWhatsNewBullets(
 }
 
 export const FALLBACK_LAUNCHER_HIGHLIGHTS: string[] = [
-  "NVIDIA Shader Heap Fix for MiniXS.exe (0x887A0005 prevention): Automatically re-prompts NVIDIA users whose previous profile only covered MiniVI.exe (or was not yet applied) with a 1-click Admin UAC button right on Play and Setup to raise MiniXS.exe's shader heap from 512 MB to 2048 MB.",
-  "Fixed the shader preload Elapsed timer resetting to 0s when switching tabs — the timer now tracks the backend start timestamp so switching between Play, Settings, and Logs always shows true elapsed time.",
-  "Added clean-room Local Save Backups & Import in Settings (Storage & Save Profiles) so you can back up, restore, or import your own local 00000000-0000-0000-0000-00007952987a save storage with automatic safety backups before every restore or import.",
+  "Fixed the 5-minute auto-warmup loop on repeat launches: existing warm-manifest-v1.bin files (or populated shader + pipeline caches) are now treated as warm automatically, and clean Play launches record the active build SHA so skipping warmup once never traps you in repeated warmups.",
+  "Added Ultrawide-safe Native / Desktop resolution option (and default on MiniXS v2.0+ Series X recommendations): omits --res / LARP_RESOLUTION so 21:9 and 32:9 displays render at full native aspect ratio without 16:9 stretching.",
+  "Includes v0.2.4 fixes: 1-click MiniXS.exe NVIDIA Shader Heap (2048 MB) re-prompt on Play & Setup, preload Elapsed timer staying anchored across tabs and stages, and clean-room Local Save Backups & Import with empty-folder safeguards.",
 ];

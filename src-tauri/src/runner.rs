@@ -135,6 +135,7 @@ pub struct ActivePlaySession {
     pub auto_restarts_done: u8,
     pub minivi_version: String,
     pub active_profile_id: String,
+    pub build_sha: Option<String>,
 }
 
 /// Clear user-facing error returned when a launcher self-update is attempted while a game or
@@ -424,6 +425,7 @@ pub fn reconcile_and_reattach_on_startup(
                 auto_restarts_done: MAX_AUTO_RESTARTS_PER_PLAY,
                 minivi_version: rec.minivi_version.clone(),
                 active_profile_id: rec.active_profile_id.clone(),
+                build_sha: None,
             });
             runner_state.status = ProcessStatusPayload {
                 phase: ProcessPhase::Running,
@@ -2477,7 +2479,20 @@ async fn finalize_finished_play_session(
             .unwrap_or(session.started_at);
         let cfg_path = crate::config::config_file_path();
         let mut latest_cfg = crate::config::load_config_from(&cfg_path);
-        if crate::telemetry::ensure_telemetry_install_id(&mut latest_cfg) {
+        let mut cfg_dirty = crate::telemetry::ensure_telemetry_install_id(&mut latest_cfg);
+        let play_duration_secs = ended_at.saturating_sub(session.started_at);
+        let completed_or_played = matches!(
+            exit_code,
+            Some(0) | Some(crate::config::SILENT_RESTART_EXIT_CODE)
+        ) || (session.killed_by_user && play_duration_secs >= 15);
+        if completed_or_played {
+            if let Some(ref sha) = session.build_sha {
+                if crate::config::record_warmed_build_sha(&mut latest_cfg, sha) {
+                    cfg_dirty = true;
+                }
+            }
+        }
+        if cfg_dirty {
             let _ = crate::config::save_config_to(&cfg_path, &latest_cfg);
         }
         let data_dir_path = latest_cfg

@@ -1066,6 +1066,7 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
         auto_restarts_done: 0,
         minivi_version: build.version.clone(),
         active_profile_id: cfg.active_profile_id.clone(),
+        build_sha: Some(build.sha256.clone()),
     };
 
     if should_auto_warm {

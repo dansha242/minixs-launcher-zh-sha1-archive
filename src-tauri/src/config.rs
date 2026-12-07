@@ -17,9 +17,10 @@ pub struct EnvOverride {
 pub struct LaunchSettings {
     /// `"series-s"` or `"series-x"`
     pub console_profile: String,
-    /// Series X output preset: `"1440"`, `"1080to1440"`, or `"4k"`
+    /// Series X output preset: `"native"` (leaves `LARP_RESOLUTION` unset on v2.0+ so 21:9/32:9
+    /// ultrawide monitors keep native aspect ratio), `"1440"`, `"1080to1440"`, or `"4k"`
     pub resolution: String,
-    /// Series S scene height: `"1080"`, `"720"`, `"626"`, or `"540"`
+    /// Series S scene height: `"native"`, `"1080"`, `"900"`, `"720"`, `"626"`, or `"540"`
     pub series_s_res: String,
     /// `"dlss"`, `"fsr"`, or `"off"`
     pub upscaler: String,
@@ -990,11 +991,50 @@ fn count_files_up_to(root: &Path, depth: u8, limit: usize) -> usize {
     count
 }
 
+/// Checks whether `<cache_dir>` already contains a MiniXS warm manifest file
+/// (`warm-manifest-v1.bin` or any `warm-manifest-*.bin` in the cache root, `pipelines/`, or
+/// `shaders/`), indicating MiniXS v2.1.0-test.7+ already warmed this cache directory.
+pub fn has_warm_manifest(cache_dir: &Path) -> bool {
+    for dir in [
+        cache_dir.to_path_buf(),
+        cache_dir.join("pipelines"),
+        cache_dir.join("shaders"),
+    ] {
+        let exact = dir.join("warm-manifest-v1.bin");
+        if exact.is_file() && std::fs::metadata(&exact).is_ok_and(|m| m.len() > 0) {
+            return true;
+        }
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_file() {
+                    continue;
+                }
+                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                let lower = name.to_ascii_lowercase();
+                if lower.starts_with("warm-manifest-")
+                    && lower.ends_with(".bin")
+                    && entry.metadata().is_ok_and(|m| m.len() > 0)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Returns `true` when the shader/pipeline cache for the active build needs one-time warmup.
 ///
-/// Tracks warming strictly per active `MiniVI.exe` SHA-256 fingerprint in `warmed_build_shas`
-/// because D3D12 driver caches key on each new executable fingerprint — stray shader files from
-/// another fork or an older `MiniVI.exe` build must NOT skip warmup for a newly installed build.
+/// Treats the cache as already warm when ANY of the following hold:
+/// 1. MiniXS wrote a non-empty `warm-manifest-v1.bin` (`warm-manifest-*.bin`) in the cache dir.
+/// 2. The cache already holds `>= 1,000` translated shaders AND `> 0` compiled pipelines.
+/// 3. The active build's SHA-256 is recorded in `warmed_build_shas` and the cache is non-empty.
+///
+/// This prevents the 5-minute auto-warmup loop when a user skips warmup once, launches cleanly,
+/// switches `data_dir`, or runs MiniXS v2.1.0-test.7+ with an existing warm manifest.
 pub fn is_shader_cache_cold_for_build(
     runtime_home: &Path,
     settings: &LaunchSettings,
@@ -1002,6 +1042,12 @@ pub fn is_shader_cache_cold_for_build(
     warmed_build_shas: &[String],
 ) -> bool {
     let cache_dir = resolve_cache_dir(runtime_home, settings);
+
+    // 1. Existing MiniXS warm manifest (`warm-manifest-v1.bin`) always counts as warm.
+    if has_warm_manifest(&cache_dir) {
+        return false;
+    }
+
     let shaders_dir = cache_dir.join("shaders");
     let pipelines_dir = cache_dir.join("pipelines");
 
@@ -1016,22 +1062,28 @@ pub fn is_shader_cache_cold_for_build(
         0
     };
 
-    // Completely empty shader + pipeline cache is always cold (even if warmed previously,
-    // e.g. when the user wipes their cache folder or switches to a fresh cache directory).
+    // Completely empty shader + pipeline cache (with no warm manifest) is always cold.
     if shader_files == 0 && pipeline_files == 0 {
         return true;
     }
 
-    // Strictly key warmup state on the active MiniVI.exe SHA-256 / build fingerprint so new
-    // MiniVI updates always warm once even when older builds or another fork left shader files.
-    if let Some(sha) = build_sha.map(str::trim).filter(|s| !s.is_empty()) {
-        return !warmed_build_shas
-            .iter()
-            .any(|recorded| recorded.eq_ignore_ascii_case(sha));
+    // 2. Populated cache (>= 1,000 translated shaders + > 0 compiled pipelines) is already warm
+    //    so users never re-enter a 5-minute warmup loop on every relaunch.
+    if shader_files >= MIN_WARM_SHADER_FILES && pipeline_files > 0 {
+        return false;
     }
 
-    // Fallback when no build SHA is supplied: require both >= 1,000 shaders and compiled pipelines.
-    !(shader_files >= MIN_WARM_SHADER_FILES && pipeline_files > 0)
+    // 3. Previously warmed / cleanly played build SHA with non-empty cache is warm.
+    if let Some(sha) = build_sha.map(str::trim).filter(|s| !s.is_empty()) {
+        if warmed_build_shas
+            .iter()
+            .any(|recorded| recorded.eq_ignore_ascii_case(sha))
+        {
+            return false;
+        }
+    }
+
+    true
 }
 
 /// Returns `true` when the shader cache directory (`<cache_dir>\shaders`) is missing, empty,
@@ -1755,12 +1807,25 @@ pub fn build_play_args_for_build(
     if settings.console_profile == "series-s" {
         args.push("--series-s".to_owned());
         if is_v2_build {
-            args.push("--res".to_owned());
-            args.push(series_s_res_to_v2_preset(&settings.series_s_res).to_owned());
+            let s_res = settings.series_s_res.trim();
+            if !s_res.is_empty() && !s_res.eq_ignore_ascii_case("native") {
+                args.push("--res".to_owned());
+                args.push(series_s_res_to_v2_preset(s_res).to_owned());
+            }
         }
     } else {
-        args.push("--res".to_owned());
-        args.push(settings.resolution.clone());
+        let res = settings.resolution.trim();
+        if res.is_empty() || res.eq_ignore_ascii_case("native") {
+            // On MiniXS v2.0+, omit `--res` so `LARP_RESOLUTION` stays unset and 21:9/32:9
+            // ultrawide displays render at full native desktop resolution without 16:9 clamping.
+            if !is_v2_build {
+                args.push("--res".to_owned());
+                args.push("1440".to_owned());
+            }
+        } else {
+            args.push("--res".to_owned());
+            args.push(res.to_owned());
+        }
     }
 
     let effective_dlss = match settings.upscaler.as_str() {
@@ -2018,8 +2083,22 @@ pub fn sync_victory_menu_file(runtime_home: &Path, settings: &LaunchSettings) ->
                 "series-x".to_owned()
             },
         );
-        entries.insert(key("MENU_RES"), settings.resolution.clone());
-        entries.insert(key("MENU_S_RES"), settings.series_s_res.clone());
+        entries.insert(
+            key("MENU_RES"),
+            if settings.resolution.eq_ignore_ascii_case("native") {
+                "1440".to_owned()
+            } else {
+                settings.resolution.clone()
+            },
+        );
+        entries.insert(
+            key("MENU_S_RES"),
+            if settings.series_s_res.eq_ignore_ascii_case("native") {
+                "1080".to_owned()
+            } else {
+                settings.series_s_res.clone()
+            },
+        );
         entries.insert(
             key("MENU_DLSS"),
             if settings.upscaler == "dlss" {
@@ -2254,29 +2333,72 @@ mod tests {
             &cfg.warmed_build_shas
         ));
 
-        // A sparse shader cache (e.g. 105 files from another fork or aborted run) must STILL be cold
+        // A sparse shader cache (e.g. 105 files from an aborted run, no pipelines/manifest) is still cold
         for i in 5..105 {
             std::fs::write(shaders.join(format!("s{i}.dxil")), b"DXBC").unwrap();
         }
         assert!(is_shader_cache_cold_for_build(&home, &s, Some("sha-bbb"), &[]));
 
-        // Even >= 1,000 shader files + compiled pipelines from another fork or older MiniVI build
-        // MUST STILL require one-time warmup for a new unrecorded build SHA (`sha-bbb`) because
-        // D3D12 driver caches key on each new executable fingerprint.
+        // Once >= 1,000 shader files + compiled pipelines exist, treat as warm even if `sha-bbb`
+        // was never recorded in `warmed_build_shas` (prevents 5-min auto-warmup loops).
         for i in 105..1005 {
             std::fs::write(shaders.join(format!("s{i}.dxil")), b"DXBC").unwrap();
         }
         let pipelines = cache_dir.join("pipelines");
         std::fs::create_dir_all(&pipelines).unwrap();
         std::fs::write(pipelines.join("pso_0001.bin"), b"PSO").unwrap();
-        assert!(is_shader_cache_cold_for_build(&home, &s, Some("sha-bbb"), &cfg.warmed_build_shas));
-
-        // Recording `sha-bbb` after its warmup completes marks it warm for instant repeat launches
-        assert!(record_warmed_build_sha(&mut cfg, "sha-bbb"));
         assert!(!is_shader_cache_cold_for_build(&home, &s, Some("sha-bbb"), &cfg.warmed_build_shas));
 
-        // Legacy callers without a build SHA still see >= 1,000 shaders + pipelines as warm
+        // Legacy callers without a build SHA also see >= 1,000 shaders + pipelines as warm
         assert!(!is_shader_cache_cold(&home, &s));
+
+        // An existing `warm-manifest-v1.bin` written by MiniXS v2.1+ immediately marks the cache
+        // warm even with zero individual shader/pipeline files on disk.
+        let manifest_dir = tempfile::tempdir().unwrap();
+        let manifest_home = manifest_dir.path().join("victory");
+        let manifest_cache = manifest_home.join("cache");
+        std::fs::create_dir_all(&manifest_cache).unwrap();
+        assert!(is_shader_cache_cold_for_build(&manifest_home, &s, Some("sha-ccc"), &[]));
+        std::fs::write(manifest_cache.join("warm-manifest-v1.bin"), b"MANIFEST").unwrap();
+        assert!(!is_shader_cache_cold_for_build(&manifest_home, &s, Some("sha-ccc"), &[]));
+    }
+
+    #[test]
+    fn native_resolution_omits_res_flag_on_v2_for_ultrawide_monitors() {
+        let mut s = LaunchSettings::default();
+        s.console_profile = "series-x".to_owned();
+        s.resolution = "native".to_owned();
+
+        // v2.0+ omits `--res` so `LARP_RESOLUTION` stays unset (no 16:9 clamping on 21:9/32:9)
+        let v2_args = build_play_args_for_build(
+            Path::new(r"D:\Title\sample_title.exe"),
+            &s,
+            "VICTORY_",
+            true,
+        );
+        assert!(!v2_args.iter().any(|a| a == "--res"));
+
+        // v1 falls back safely to `--res 1440`
+        let v1_args = build_play_args_for_build(
+            Path::new(r"D:\Title\sample_title.exe"),
+            &s,
+            "VICTORY_",
+            false,
+        );
+        assert!(v1_args.windows(2).any(|w| w == ["--res", "1440"]));
+
+        // Series S with `native` also omits `--res` on v2.0+ while keeping `--series-s`
+        let mut ss = s.clone();
+        ss.console_profile = "series-s".to_owned();
+        ss.series_s_res = "native".to_owned();
+        let v2_ss = build_play_args_for_build(
+            Path::new(r"D:\Title\sample_title.exe"),
+            &ss,
+            "VICTORY_",
+            true,
+        );
+        assert!(v2_ss.contains(&"--series-s".to_owned()));
+        assert!(!v2_ss.iter().any(|a| a == "--res"));
     }
 
     #[test]

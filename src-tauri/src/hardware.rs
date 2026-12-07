@@ -542,36 +542,36 @@ pub fn recommend_settings_for_version(
         }
         VramTier::Mid10To12Gb => {
             settings.console_profile = "series-x".to_owned();
-            settings.resolution = "1440".to_owned();
+            settings.resolution = if is_v2_build { "native" } else { "1440" }.to_owned();
             settings.frame_gen = "off".to_owned();
             settings.ray_tracing = default_v2_hw_rt;
             settings.ray_tracing_mode = if default_v2_hw_rt { "hw" } else { "off" }.to_owned();
             if default_v2_hw_rt {
                 notes.push(
-                    "10-12 GB RT GPU on MiniXS v2.0: Series X at native 1440p with Hardware RT On recommended (RTGI indirect lighting + automatic 3500 MB DXGI stream budget & texture aliasing)."
+                    "10-12 GB RT GPU on MiniXS v2.0: Series X at Native/Desktop resolution (ultrawide-safe) with Hardware RT On recommended (RTGI indirect lighting + automatic 3500 MB DXGI stream budget & texture aliasing)."
                         .to_owned(),
                 );
             } else {
                 notes.push(
-                    "10-12 GB VRAM tier detected: Series X at native 1440p recommended. MiniXS v2.0 automatically manages 10-12 GB VRAM headroom (safe 3500 MB DXGI stream budget + texture aliasing)."
+                    "10-12 GB VRAM tier detected: Series X at native resolution recommended. MiniXS v2.0 automatically manages 10-12 GB VRAM headroom (safe 3500 MB DXGI stream budget + texture aliasing)."
                         .to_owned(),
                 );
             }
         }
         VramTier::High16GbPlus => {
             settings.console_profile = "series-x".to_owned();
-            settings.resolution = "1440".to_owned();
+            settings.resolution = if is_v2_build { "native" } else { "1440" }.to_owned();
             settings.frame_gen = "off".to_owned();
             settings.ray_tracing = default_v2_hw_rt;
             settings.ray_tracing_mode = if default_v2_hw_rt { "hw" } else { "off" }.to_owned();
             if default_v2_hw_rt {
                 notes.push(
-                    "16 GB+ RT GPU on MiniXS v2.0: Series X at native 1440p with Hardware RT On and unrestricted texture pools (RTGI indirect lighting enabled by default)."
+                    "16 GB+ RT GPU on MiniXS v2.0: Series X at Native/Desktop resolution (ultrawide-safe) with Hardware RT On and unrestricted texture pools (RTGI indirect lighting enabled by default)."
                         .to_owned(),
                 );
             } else {
                 notes.push(
-                    "16 GB+ VRAM tier detected: Series X at native 1440p with unrestricted texture pools (no 8 GB compromises)."
+                    "16 GB+ VRAM tier detected: Series X at native resolution with unrestricted texture pools (no 8 GB compromises)."
                         .to_owned(),
                 );
             }

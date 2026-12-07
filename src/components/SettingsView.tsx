@@ -321,8 +321,12 @@ export function SettingsView({
     const parts = [`${exeLabel} play <TITLE_EXE>`];
     if (settings.console_profile === "series-s") {
       parts.push("--series-s");
-      if (isV2Build) {
+      if (isV2Build && settings.series_s_res !== "native") {
         parts.push("--res", seriesSResToV2Preset(settings.series_s_res));
+      }
+    } else if (settings.resolution === "native") {
+      if (!isV2Build) {
+        parts.push("--res", "1440");
       }
     } else {
       parts.push("--res", settings.resolution);
@@ -803,16 +807,25 @@ export function SettingsView({
             <div className="flat-row">
               <div className="flat-row-main">
                 <span className="flat-row-title">Output Resolution</span>
-                <span className="flat-row-sub">Native 1440p, 1080p upscaled to 1440p, or stock 4K.</span>
+                <span className="flat-row-sub">
+                  {isV2Build
+                    ? "Native / Desktop omits --res (leaves LARP_RESOLUTION unset) so 21:9 and 32:9 ultrawide monitors keep native aspect ratio without 16:9 stretching."
+                    : "Native 1440p, 1080p upscaled to 1440p, or stock 4K."}
+                </span>
               </div>
               <select
                 className="select"
                 value={settings.resolution}
                 onChange={(e) => patch({ resolution: e.target.value })}
               >
-                <option value="1080to1440">1080p -&gt; 1440p</option>
-                <option value="1440">1440p Native</option>
-                <option value="4k">4K (2160p)</option>
+                <option value="native">
+                  {isV2Build
+                    ? "Native / Desktop (Ultrawide safe)"
+                    : "Native / Desktop (1440p on v1)"}
+                </option>
+                <option value="1080to1440">1080p -&gt; 1440p (16:9)</option>
+                <option value="1440">1440p (2560x1440, 16:9)</option>
+                <option value="4k">4K (3840x2160, 16:9)</option>
               </select>
             </div>
           ) : (
@@ -823,7 +836,7 @@ export function SettingsView({
                 </span>
                 <span className="flat-row-sub">
                   {isV2Build
-                    ? "Passed as --res 1080p / 900p / 720p on MiniXS v2.0 (VICTORY_MENU_S_RES is v1-only)."
+                    ? "Choose Native / Desktop for ultrawide (omits --res), or 1080p / 900p / 720p."
                     : "Paired with DLSS mode when DLSS is enabled."}
                 </span>
               </div>
@@ -832,6 +845,9 @@ export function SettingsView({
                 value={settings.series_s_res}
                 onChange={(e) => patch({ series_s_res: e.target.value })}
               >
+                {isV2Build && (
+                  <option value="native">Native / Desktop (Ultrawide safe)</option>
+                )}
                 <option value="1080">{isV2Build ? "1080p" : "1080p (DLAA)"}</option>
                 <option value="900">900p</option>
                 <option value="720">{isV2Build ? "720p" : "720p (Quality)"}</option>
@@ -1141,11 +1157,21 @@ export function SettingsView({
                 const activeFolder = saveFolders.find(
                   (f) => f.path.toLowerCase() === activePath.toLowerCase()
                 );
+                const isEmptyCustom =
+                  Boolean(settings.data_dir) &&
+                  (!activeFolder || !activeFolder.exists || activeFolder.file_count === 0);
                 return (
-                  <span className="flat-row-sub mono" style={{ marginTop: 2 }}>
-                    {activePath}
-                    {activeFolder ? ` · ${formatSaveModified(activeFolder)}` : ""}
-                  </span>
+                  <>
+                    <span className="flat-row-sub mono" style={{ marginTop: 2 }}>
+                      {activePath}
+                      {activeFolder ? ` · ${formatSaveModified(activeFolder)}` : ""}
+                    </span>
+                    {isEmptyCustom && (
+                      <span className="flat-row-sub" style={{ marginTop: 3, color: "var(--warn)" }}>
+                        This custom save folder currently has no save files — click Reset for default saves, or use Import Folder below to copy your existing saves in.
+                      </span>
+                    )}
+                  </>
                 );
               })()}
             </div>
