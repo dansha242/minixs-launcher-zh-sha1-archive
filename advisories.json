@@ -1,24 +1,24 @@
 {
-    "launcher_warnings":  {
-
-                          },
+    "recommended_minivi_tag":  "v2.0.2",
+    "global_banner":  {
+                          "badge":  "LIVE · v2.0.2",
+                          "color":  "emerald",
+                          "severity":  "info",
+                          "placement":  "top",
+                          "size":  "normal",
+                          "title":  "MiniXS v2.0.2 is LIVE — Help Push MiniXS onto the Main PortWatch Board!",
+                          "message":  "MiniXS is 100% Playable with 0.3 crashes/h on PortWatch Lab and just needs more community reports (zero extra flags) to unlock the main leaderboard! Running v2.0.2? Open the PortWatch Lab tab to submit a report. NVIDIA users: apply Shader Heap (nv-profile) for MiniXS.exe if you see 0x887A0005.",
+                          "cta_label":  "Open PortWatch Lab",
+                          "cta_url":  "https://portwatch-vi.xyz/lab/",
+                          "secondary_tab":  "lab"
+                      },
+    "recalled_builds":  {
+                            "v2.0.0":  "RT-Off overexposure and black texture bugs on v2.0.0 — please update to MiniXS v2.0.2 (0% shader cache rebuild!)."
+                        },
     "recalled_shas":  {
 
                       },
-    "global_banner":  {
-                          "message":  "Update to MiniXS v2.0.2 for the AMD RDNA 2 RT shadow crash guard, AMD FSR fix, Launcher MnK + keyboard prompts \u0026 smooth driving camera, 6–8 GB benchmark VRAM cap, and faster CPU/audio/streaming perf — zero shader recompile! NVIDIA users: apply Shader Heap (nv-profile) for MiniXS.exe if you see 0x887A0005.",
-                          "cta_label":  "Open PortWatch Lab",
-                          "placement":  "top",
-                          "size":  "normal",
-                          "severity":  "info",
-                          "color":  "emerald",
-                          "cta_url":  "https://portwatch-vi.xyz/lab/",
-                          "badge":  "LIVE · v2.0.2",
-                          "secondary_tab":  "lab",
-                          "title":  "MiniXS v2.0.2 is LIVE — AMD RDNA 2 RT Guard, MnK/FSR Fixes \u0026 Perf Batch (0% Cache Rebuild!)"
-                      },
-    "recalled_builds":  {
+    "launcher_warnings":  {
 
-                        },
-    "recommended_minivi_tag":  "v2.0.2"
+                          }
 }
