@@ -70,6 +70,58 @@ pub fn which_on_path(bin: &str) -> Option<PathBuf> {
     None
 }
 
+/// A Wine, umu-run or Proton install the user can pick in Settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InstalledRunner {
+    pub label: String,
+    pub kind: RunnerKind,
+    pub command: String,
+}
+
+/// Wine and umu-run on `PATH`, then every Proton in the Steam and umu folders under `home`.
+pub fn installed_runners(
+    home: &Path,
+    find: &dyn Fn(&str) -> Option<PathBuf>,
+) -> Vec<InstalledRunner> {
+    let mut out: Vec<InstalledRunner> = [
+        ("wine", "Wine (system)", RunnerKind::Wine),
+        ("umu-run", "umu-run", RunnerKind::Umu),
+    ]
+    .into_iter()
+    .filter_map(|(bin, label, kind)| {
+        Some(InstalledRunner {
+            label: label.to_owned(),
+            kind,
+            command: find(bin)?.to_string_lossy().into_owned(),
+        })
+    })
+    .collect();
+
+    let roots = [
+        home.join(".local/share/Steam/compatibilitytools.d"),
+        home.join(".local/share/Steam/steamapps/common"),
+        home.join(".local/share/umu/compatibilitytools"),
+        PathBuf::from("/usr/share/steam/compatibilitytools.d"),
+    ];
+    for root in roots {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            continue;
+        };
+        let mut found: Vec<InstalledRunner> = entries
+            .flatten()
+            .filter(|e| e.path().join("proton").is_file())
+            .map(|e| InstalledRunner {
+                label: e.file_name().to_string_lossy().into_owned(),
+                kind: RunnerKind::Proton,
+                command: e.path().join("proton").to_string_lossy().into_owned(),
+            })
+            .collect();
+        found.sort_by(|a, b| a.label.cmp(&b.label));
+        out.extend(found);
+    }
+    out
+}
+
 fn effective_prefix_with_env(
     cfg: &LinuxRunnerConfig,
     wineprefix_env: Option<&str>,
@@ -310,6 +362,24 @@ pub fn is_path_env_key(key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installed_runners_lists_path_binaries_and_proton_folders() {
+        let home = tempfile::tempdir().unwrap();
+        let tools = home.path().join(".local/share/Steam/compatibilitytools.d");
+        std::fs::create_dir_all(tools.join("GE-Proton-test")).unwrap();
+        std::fs::write(tools.join("GE-Proton-test/proton"), "").unwrap();
+        std::fs::create_dir_all(tools.join("not-a-proton")).unwrap();
+
+        let found = installed_runners(home.path(), &|bin| {
+            (bin == "wine").then(|| PathBuf::from("/usr/bin/wine"))
+        });
+        // The system-wide Steam folder may add more entries, so only check ours.
+        assert_eq!(found[0].kind, RunnerKind::Wine);
+        assert_eq!(found[1].label, "GE-Proton-test");
+        assert_eq!(found[1].kind, RunnerKind::Proton);
+        assert!(found.iter().all(|r| r.label != "not-a-proton" && r.kind != RunnerKind::Umu));
+    }
 
     #[test]
     fn auto_prefers_umu_then_wine() {

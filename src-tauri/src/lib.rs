@@ -784,6 +784,12 @@ async fn set_title_exe(
 }
 
 #[tauri::command]
+async fn list_linux_runners() -> Vec<crate::wine::InstalledRunner> {
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    crate::wine::installed_runners(&home, &crate::wine::which_on_path)
+}
+
+#[tauri::command]
 async fn set_linux_runner(
     linux_runner: crate::wine::LinuxRunnerConfig,
     state: State<'_, AppState>,
@@ -3736,6 +3742,7 @@ pub fn run() {
             set_title_dir,
             set_title_exe,
             set_linux_runner,
+            list_linux_runners,
             save_launch_settings,
             select_profile,
             create_profile,

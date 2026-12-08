@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
-import type { LinuxRunnerConfig, RunnerKind } from "../types/launcher";
+import { api } from "../api/tauri";
+import type { InstalledRunner, LinuxRunnerConfig, RunnerKind } from "../types/launcher";
 
 interface LinuxRunnerSectionProps {
   runner: LinuxRunnerConfig;
@@ -23,10 +24,43 @@ export function LinuxRunnerSection({ runner, onPickPrefix, onSave }: LinuxRunner
   const [prefix, setPrefix] = useState(runner.prefix ?? "");
   const [envText, setEnvText] = useState(envToText(runner.env));
 
+  const [installed, setInstalled] = useState<InstalledRunner[]>([]);
+
+  useEffect(() => {
+    api.listLinuxRunners().then(setInstalled).catch(() => {});
+  }, []);
+
   return (
     <section className="section-block">
       <h2 className="section-heading">Linux runner</h2>
       <div className="flat-list">
+        <div className="flat-row">
+          <div className="flat-row-main">
+            <span className="flat-row-title">Installed Wine &amp; Proton</span>
+            <span className="flat-row-sub">
+              Pick one found on this computer to fill in the two fields below.
+            </span>
+          </div>
+          <select
+            aria-label="Installed Wine and Proton"
+            className="select"
+            value={installed.some((r) => r.command === command) ? command : ""}
+            onChange={(e) => {
+              const picked = installed.find((r) => r.command === e.target.value);
+              if (!picked) return;
+              setKind(picked.kind);
+              setCommand(picked.command);
+            }}
+          >
+            <option value="">Choose…</option>
+            {installed.map((r) => (
+              <option key={r.command} value={r.command}>
+                {r.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
         <div className="flat-row">
           <div className="flat-row-main">
             <span className="flat-row-title">Runner</span>

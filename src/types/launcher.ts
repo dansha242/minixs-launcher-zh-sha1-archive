@@ -137,6 +137,12 @@ export interface InstalledBuild {
 
 export type RunnerKind = "auto" | "wine" | "umu" | "proton" | "custom";
 
+export interface InstalledRunner {
+  label: string;
+  kind: RunnerKind;
+  command: string;
+}
+
 export interface LinuxRunnerConfig {
   kind: RunnerKind;
   command: string | null;
