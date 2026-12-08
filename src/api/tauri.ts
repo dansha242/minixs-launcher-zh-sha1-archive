@@ -18,6 +18,7 @@ import type {
   LogFileSummary,
   LogReadResult,
   MiniViReleaseInfo,
+  ModsState,
   PerfLogPromptCandidate,
   PlayLogTimeSeries,
   PreflightReport,
@@ -61,6 +62,12 @@ export const api = {
   deleteSaveBackup: (backupId: string) =>
     invoke<SaveBackupInfo[]>("delete_save_backup", { backupId }),
   openSavesFolder: () => invoke<void>("open_saves_folder"),
+  listMods: () => invoke<ModsState>("list_mods"),
+  openModsFolder: () => invoke<string>("open_mods_folder"),
+  toggleMod: (path: string, enabled: boolean) =>
+    invoke<ModsState>("toggle_mod", { path, enabled }),
+  toggleWinmmProxy: (enabled: boolean) =>
+    invoke<ModsState>("toggle_winmm_proxy", { enabled }),
   fetchAdvisories: (force = false) =>
     invoke<LauncherAdvisories>("fetch_advisories", { force }),
   checkSelfUpdate: (force = false) =>

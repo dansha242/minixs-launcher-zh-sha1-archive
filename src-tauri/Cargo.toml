@@ -1,6 +1,7 @@
 [package]
 name = "minivi-launcher"
 version = "0.2.6"
+license = "GPL-3.0-or-later"
 description = "Beginner-friendly Windows desktop launcher for MiniXS"
 authors = ["MiniXS Contributors"]
 edition = "2021"

@@ -1738,6 +1738,14 @@ fn spawn_managed_process_inner(
 
     let working_dir = exe_path.parent().map(Path::to_path_buf);
     let mut cmd = build_command(&exe_path, &args, working_dir.as_deref());
+    let is_lab_isolated = extra_env
+        .iter()
+        .any(|(k, v)| k.eq_ignore_ascii_case("LARP_NO_MODS") && v.trim() == "1");
+    if is_lab_isolated {
+        for key in crate::config::PORTWATCH_LAB_STRIPPED_ENV_KEYS {
+            cmd.env_remove(key);
+        }
+    }
     let shots_dir = crate::screenshots::screenshots_dir(&crate::config::victory_home_dir());
     let _ = std::fs::create_dir_all(&shots_dir);
     if !extra_env

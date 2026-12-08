@@ -247,6 +247,12 @@ pub struct LauncherConfig {
     /// Shader heap size in MiB applied via `nv-profile` (`1024` or `2048`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nv_shader_heap_applied_mb: Option<u32>,
+    /// Non-destructive snapshot of the user's active profile ID and custom launch settings saved
+    /// when switching into a PortWatch Lab profile so switching back restores them verbatim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_lab_profile_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_lab_settings: Option<LaunchSettings>,
 }
 
 /// Records a Play launch on `minivi_version` and automatically marks `last_warmed_minivi_version`
@@ -318,6 +324,8 @@ impl Default for LauncherConfig {
             hide_prerelease_warning: false,
             nv_shader_heap_applied_exe: None,
             nv_shader_heap_applied_mb: None,
+            pre_lab_profile_id: None,
+            pre_lab_settings: None,
         }
     }
 }
@@ -803,6 +811,55 @@ pub fn update_custom_profile_in_config(
     let final_name = profile.name.clone();
     cfg.active_profile_id = profile.id.clone();
     Ok(final_name)
+}
+
+/// Switches the active profile in `cfg` with non-destructive PortWatch Lab isolation:
+/// - Entering a PortWatch Lab profile (`portwatch-lab` / `portwatch-lab-rt`) from a non-Lab
+///   profile snapshots the user's current `active_profile_id` and `launch_settings` (never
+///   mutating or deleting saved custom profiles or `mods\`).
+/// - Switching between PortWatch Lab profiles preserves the unlocked `fullscreen` preference and
+///   retains the original pre-Lab snapshot.
+/// - Switching back from a PortWatch Lab profile to the previous profile immediately restores the
+///   snapshotted settings verbatim (and switching to any other custom profile restores that
+///   profile's untouched saved settings).
+pub fn select_profile_in_config(
+    cfg: &mut LauncherConfig,
+    profile_id: &str,
+) -> std::result::Result<(), String> {
+    let prev_id = cfg.active_profile_id.clone();
+    let prev_fullscreen = cfg.launch_settings.fullscreen;
+    let was_lab = crate::hardware::is_portwatch_lab_profile(&prev_id);
+
+    let mut found = cfg
+        .profiles
+        .iter()
+        .find(|p| p.id == profile_id)
+        .cloned()
+        .ok_or_else(|| "Profile not found".to_owned())?;
+    let target_is_lab = crate::hardware::is_portwatch_lab_profile(&found.id);
+
+    if !was_lab && target_is_lab {
+        cfg.pre_lab_profile_id = Some(prev_id);
+        cfg.pre_lab_settings = Some(cfg.launch_settings.clone());
+    } else if was_lab && target_is_lab {
+        found.settings.fullscreen = prev_fullscreen;
+    }
+
+    if !target_is_lab {
+        let restored = if cfg.pre_lab_profile_id.as_deref() == Some(found.id.as_str()) {
+            cfg.pre_lab_settings.take()
+        } else {
+            cfg.pre_lab_settings = None;
+            None
+        };
+        cfg.pre_lab_profile_id = None;
+        cfg.active_profile_id = found.id;
+        cfg.launch_settings = restored.unwrap_or(found.settings);
+    } else {
+        cfg.active_profile_id = found.id;
+        cfg.launch_settings = found.settings;
+    }
+    Ok(())
 }
 
 /// Ensures built-in profiles (such as `portwatch-lab`) exist in `cfg.profiles` for both fresh
@@ -1785,6 +1842,112 @@ pub fn series_s_res_to_v2_preset(series_s_res: &str) -> &'static str {
         "900" | "900p" => "900p",
         _ => "720p",
     }
+}
+
+/// Process environment variables explicitly removed when launching a clean-room PortWatch Lab
+/// run so neither custom launcher switches nor host OS environment variables can pollute results.
+pub const PORTWATCH_LAB_STRIPPED_ENV_KEYS: &[&str] = &[
+    "LARP_STREAM_BUDGET",
+    "VICTORY_STREAM_BUDGET",
+    "MINIVI_STREAM_BUDGET",
+    "LARP_MFG_UNLOCKER",
+    "VICTORY_MFG_UNLOCKER",
+    "MINIVI_MFG_UNLOCKER",
+    "LARP_MFG_UNLOCKER_DLL",
+    "VICTORY_MFG_UNLOCKER_DLL",
+    "MINIVI_MFG_UNLOCKER_DLL",
+    "LARP_LOAD_DLLS",
+    "VICTORY_LOAD_DLLS",
+    "MINIVI_LOAD_DLLS",
+    "LARP_HOST_NAME",
+    "VICTORY_HOST_NAME",
+    "MINIVI_HOST_NAME",
+];
+
+/// Builds strictly locked vanilla PortWatch Lab launch settings without mutating the user's saved
+/// configuration. Strips all custom env overrides (`extra_vars`), `--stream-budget` overrides, and
+/// non-Lab switches while preserving safe non-benchmark UX preferences (`fullscreen`,
+/// `mouse_keyboard`, `gpu_adapter`, `cache_dir`, `data_dir`, `auto_preload_first_run`,
+/// `auto_capture_presentmon`, `preload_before_launch`).
+pub fn build_portwatch_lab_isolated_settings(
+    hw: &crate::hardware::HardwareInfo,
+    active_profile_id: &str,
+    current: &LaunchSettings,
+    minivi_version: Option<&str>,
+) -> LaunchSettings {
+    let mut locked = if active_profile_id == crate::hardware::PORTWATCH_LAB_RT_PROFILE_ID {
+        crate::hardware::portwatch_lab_rt_settings_for_version(hw, minivi_version)
+    } else {
+        crate::hardware::portwatch_lab_settings(hw)
+    };
+    // Strictly vanilla PortWatch Lab flags: never pass custom stream budgets or custom switches.
+    locked.stream_budget_mb = None;
+    locked.extra_vars = Vec::new();
+    locked.hdr = false;
+    locked.skip_intro = false;
+    locked.dred_mode = "off".to_owned();
+    locked.log_level = "info".to_owned();
+    locked.preload_threads = "auto".to_owned();
+    locked.frame_gen = "off".to_owned();
+    locked.frame_gen_type = "auto".to_owned();
+    locked.frame_gen_ready = false;
+    locked.fps_limit = 1000;
+    locked.stats_overlay = true;
+
+    // Preserve safe non-benchmark UX preferences.
+    locked.fullscreen = current.fullscreen;
+    locked.mouse_keyboard = current.mouse_keyboard;
+    locked.gpu_adapter = current.gpu_adapter.clone();
+    locked.cache_dir = current.cache_dir.clone();
+    locked.data_dir = current.data_dir.clone();
+    locked.auto_preload_first_run = current.auto_preload_first_run;
+    locked.auto_capture_presentmon = current.auto_capture_presentmon;
+    locked.preload_before_launch = current.preload_before_launch;
+    locked
+}
+
+/// Applies clean-room PortWatch Lab isolation to CLI args and child process environment:
+/// - Strips `--stream-budget <val>` and any `--set <KEY>=<VAL>` / env entry for mod or custom
+///   override keys (`PORTWATCH_LAB_STRIPPED_ENV_KEYS`).
+/// - Injects `LARP_NO_MODS=1` in both `--set` args and child process env so `mods\` and
+///   `victory_on_title_mapped` hooks are bypassed cleanly without touching files on disk.
+pub fn apply_portwatch_lab_isolation(args: &mut Vec<String>, env: &mut Vec<(String, String)>) {
+    let is_stripped_key = |key: &str| {
+        let trimmed = key.trim();
+        trimmed.eq_ignore_ascii_case("LARP_NO_MODS")
+            || PORTWATCH_LAB_STRIPPED_ENV_KEYS
+                .iter()
+                .any(|k| k.eq_ignore_ascii_case(trimmed))
+    };
+
+    let mut clean_args: Vec<String> = Vec::with_capacity(args.len() + 2);
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--stream-budget" {
+            i += if i + 1 < args.len() { 2 } else { 1 };
+            continue;
+        }
+        if args[i] == "--set" && i + 1 < args.len() {
+            if let Some((k, _)) = args[i + 1].split_once('=') {
+                if is_stripped_key(k) {
+                    i += 2;
+                    continue;
+                }
+            }
+            clean_args.push(args[i].clone());
+            clean_args.push(args[i + 1].clone());
+            i += 2;
+            continue;
+        }
+        clean_args.push(args[i].clone());
+        i += 1;
+    }
+    clean_args.push("--set".to_owned());
+    clean_args.push("LARP_NO_MODS=1".to_owned());
+    *args = clean_args;
+
+    env.retain(|(k, _)| !is_stripped_key(k));
+    env.push(("LARP_NO_MODS".to_owned(), "1".to_owned()));
 }
 
 /// Translates `LaunchSettings` into exact `MiniVI.exe play` CLI arguments.
@@ -3172,5 +3335,195 @@ mod tests {
         // 5. Deleting backup removes only that folder
         delete_save_backup(&home, &b1.id).unwrap();
         assert!(!Path::new(&b1.path).exists());
+    }
+
+    #[test]
+    fn portwatch_lab_profile_switch_preserves_and_restores_custom_settings() {
+        let mut cfg = LauncherConfig::default();
+        cfg.launch_settings.resolution = "native".to_owned();
+        cfg.launch_settings.stream_budget_mb = Some(2000);
+        cfg.launch_settings.extra_vars = vec![
+            EnvOverride {
+                key: "LARP_MFG_UNLOCKER".to_owned(),
+                value: "1".to_owned(),
+                enabled: true,
+            },
+            EnvOverride {
+                key: "LARP_HOST_NAME".to_owned(),
+                value: "host.exe".to_owned(),
+                enabled: true,
+            },
+        ];
+        cfg.profiles.push(LaunchProfile {
+            id: "portwatch-lab".to_owned(),
+            name: "PortWatch Lab Report".to_owned(),
+            description: "Lab".to_owned(),
+            settings: LaunchSettings {
+                resolution: "4k".to_owned(),
+                ray_tracing: false,
+                ray_tracing_mode: "off".to_owned(),
+                fullscreen: true,
+                ..LaunchSettings::default()
+            },
+        });
+        cfg.profiles.push(LaunchProfile {
+            id: "portwatch-lab-rt".to_owned(),
+            name: "PortWatch Lab Report (RT On)".to_owned(),
+            description: "Lab RT".to_owned(),
+            settings: LaunchSettings {
+                resolution: "4k".to_owned(),
+                ray_tracing: true,
+                ray_tracing_mode: "hw".to_owned(),
+                fullscreen: true,
+                ..LaunchSettings::default()
+            },
+        });
+
+        // Switch from customized `default` -> `portwatch-lab` -> `portwatch-lab-rt` -> back to `default`
+        select_profile_in_config(&mut cfg, "portwatch-lab").unwrap();
+        assert_eq!(cfg.active_profile_id, "portwatch-lab");
+        assert!(cfg.launch_settings.extra_vars.is_empty());
+        assert_eq!(cfg.pre_lab_profile_id.as_deref(), Some("default"));
+
+        // Toggle fullscreen in Lab, then switch to RT Lab
+        cfg.launch_settings.fullscreen = false;
+        select_profile_in_config(&mut cfg, "portwatch-lab-rt").unwrap();
+        assert_eq!(cfg.active_profile_id, "portwatch-lab-rt");
+        assert!(!cfg.launch_settings.fullscreen);
+        assert_eq!(cfg.pre_lab_profile_id.as_deref(), Some("default"));
+
+        // Switch back to `default`: custom settings & extra_vars must be restored verbatim!
+        select_profile_in_config(&mut cfg, "default").unwrap();
+        assert_eq!(cfg.active_profile_id, "default");
+        assert!(cfg.pre_lab_profile_id.is_none());
+        assert!(cfg.pre_lab_settings.is_none());
+        assert_eq!(cfg.launch_settings.resolution, "native");
+        assert_eq!(cfg.launch_settings.stream_budget_mb, Some(2000));
+        assert_eq!(cfg.launch_settings.extra_vars.len(), 2);
+        assert_eq!(cfg.launch_settings.extra_vars[0].key, "LARP_MFG_UNLOCKER");
+    }
+
+    #[test]
+    fn portwatch_lab_isolation_locks_vanilla_flags_strips_overrides_and_sets_no_mods() {
+        let dir = tempfile::tempdir().unwrap();
+        let gpu = crate::hardware::GpuAdapterInfo {
+            name: "NVIDIA GeForce RTX 4070".to_owned(),
+            vendor: crate::hardware::GpuVendor::Nvidia,
+            vendor_id: 0x10DE,
+            device_id: 0x2786,
+            vram_mb: 12288,
+            vram_gb_label: "12 GB".to_owned(),
+            shared_memory_mb: 16384,
+            vram_tier: crate::hardware::VramTier::Mid10To12Gb,
+            supports_dlss: true,
+            supports_dlss_fg: true,
+            older_rtx: false,
+            supports_dxr11: true,
+            supports_mesh_shaders: true,
+        };
+        let hw = crate::hardware::HardwareInfo {
+            gpu: gpu.clone(),
+            all_gpus: vec![gpu],
+            system_ram_mb: 32768,
+            system_ram_gb_label: "32 GB".to_owned(),
+            os_name: "Windows 11".to_owned(),
+            os_build: 22631,
+            is_windows_10: false,
+            cpu_logical_cores: 16,
+            cpu_name: "Test CPU".to_owned(),
+            gpu_driver: Some("572.16".to_owned()),
+        };
+
+        let mut custom = LaunchSettings::default();
+        custom.console_profile = "series-s".to_owned();
+        custom.resolution = "1080".to_owned();
+        custom.frame_gen = "4x".to_owned();
+        custom.fps_limit = 60;
+        custom.dred_mode = "full".to_owned();
+        custom.hdr = true;
+        custom.fullscreen = false;
+        custom.mouse_keyboard = true;
+        custom.stream_budget_mb = Some(1600);
+        custom.extra_vars = vec![
+            EnvOverride {
+                key: "LARP_STREAM_BUDGET".to_owned(),
+                value: "1800".to_owned(),
+                enabled: true,
+            },
+            EnvOverride {
+                key: "LARP_MFG_UNLOCKER".to_owned(),
+                value: "1".to_owned(),
+                enabled: true,
+            },
+            EnvOverride {
+                key: "LARP_MFG_UNLOCKER_DLL".to_owned(),
+                value: "C:\\mods\\winmm.dll".to_owned(),
+                enabled: true,
+            },
+            EnvOverride {
+                key: "LARP_LOAD_DLLS".to_owned(),
+                value: "a.dll".to_owned(),
+                enabled: true,
+            },
+            EnvOverride {
+                key: "VICTORY_LOAD_DLLS".to_owned(),
+                value: "b.dll".to_owned(),
+                enabled: true,
+            },
+            EnvOverride {
+                key: "LARP_HOST_NAME".to_owned(),
+                value: "host.exe".to_owned(),
+                enabled: true,
+            },
+            EnvOverride {
+                key: "LARP_CUSTOM_SWITCH".to_owned(),
+                value: "99".to_owned(),
+                enabled: true,
+            },
+        ];
+
+        let isolated = build_portwatch_lab_isolated_settings(
+            &hw,
+            crate::hardware::PORTWATCH_LAB_PROFILE_ID,
+            &custom,
+            Some("v2.1.0"),
+        );
+        assert_eq!(isolated.console_profile, "series-x");
+        assert_eq!(isolated.resolution, "4k");
+        assert_eq!(isolated.frame_gen, "off");
+        assert_eq!(isolated.fps_limit, 1000);
+        assert_eq!(isolated.dred_mode, "off");
+        assert!(!isolated.hdr);
+        assert!(!isolated.fullscreen); // safe UX pref preserved
+        assert!(isolated.mouse_keyboard); // safe UX pref preserved
+        assert_eq!(isolated.stream_budget_mb, None);
+        assert!(isolated.extra_vars.is_empty());
+
+        let mut args = build_play_args_for_build(
+            Path::new(r"C:\Game\Title.exe"),
+            &isolated,
+            "VICTORY_",
+            true,
+        );
+        let mut env = build_play_env(dir.path(), &isolated);
+        env.push(("LARP_MFG_UNLOCKER".to_owned(), "1".to_owned()));
+        env.push(("LARP_STREAM_BUDGET".to_owned(), "1600".to_owned()));
+
+        apply_portwatch_lab_isolation(&mut args, &mut env);
+
+        assert!(args.iter().any(|a| a == "LARP_NO_MODS=1"));
+        assert!(env.iter().any(|(k, v)| k == "LARP_NO_MODS" && v == "1"));
+        assert!(!args.iter().any(|a| a == "--stream-budget"));
+        for forbidden in PORTWATCH_LAB_STRIPPED_ENV_KEYS {
+            assert!(
+                !args.iter().any(|a| a.to_ascii_uppercase().starts_with(&format!("{forbidden}="))),
+                "args should not contain {forbidden}"
+            );
+            assert!(
+                !env.iter().any(|(k, _)| k.eq_ignore_ascii_case(forbidden)),
+                "env should not contain {forbidden}"
+            );
+        }
+        assert!(!args.iter().any(|a| a.contains("LARP_CUSTOM_SWITCH")));
     }
 }

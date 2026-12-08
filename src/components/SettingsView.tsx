@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ChevronDown, ChevronRight, FolderOpen, RotateCcw, Save, Trash2, Upload } from "lucide-react";
+import { AlertTriangle, ChevronDown, ChevronRight, FolderOpen, Puzzle, RefreshCw, RotateCcw, Save, Trash2, Upload } from "lucide-react";
 
 import type {
   EnvOverride,
@@ -7,6 +7,7 @@ import type {
   HardwareRecommendation,
   LaunchProfile,
   LaunchSettings,
+  ModsState,
   PresentMonStatus,
   SaveBackupInfo,
   SaveFolderInfo,
@@ -32,6 +33,12 @@ interface SettingsViewProps {
   onImportSaveFolder: () => void;
   onDeleteSaveBackup: (backupId: string) => void;
   onOpenSavesFolder: () => void;
+  modsState?: ModsState | null;
+  modsBusy?: boolean;
+  onRefreshMods?: () => void;
+  onOpenModsFolder?: () => void;
+  onToggleMod?: (path: string, enabled: boolean) => void;
+  onToggleWinmmProxy?: (enabled: boolean) => void;
   defaultCacheDir: string;
   defaultDataDir: string;
   autoUpdateLauncher: boolean;
@@ -187,6 +194,12 @@ export function SettingsView({
   onImportSaveFolder,
   onDeleteSaveBackup,
   onOpenSavesFolder,
+  modsState = null,
+  modsBusy = false,
+  onRefreshMods,
+  onOpenModsFolder,
+  onToggleMod,
+  onToggleWinmmProxy,
   defaultCacheDir,
   defaultDataDir,
   autoUpdateLauncher,
@@ -322,9 +335,67 @@ export function SettingsView({
 
   const supportsDxr11 = Boolean(hardware.gpu.supports_dxr11);
 
+  const isPortWatchLab =
+    activeProfileId === "portwatch-lab" || activeProfileId === "portwatch-lab-rt";
+
   const cliPreview = (() => {
     const exeLabel = isV2Build ? "MiniXS.exe" : "MiniVI.exe";
     const parts = [`${exeLabel} play <TITLE_EXE>`];
+    if (isPortWatchLab) {
+      parts.push("--res", "4k");
+      parts.push("--dlss", hardware.gpu.supports_dlss ? "quality" : "off");
+      parts.push("--fg-type", "auto");
+      parts.push("--fps", "1000");
+      if (settings.preload_before_launch) parts.push("--preload");
+      if (!hardware.gpu.supports_dlss) {
+        parts.push(
+          isV2Build ? `--set ${prefix}UPSCALER=6 --set LARP_UPSCALER=fsr` : `--set ${prefix}UPSCALER=6`
+        );
+      }
+      if (activeProfileId === "portwatch-lab-rt") {
+        parts.push(
+          isV2Build
+            ? `--set ${prefix}HW_RT=1 --set LARP_HW_RT=1`
+            : `--set ${prefix}HW_RT=1 --set ${prefix}RAYS=1`
+        );
+      } else {
+        parts.push(isV2Build ? `--set ${prefix}HW_RT=0 --set LARP_HW_RT=0` : `--set ${prefix}HW_RT=0`);
+      }
+      if (settings.fullscreen) {
+        parts.push(
+          isV2Build
+            ? `--set ${prefix}FULLSCREEN=1 --set LARP_DISPLAY_MODE=borderless`
+            : `--set ${prefix}FULLSCREEN=1`
+        );
+      }
+      parts.push(
+        isV2Build
+          ? `--set ${prefix}OVERLAY=1 --set LARP_PERF_OVERLAY=1`
+          : `--set ${prefix}OVERLAY=1`
+      );
+      if (settings.gpu_adapter) {
+        parts.push(
+          isV2Build
+            ? `--set ${prefix}ADAPTER="${settings.gpu_adapter}" --set LARP_ADAPTER="${settings.gpu_adapter}"`
+            : `--set ${prefix}ADAPTER="${settings.gpu_adapter}"`
+        );
+      }
+      if (isV2Build && settings.mouse_keyboard) {
+        parts.push("--set LARP_CONTROLS=mnk --set LARP_PROMPTS=keys");
+      }
+      if (settings.cache_dir) {
+        parts.push(
+          `--set VICTORY_CACHE_DIR="${settings.cache_dir}" --set LARP_CACHE_DIR="${settings.cache_dir}"`
+        );
+      }
+      if (settings.data_dir) {
+        parts.push(
+          `--set VICTORY_DATA_DIR="${settings.data_dir}" --set LARP_DATA_DIR="${settings.data_dir}"`
+        );
+      }
+      parts.push("--set LARP_NO_MODS=1");
+      return parts.join(" ");
+    }
     if (settings.console_profile === "series-s") {
       parts.push("--series-s");
       if (isV2Build && settings.series_s_res !== "native") {
@@ -453,8 +524,6 @@ export function SettingsView({
   const isCustomProfile = !isBuiltinProfile(activeProfileId);
   const customProfiles = profiles.filter((p) => !isBuiltinProfile(p.id));
   const activeProfile = profiles.find((p) => p.id === activeProfileId) ?? null;
-  const isPortWatchLab =
-    activeProfileId === "portwatch-lab" || activeProfileId === "portwatch-lab-rt";
   const isPortWatchRt = activeProfileId === "portwatch-lab-rt";
   const settingsDifferFromActiveProfile = activeProfile
     ? isPortWatchLab
@@ -707,17 +776,16 @@ export function SettingsView({
             )}
           </div>
           <span style={{ color: "var(--text-secondary)", fontSize: 12 }}>
-            Locked to 1440p &rarr; 4K · Quality Upscaler (DLSS/FSR Quality) · Frame Generation Off · F3 FPS Overlay On · Uncapped FPS · DRED Off · No driver upscaling (RSR/NIS).
-            {isPortWatchRt && settings.stream_budget_mb ? (
-              <>
-                {" "}
-                Active 8 GB VRAM stream budget: <span className="mono">--stream-budget {settings.stream_budget_mb}</span>.
-              </>
-            ) : null}{" "}
-            Windowed or Borderless Fullscreen can be toggled freely below (ideal for 21:9 / 32:9 ultrawide monitors). Select Software RT or Hardware RT (DXR 1.1) below if submitting a Series X RT test.
+            Locked to vanilla 1440p &rarr; 4K · Quality Upscaler (DLSS/FSR Quality) · Frame Generation Off · F3 FPS Overlay On · Uncapped FPS · DRED Off · No custom flags or driver upscaling (RSR/NIS).{" "}
+            Windowed or Borderless Fullscreen can be toggled freely below (ideal for 21:9 / 32:9 ultrawide monitors).
+          </span>
+          <span style={{ color: "var(--text-primary)", fontSize: 12 }}>
+            Custom settings &amp; mods are temporarily bypassed for clean Lab reports (
+            <span className="mono">LARP_NO_MODS=1</span>) and automatically restored when you switch
+            profiles.
           </span>
           <span style={{ color: "var(--text-muted)", fontSize: 11.5 }}>
-            On a 1440p or 1080p display, enable NVIDIA DSR (2.25× DL / 4.00×) or AMD VSR and set Windows Display resolution to 3840×2160, then press F12 in-world for a 3840×2160 screenshot for #evidence.
+            On a 1440p or 1080p display, MiniXS v2.1.0-rc.2+ captures true 3840&times;2160 backbuffer screenshots natively on F12 into your Screenshots folder.
           </span>
         </div>
       )}
@@ -1375,6 +1443,215 @@ export function SettingsView({
               )}
             </div>
           </div>
+        </div>
+      </section>
+
+      {/* Mods (MiniXS v2.1.0+ built-in mods\ loader) */}
+      <section className="section-block">
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 8, flexWrap: "wrap" }}>
+          <h2 className="section-heading" style={{ margin: 0, display: "inline-flex", alignItems: "center", gap: 7 }}>
+            <Puzzle size={14} strokeWidth={2} />
+            <span>Mods (MiniXS v2.1.0+)</span>
+          </h2>
+          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            {onRefreshMods && (
+              <button
+                type="button"
+                className="btn"
+                style={{ height: 27, padding: "0 10px", fontSize: 11.5 }}
+                disabled={modsBusy}
+                onClick={onRefreshMods}
+                title="Rescan mods folders"
+              >
+                <RefreshCw size={12} />
+                <span>Refresh</span>
+              </button>
+            )}
+            {onOpenModsFolder && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ height: 27, padding: "0 11px", fontSize: 11.5 }}
+                onClick={onOpenModsFolder}
+              >
+                <FolderOpen size={12} />
+                <span>Open Mods Folder</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="flat-list">
+          <div className="flat-row" style={{ alignItems: "flex-start" }}>
+            <div className="flat-row-main">
+              <span className="flat-row-title">Built-In Native Mod Loader</span>
+              <span className="flat-row-sub">
+                MiniXS v2.1.0+ natively loads <span className="mono">.dll</span> /{" "}
+                <span className="mono">.asi</span> mods from <span className="mono">mods\</span>{" "}
+                and invokes <span className="mono">victory_on_title_mapped</span> hooks (e.g., VISE
+                / SHVI). Toggles safely rename files (
+                <span className="mono">.dll &harr; .dll.disabled</span> /{" "}
+                <span className="mono">.asi &harr; .asi.disabled</span>) and never delete them.
+              </span>
+              {modsState?.active_mods_dir && (
+                <span className="flat-row-sub mono" style={{ marginTop: 3 }}>
+                  {modsState.active_mods_dir}
+                </span>
+              )}
+            </div>
+          </div>
+
+          {isPortWatchLab && (
+            <div className="flat-row" style={{ background: "rgba(59, 130, 246, 0.06)" }}>
+              <div className="flat-row-main">
+                <span className="flat-row-title" style={{ color: "var(--accent)" }}>
+                  Temporarily Bypassed During PortWatch Lab Mode
+                </span>
+                <span className="flat-row-sub">
+                  Custom settings &amp; mods are temporarily bypassed for clean Lab reports (
+                  <span className="mono">LARP_NO_MODS=1</span>) and automatically restored when you
+                  switch profiles. Your files in <span className="mono">mods\</span> are never
+                  modified or deleted.
+                </span>
+              </div>
+            </div>
+          )}
+
+          {modsState?.winmm_proxy_path && (
+            <div className="flat-row" style={{ alignItems: "flex-start", background: "rgba(245, 158, 11, 0.08)" }}>
+              <div className="flat-row-main">
+                <span className="flat-row-title" style={{ display: "inline-flex", alignItems: "center", gap: 6, color: "var(--warn)" }}>
+                  <AlertTriangle size={13} />
+                  <span>winmm.dll Proxy Detected Beside MiniXS.exe</span>
+                </span>
+                <span className="flat-row-sub">
+                  Windows loads a <span className="mono">winmm.dll</span> beside{" "}
+                  <span className="mono">MiniXS.exe</span> even when{" "}
+                  <span className="mono">LARP_NO_MODS=1</span> is active, so clean PortWatch Lab
+                  runs are blocked until it is disabled or moved.
+                </span>
+                <span className="flat-row-sub mono" style={{ marginTop: 2 }}>
+                  {modsState.winmm_proxy_path}
+                </span>
+              </div>
+              {onToggleWinmmProxy && (
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ height: 27, padding: "0 10px", fontSize: 11.5, flexShrink: 0 }}
+                  disabled={modsBusy}
+                  onClick={() => onToggleWinmmProxy(false)}
+                >
+                  Disable winmm.dll
+                </button>
+              )}
+            </div>
+          )}
+
+          {!modsState?.winmm_proxy_path && modsState?.winmm_proxy_disabled_path && (
+            <div className="flat-row" style={{ alignItems: "flex-start" }}>
+              <div className="flat-row-main">
+                <span className="flat-row-title">winmm.dll Proxy Currently Disabled</span>
+                <span className="flat-row-sub">
+                  Safely renamed to <span className="mono">winmm.dll.disabled</span> beside{" "}
+                  <span className="mono">MiniXS.exe</span> (clean for PortWatch Lab runs).
+                </span>
+              </div>
+              {onToggleWinmmProxy && (
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ height: 27, padding: "0 10px", fontSize: 11.5, flexShrink: 0 }}
+                  disabled={modsBusy}
+                  onClick={() => onToggleWinmmProxy(true)}
+                >
+                  Re-enable winmm.dll
+                </button>
+              )}
+            </div>
+          )}
+
+          {!modsState || modsState.mods.length === 0 ? (
+            <div className="flat-row">
+              <div className="flat-row-main">
+                <span className="flat-row-sub">
+                  No <span className="mono">.dll</span> or <span className="mono">.asi</span> mods
+                  found yet. Click <strong>Open Mods Folder</strong> and drop mod files into{" "}
+                  <span className="mono">mods\</span>.
+                </span>
+              </div>
+            </div>
+          ) : (
+            modsState.mods.map((mod) => {
+              const sizeKb = Math.max(1, Math.round(mod.size_bytes / 1024));
+              const sizeLabel =
+                sizeKb >= 1024 ? `${(sizeKb / 1024).toFixed(1)} MB` : `${sizeKb} KB`;
+              const sourceLabel =
+                mod.source === "build"
+                  ? "Active Build\\mods"
+                  : mod.source === "parent"
+                  ? "Builds\\mods"
+                  : "Global mods\\";
+              return (
+                <div key={mod.id} className="flat-row">
+                  <div className="flat-row-main">
+                    <span
+                      className="flat-row-title"
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 7,
+                        opacity: mod.enabled ? 1 : 0.65,
+                      }}
+                    >
+                      <span>{mod.display_name}</span>
+                      <span
+                        className="mono"
+                        style={{
+                          fontSize: 10,
+                          padding: "1px 6px",
+                          borderRadius: 4,
+                          border: "1px solid var(--border-subtle)",
+                          color: mod.enabled ? "var(--text-secondary)" : "var(--text-muted)",
+                          textTransform: "uppercase",
+                        }}
+                      >
+                        .{mod.ext}
+                      </span>
+                      {!mod.enabled && (
+                        <span style={{ fontSize: 10.5, color: "var(--text-muted)", fontWeight: 500 }}>
+                          Disabled
+                        </span>
+                      )}
+                    </span>
+                    <span className="flat-row-sub mono">
+                      {mod.file_name} · {sizeLabel} · {sourceLabel}
+                    </span>
+                  </div>
+                  {onToggleMod && (
+                    <label
+                      className="switch"
+                      title={
+                        mod.enabled
+                          ? `Disable ${mod.display_name} (rename to ${mod.file_name}.disabled)`
+                          : `Enable ${mod.display_name}`
+                      }
+                    >
+                      <input
+                        type="checkbox"
+                        checked={mod.enabled}
+                        disabled={modsBusy}
+                        onChange={(e) => onToggleMod(mod.path, e.target.checked)}
+                      />
+                      <span className="switch-track">
+                        <span className="switch-thumb" />
+                      </span>
+                    </label>
+                  )}
+                </div>
+              );
+            })
+          )}
         </div>
       </section>
 

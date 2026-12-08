@@ -34,6 +34,7 @@ import type {
   LauncherUpdateInfo,
   LauncherUpdateProgress,
   MiniViReleaseInfo,
+  ModsState,
   NavTab,
   PreflightReport,
   PreloadProgressPayload,
@@ -97,6 +98,9 @@ interface PlayViewProps {
   isVerifiedTester: boolean;
   onApplyForTester: () => void;
   onSetHidePrereleaseWarning?: (hide: boolean) => void;
+  modsState?: ModsState | null;
+  modsBusy?: boolean;
+  onDisableWinmmProxy?: () => void;
 }
 
 const PORTWATCH_LAB_URL = "https://portwatch-vi.xyz/lab/";
@@ -240,6 +244,9 @@ export function PlayView({
   isVerifiedTester,
   onApplyForTester: _onApplyForTester,
   onSetHidePrereleaseWarning,
+  modsState = null,
+  modsBusy = false,
+  onDisableWinmmProxy,
 }: PlayViewProps) {
   const [paneMode, setPaneMode] = useState<"releases" | "source">("releases");
   const releasesPaneRef = useRef<HTMLElement | null>(null);
@@ -1327,6 +1334,71 @@ export function PlayView({
                 </button>
               </div>
             </div>
+          </div>
+        )}
+
+      {!isBusy &&
+        (config.active_profile_id === "portwatch-lab" ||
+          config.active_profile_id === "portwatch-lab-rt") && (
+          <div style={{ padding: "10px 24px 0", display: "flex", flexDirection: "column", gap: 8 }}>
+            <div
+              className="notice-strip"
+              role="status"
+              aria-label="PortWatch Lab clean-room isolation"
+              style={{ justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}
+            >
+              <div style={{ display: "flex", alignItems: "flex-start", gap: 8, flex: 1, minWidth: 260 }}>
+                <FlaskConical
+                  size={15}
+                  strokeWidth={1.9}
+                  style={{ color: "var(--accent)", flexShrink: 0, marginTop: 1 }}
+                />
+                <span style={{ fontSize: 12, color: "var(--text-secondary)", lineHeight: 1.45 }}>
+                  <strong style={{ color: "var(--text-primary)" }}>
+                    PortWatch Lab Isolation Active:
+                  </strong>{" "}
+                  Custom settings &amp; mods are temporarily bypassed for clean Lab reports (
+                  <span className="mono">LARP_NO_MODS=1</span>) and automatically restored when you
+                  switch profiles.
+                </span>
+              </div>
+            </div>
+
+            {modsState?.winmm_proxy_path && (
+              <div
+                className="notice-strip warn"
+                role="alert"
+                aria-label="winmm.dll proxy blocks PortWatch Lab run"
+                style={{ justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}
+              >
+                <div style={{ display: "flex", alignItems: "flex-start", gap: 8, flex: 1, minWidth: 260 }}>
+                  <AlertTriangle
+                    size={15}
+                    strokeWidth={1.9}
+                    style={{ color: "var(--warn)", flexShrink: 0, marginTop: 1 }}
+                  />
+                  <span style={{ fontSize: 12, color: "var(--text-secondary)", lineHeight: 1.45 }}>
+                    <strong style={{ color: "var(--text-primary)" }}>
+                      winmm.dll proxy detected beside MiniXS.exe:
+                    </strong>{" "}
+                    Windows loads <span className="mono">winmm.dll</span> even with{" "}
+                    <span className="mono">LARP_NO_MODS=1</span>, so clean PortWatch Lab launches
+                    are blocked until it is disabled or moved.
+                  </span>
+                </div>
+                {onDisableWinmmProxy && (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    style={{ height: 27, padding: "0 11px", fontSize: 11.5, flexShrink: 0 }}
+                    disabled={modsBusy}
+                    onClick={onDisableWinmmProxy}
+                  >
+                    {modsBusy ? "Disabling..." : "Disable winmm.dll (Safe Rename)"}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         )}
 

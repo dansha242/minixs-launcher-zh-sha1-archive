@@ -2,6 +2,7 @@ pub mod config;
 pub mod hardware;
 pub mod lab_runs;
 pub mod logs;
+pub mod mods;
 pub mod preflight;
 pub mod presentmon;
 pub mod report;
@@ -21,18 +22,19 @@ use tauri_plugin_opener::OpenerExt;
 use tokio::sync::Mutex;
 
 use crate::config::{
-    apply_launch_settings_to_config, build_play_args_for_build, build_play_env,
-    config_file_path, create_save_backup as create_save_backup_files, default_cache_dir,
-    default_data_dir, delete_save_backup as delete_save_backup_files, discover_save_folders,
-    effective_env_prefix, ensure_builtin_profiles, import_save_folder as import_save_folder_files,
-    is_builtin_profile_id, is_minivi_v2_version, is_shader_cache_cold_for_build,
+    apply_launch_settings_to_config, apply_portwatch_lab_isolation, build_play_args_for_build,
+    build_play_env, build_portwatch_lab_isolated_settings, config_file_path,
+    create_save_backup as create_save_backup_files, default_cache_dir, default_data_dir,
+    delete_save_backup as delete_save_backup_files, discover_save_folders, effective_env_prefix,
+    ensure_builtin_profiles, import_save_folder as import_save_folder_files, is_builtin_profile_id,
+    is_minivi_v2_version, is_shader_cache_cold_for_build,
     list_save_backups as list_save_backup_entries, load_config_from, migrate_config_rt_modes,
     normalize_perf_log_share_mode, reconcile_builtin_profiles, record_minivi_version_launch,
     resolve_data_dir, restore_save_backup as restore_save_backup_files, sanitize_extra_vars,
-    save_config_to, sync_victory_menu_file, update_custom_profile_in_config,
-    validate_game_dir_path, validate_game_dir_structure, validate_game_exe_path,
-    version_supports_hw_rt, victory_home_dir, InstalledBuild, LaunchProfile, LaunchSettings,
-    LauncherConfig, SaveBackupInfo, SaveFolderInfo,
+    save_config_to, select_profile_in_config, sync_victory_menu_file,
+    update_custom_profile_in_config, validate_game_dir_path, validate_game_dir_structure,
+    validate_game_exe_path, version_supports_hw_rt, victory_home_dir, InstalledBuild,
+    LaunchProfile, LaunchSettings, LauncherConfig, SaveBackupInfo, SaveFolderInfo,
 };
 use crate::hardware::{
     apply_v2_default_rt_on_build_switch, classify_preset_slug, classify_rt_mode, detect_hardware,
@@ -391,6 +393,65 @@ async fn open_saves_folder(state: State<'_, AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn list_mods(state: State<'_, AppState>) -> Result<crate::mods::ModsState, String> {
+    let cfg = state.config.lock().await.clone();
+    let build_exe = cfg.active_build().map(|b| PathBuf::from(&b.exe_path));
+    let global_dir = crate::mods::global_mods_dir();
+    Ok(crate::mods::list_mods_in_dirs(
+        &global_dir,
+        build_exe.as_deref(),
+    ))
+}
+
+#[tauri::command]
+async fn open_mods_folder() -> Result<String, String> {
+    let dir = crate::mods::global_mods_dir();
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("Could not create mods folder {}: {e}", dir.display()))?;
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
+    }
+    Ok(dir.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+async fn toggle_mod(
+    path: String,
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<crate::mods::ModsState, String> {
+    let cfg = state.config.lock().await.clone();
+    let build_exe = cfg.active_build().map(|b| PathBuf::from(&b.exe_path));
+    let global_dir = crate::mods::global_mods_dir();
+    let allowed = crate::mods::allowed_mods_dirs(&global_dir, build_exe.as_deref());
+    crate::mods::toggle_mod_file(Path::new(&path), enabled, &allowed)
+        .map_err(|e| format!("{e:#}"))?;
+    Ok(crate::mods::list_mods_in_dirs(
+        &global_dir,
+        build_exe.as_deref(),
+    ))
+}
+
+#[tauri::command]
+async fn toggle_winmm_proxy(
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<crate::mods::ModsState, String> {
+    let cfg = state.config.lock().await.clone();
+    let build = cfg
+        .active_build()
+        .ok_or_else(|| "No active MiniXS build selected.".to_owned())?;
+    let build_exe = PathBuf::from(&build.exe_path);
+    crate::mods::toggle_winmm_proxy(&build_exe, enabled).map_err(|e| format!("{e:#}"))?;
+    let global_dir = crate::mods::global_mods_dir();
+    Ok(crate::mods::list_mods_in_dirs(
+        &global_dir,
+        Some(build_exe.as_path()),
+    ))
+}
+
+#[tauri::command]
 async fn fetch_advisories(force: Option<bool>) -> Result<LauncherAdvisories, String> {
     Ok(fetch_remote_advisories(force.unwrap_or(false)).await)
 }
@@ -499,19 +560,7 @@ async fn select_profile(
     state: State<'_, AppState>,
 ) -> Result<LauncherConfig, String> {
     let mut cfg = state.config.lock().await;
-    let prev_fullscreen = cfg.launch_settings.fullscreen;
-    let was_lab = is_portwatch_lab_profile(&cfg.active_profile_id);
-    let mut found = cfg
-        .profiles
-        .iter()
-        .find(|p| p.id == profile_id)
-        .cloned()
-        .ok_or_else(|| "Profile not found".to_owned())?;
-    if was_lab && is_portwatch_lab_profile(&found.id) {
-        found.settings.fullscreen = prev_fullscreen;
-    }
-    cfg.active_profile_id = found.id;
-    cfg.launch_settings = found.settings;
+    select_profile_in_config(&mut cfg, &profile_id)?;
     save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
     Ok(cfg.clone())
 }
@@ -973,19 +1022,45 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
     }
     validate_game_dir_structure(&title_exe)?;
 
+    let is_lab_run = is_portwatch_lab_profile(&cfg.active_profile_id);
+    if is_lab_run {
+        if let Some(proxy_path) = crate::mods::detect_winmm_proxy(Some(&build_exe)) {
+            return Err(format!(
+                "PortWatch Lab isolation blocked launch: a winmm.dll proxy was detected beside MiniXS.exe ({}). Windows loads winmm.dll even when LARP_NO_MODS=1 is set. Disable it safely (renames to winmm.dll.disabled) or move it out before running a clean PortWatch Lab report.",
+                proxy_path.display()
+            ));
+        }
+    }
+
+    let effective_settings = if is_lab_run {
+        build_portwatch_lab_isolated_settings(
+            &state.hardware,
+            &cfg.active_profile_id,
+            &cfg.launch_settings,
+            Some(&build.version),
+        )
+    } else {
+        cfg.launch_settings.clone()
+    };
+
     let runtime_home = victory_home_dir();
-    let _ = sync_victory_menu_file(&runtime_home, &cfg.launch_settings);
+    if !is_lab_run {
+        let _ = sync_victory_menu_file(&runtime_home, &effective_settings);
+    }
     {
         let mut cfg_guard = state.config.lock().await;
         record_minivi_version_launch(&mut cfg_guard, &build.version);
         let _ = save_config_to(&config_file_path(), &cfg_guard);
     }
-    let prefix = effective_env_prefix(&cfg.launch_settings, &runtime_home);
+    let prefix = effective_env_prefix(&effective_settings, &runtime_home);
 
     let is_v2_build = build_requires_agility_sdk_620(Some(&build.version), Some(&build_exe));
-    let play_args =
-        build_play_args_for_build(&title_exe, &cfg.launch_settings, prefix, is_v2_build);
-    let extra_env = build_play_env(&runtime_home, &cfg.launch_settings);
+    let mut play_args =
+        build_play_args_for_build(&title_exe, &effective_settings, prefix, is_v2_build);
+    let mut extra_env = build_play_env(&runtime_home, &effective_settings);
+    if is_lab_run {
+        apply_portwatch_lab_isolation(&mut play_args, &mut extra_env);
+    }
     let play_label = format!("MiniXS ({})", build.version);
 
     // Fire-and-forget opt-in anonymous presence/telemetry ping (never blocks launch).
@@ -998,13 +1073,13 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
     );
 
     // Record a PortWatch Lab run entry whenever launching with a PortWatch Lab preset (Normal or RT-On).
-    let lab_run_id = if is_portwatch_lab_profile(&cfg.active_profile_id) {
+    let lab_run_id = if is_lab_run {
         match start_lab_run(
             &lab_runs_file_path(),
             &runtime_home,
             &state.hardware,
             &cfg.active_profile_id,
-            &cfg.launch_settings,
+            &effective_settings,
             env!("CARGO_PKG_VERSION"),
             &build.version,
         ) {
@@ -3177,6 +3252,10 @@ pub fn run() {
             import_save_folder,
             delete_save_backup,
             open_saves_folder,
+            list_mods,
+            open_mods_folder,
+            toggle_mod,
+            toggle_winmm_proxy,
             fetch_advisories,
             check_self_update,
             install_self_update,

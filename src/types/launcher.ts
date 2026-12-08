@@ -86,6 +86,25 @@ export interface SaveBackupInfo {
   total_bytes: number;
 }
 
+export interface ModEntry {
+  id: string;
+  file_name: string;
+  display_name: string;
+  ext: "dll" | "asi" | string;
+  enabled: boolean;
+  path: string;
+  size_bytes: number;
+  source: "global" | "build" | "parent" | string;
+}
+
+export interface ModsState {
+  active_mods_dir: string;
+  build_mods_dir: string | null;
+  mods: ModEntry[];
+  winmm_proxy_path: string | null;
+  winmm_proxy_disabled_path: string | null;
+}
+
 export interface LaunchProfile {
   id: string;
   name: string;

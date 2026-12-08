@@ -40,6 +40,7 @@ import type {
   LaunchSettings,
   LogAnalysis,
   MiniViReleaseInfo,
+  ModsState,
   NavTab,
   PerfLogPromptCandidate,
   PlayLogTimeSeries,
@@ -128,6 +129,8 @@ export default function App() {
 
   const [labRuns, setLabRuns] = useState<LabRunRecord[]>([]);
   const [focusedLabRunId, setFocusedLabRunId] = useState<string | null>(null);
+  const [modsState, setModsState] = useState<ModsState | null>(null);
+  const [modsBusy, setModsBusy] = useState(false);
   const [autoOpenTesterApp, setAutoOpenTesterApp] = useState(false);
   const [labRunReady, setLabRunReady] = useState<LabRunReadyEvent | null>(null);
   const [presentMonStatus, setPresentMonStatus] = useState<PresentMonStatus | null>(null);
@@ -707,6 +710,20 @@ export default function App() {
       .then(setSaveBackups)
       .catch(() => {});
   }, [activeTab, Boolean(state)]);
+
+  const refreshMods = useCallback(() => {
+    api
+      .listMods()
+      .then(setModsState)
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!state) return;
+    if (activeTab === "play" || activeTab === "settings") {
+      refreshMods();
+    }
+  }, [activeTab, Boolean(state), state?.config.active_build_id, refreshMods]);
 
   useEffect(() => {
     if (!state || activeTab !== "logs") return;
@@ -1709,6 +1726,20 @@ export default function App() {
                     : "Prerelease warning banner re-enabled."
                 );
               }}
+              modsState={modsState}
+              modsBusy={modsBusy}
+              onDisableWinmmProxy={async () => {
+                setModsBusy(true);
+                try {
+                  const next = await api.toggleWinmmProxy(false);
+                  setModsState(next);
+                  showToast("Safely disabled winmm.dll (renamed to winmm.dll.disabled).");
+                } catch (e) {
+                  showToast(`Could not disable winmm.dll: ${e}`, "error");
+                } finally {
+                  setModsBusy(false);
+                }
+              }}
             />
           )}
 
@@ -1824,6 +1855,48 @@ export default function App() {
               }}
               onOpenSavesFolder={() => {
                 api.openSavesFolder().catch((e) => showToast(`Could not open folder: ${e}`));
+              }}
+              modsState={modsState}
+              modsBusy={modsBusy}
+              onRefreshMods={() => {
+                refreshMods();
+                showToast("Mods folder refreshed.");
+              }}
+              onOpenModsFolder={async () => {
+                try {
+                  await api.openModsFolder();
+                  refreshMods();
+                } catch (e) {
+                  showToast(`Could not open mods folder: ${e}`, "error");
+                }
+              }}
+              onToggleMod={async (modPath, enabled) => {
+                setModsBusy(true);
+                try {
+                  const next = await api.toggleMod(modPath, enabled);
+                  setModsState(next);
+                  showToast(enabled ? "Mod enabled." : "Mod disabled (renamed to .disabled).");
+                } catch (e) {
+                  showToast(`Could not toggle mod: ${e}`, "error");
+                } finally {
+                  setModsBusy(false);
+                }
+              }}
+              onToggleWinmmProxy={async (enabled) => {
+                setModsBusy(true);
+                try {
+                  const next = await api.toggleWinmmProxy(enabled);
+                  setModsState(next);
+                  showToast(
+                    enabled
+                      ? "Restored winmm.dll beside MiniXS.exe."
+                      : "Safely disabled winmm.dll (renamed to winmm.dll.disabled)."
+                  );
+                } catch (e) {
+                  showToast(`Could not toggle winmm.dll: ${e}`, "error");
+                } finally {
+                  setModsBusy(false);
+                }
               }}
               defaultCacheDir={state.default_cache_dir}
               defaultDataDir={state.default_data_dir}
