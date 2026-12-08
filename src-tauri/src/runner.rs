@@ -3112,8 +3112,8 @@ mod tests {
             .parent()
             .unwrap()
             .join("scripts")
-            .join("mock-victory.bat");
-        assert!(stub.is_file(), "mock-victory.bat must exist at {}", stub.display());
+            .join(if cfg!(windows) { "mock-victory.bat" } else { "mock-victory.sh" });
+        assert!(stub.is_file(), "mock stub must exist at {}", stub.display());
 
         // 1. Clean --version call
         let (code, lines) = run_captured(&stub, &["--version".to_owned()], None, &[])
