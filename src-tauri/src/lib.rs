@@ -157,7 +157,11 @@ async fn ensure_linux_deps(app: &AppHandle, build_exe: &Path) -> Result<(), Stri
             },
         );
     };
-    let status = |message: &str| report(ProcessPhase::HelperRunning, message);
+    let reported = std::sync::atomic::AtomicBool::new(false);
+    let status = |message: &str| {
+        reported.store(true, std::sync::atomic::Ordering::Relaxed);
+        report(ProcessPhase::HelperRunning, message);
+    };
 
     let result = async {
         let runner = crate::wine::active_runner();
@@ -172,17 +176,19 @@ async fn ensure_linux_deps(app: &AppHandle, build_exe: &Path) -> Result<(), Stri
         // Resolved only now: it lives inside the prefix.
         let home = victory_home_dir();
         if !linux_deps::is_installed(&home, build_exe.parent()) {
-            linux_deps::install_fsr(&home, status).await.map_err(|e| {
+            linux_deps::install_fsr(&home, &status).await.map_err(|e| {
                 format!("AMD FSR is required on Linux (the 3D world is black without it). {e}")
             })?;
         }
         if let Some(dir) = linux_deps::missing_compiler_dir(build_exe) {
-            linux_deps::install_compiler(dir, status).await?;
+            linux_deps::install_compiler(dir, &status).await?;
         }
         Ok(())
     }
     .await;
-    report(ProcessPhase::Idle, "");
+    if reported.load(std::sync::atomic::Ordering::Relaxed) {
+        report(ProcessPhase::Idle, "");
+    }
     result
 }
 
@@ -1638,13 +1644,16 @@ async fn run_helper(
         .unwrap_or("MiniXS.exe")
         .to_owned();
 
+    #[cfg(not(windows))]
+    if matches!(action.as_str(), "preload" | "full-preload" | "get-fsr") {
+        ensure_linux_deps(&app, &build_exe).await?;
+        if action == "get-fsr" {
+            return Ok(());
+        }
+    }
+
     let runtime_home = victory_home_dir();
     let extra_env = build_play_env(&runtime_home, &cfg.launch_settings);
-
-    #[cfg(not(windows))]
-    if action == "get-fsr" {
-        return ensure_linux_deps(&app, &build_exe).await;
-    }
 
     if action == "nv-profile" || action == "nv-profile-1024" || action == "nv-profile-remove" {
         let is_remove = action == "nv-profile-remove";
