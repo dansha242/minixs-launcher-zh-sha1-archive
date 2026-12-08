@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { AlertTriangle, ChevronDown, ChevronRight, FolderOpen, Puzzle, RefreshCw, RotateCcw, Save, Trash2, Upload } from "lucide-react";
+import { ArrowRight, ChevronDown, ChevronRight, FolderOpen, Puzzle, RotateCcw, Save, Trash2, Upload } from "lucide-react";
 
 import type {
   EnvOverride,
@@ -7,7 +7,6 @@ import type {
   HardwareRecommendation,
   LaunchProfile,
   LaunchSettings,
-  ModsState,
   PresentMonStatus,
   SaveBackupInfo,
   SaveFolderInfo,
@@ -33,12 +32,9 @@ interface SettingsViewProps {
   onImportSaveFolder: () => void;
   onDeleteSaveBackup: (backupId: string) => void;
   onOpenSavesFolder: () => void;
-  modsState?: ModsState | null;
-  modsBusy?: boolean;
-  onRefreshMods?: () => void;
-  onOpenModsFolder?: () => void;
-  onToggleMod?: (path: string, enabled: boolean) => void;
-  onToggleWinmmProxy?: (enabled: boolean) => void;
+  enabledModsCount?: number;
+  totalModsCount?: number;
+  onOpenModsTab?: () => void;
   defaultCacheDir: string;
   defaultDataDir: string;
   autoUpdateLauncher: boolean;
@@ -194,12 +190,9 @@ export function SettingsView({
   onImportSaveFolder,
   onDeleteSaveBackup,
   onOpenSavesFolder,
-  modsState = null,
-  modsBusy = false,
-  onRefreshMods,
-  onOpenModsFolder,
-  onToggleMod,
-  onToggleWinmmProxy,
+  enabledModsCount = 0,
+  totalModsCount = 0,
+  onOpenModsTab,
   defaultCacheDir,
   defaultDataDir,
   autoUpdateLauncher,
@@ -1446,214 +1439,39 @@ export function SettingsView({
         </div>
       </section>
 
-      {/* Mods (MiniXS v2.1.0+ built-in mods\ loader) */}
-      <section className="section-block">
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 8, flexWrap: "wrap" }}>
-          <h2 className="section-heading" style={{ margin: 0, display: "inline-flex", alignItems: "center", gap: 7 }}>
-            <Puzzle size={14} strokeWidth={2} />
-            <span>Mods (MiniXS v2.1.0+)</span>
-          </h2>
-          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-            {onRefreshMods && (
+      {/* Compact shortcut to dedicated Mods tab */}
+      {onOpenModsTab && (
+        <section className="section-block">
+          <h2 className="section-heading">Mods (MiniXS v2.1.0+)</h2>
+          <div className="flat-list">
+            <div className="flat-row">
+              <div className="flat-row-main">
+                <span className="flat-row-title" style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
+                  <Puzzle size={14} strokeWidth={1.9} />
+                  <span>Native Mod Manager</span>
+                </span>
+                <span className="flat-row-sub">
+                  Add, toggle, or remove <span className="mono">.dll</span> /{" "}
+                  <span className="mono">.asi</span> mods and manage <span className="mono">winmm.dll</span>{" "}
+                  proxies in the dedicated Mods tab.{" "}
+                  {totalModsCount > 0
+                    ? `(${enabledModsCount} active of ${totalModsCount} installed)`
+                    : "(No mods installed yet)"}
+                </span>
+              </div>
               <button
                 type="button"
                 className="btn"
-                style={{ height: 27, padding: "0 10px", fontSize: 11.5 }}
-                disabled={modsBusy}
-                onClick={onRefreshMods}
-                title="Rescan mods folders"
+                style={{ flexShrink: 0 }}
+                onClick={onOpenModsTab}
               >
-                <RefreshCw size={12} />
-                <span>Refresh</span>
+                <span>Manage Mods</span>
+                <ArrowRight size={13} />
               </button>
-            )}
-            {onOpenModsFolder && (
-              <button
-                type="button"
-                className="btn btn-primary"
-                style={{ height: 27, padding: "0 11px", fontSize: 11.5 }}
-                onClick={onOpenModsFolder}
-              >
-                <FolderOpen size={12} />
-                <span>Open Mods Folder</span>
-              </button>
-            )}
-          </div>
-        </div>
-
-        <div className="flat-list">
-          <div className="flat-row" style={{ alignItems: "flex-start" }}>
-            <div className="flat-row-main">
-              <span className="flat-row-title">Built-In Native Mod Loader</span>
-              <span className="flat-row-sub">
-                MiniXS v2.1.0+ natively loads <span className="mono">.dll</span> /{" "}
-                <span className="mono">.asi</span> mods from <span className="mono">mods\</span>{" "}
-                and invokes <span className="mono">victory_on_title_mapped</span> hooks (e.g., VISE
-                / SHVI). Toggles safely rename files (
-                <span className="mono">.dll &harr; .dll.disabled</span> /{" "}
-                <span className="mono">.asi &harr; .asi.disabled</span>) and never delete them.
-              </span>
-              {modsState?.active_mods_dir && (
-                <span className="flat-row-sub mono" style={{ marginTop: 3 }}>
-                  {modsState.active_mods_dir}
-                </span>
-              )}
             </div>
           </div>
-
-          {isPortWatchLab && (
-            <div className="flat-row" style={{ background: "rgba(59, 130, 246, 0.06)" }}>
-              <div className="flat-row-main">
-                <span className="flat-row-title" style={{ color: "var(--accent)" }}>
-                  Temporarily Bypassed During PortWatch Lab Mode
-                </span>
-                <span className="flat-row-sub">
-                  Custom settings &amp; mods are temporarily bypassed for clean Lab reports (
-                  <span className="mono">LARP_NO_MODS=1</span>) and automatically restored when you
-                  switch profiles. Your files in <span className="mono">mods\</span> are never
-                  modified or deleted.
-                </span>
-              </div>
-            </div>
-          )}
-
-          {modsState?.winmm_proxy_path && (
-            <div className="flat-row" style={{ alignItems: "flex-start", background: "rgba(245, 158, 11, 0.08)" }}>
-              <div className="flat-row-main">
-                <span className="flat-row-title" style={{ display: "inline-flex", alignItems: "center", gap: 6, color: "var(--warn)" }}>
-                  <AlertTriangle size={13} />
-                  <span>winmm.dll Proxy Detected Beside MiniXS.exe</span>
-                </span>
-                <span className="flat-row-sub">
-                  Windows loads a <span className="mono">winmm.dll</span> beside{" "}
-                  <span className="mono">MiniXS.exe</span> even when{" "}
-                  <span className="mono">LARP_NO_MODS=1</span> is active, so clean PortWatch Lab
-                  runs are blocked until it is disabled or moved.
-                </span>
-                <span className="flat-row-sub mono" style={{ marginTop: 2 }}>
-                  {modsState.winmm_proxy_path}
-                </span>
-              </div>
-              {onToggleWinmmProxy && (
-                <button
-                  type="button"
-                  className="btn"
-                  style={{ height: 27, padding: "0 10px", fontSize: 11.5, flexShrink: 0 }}
-                  disabled={modsBusy}
-                  onClick={() => onToggleWinmmProxy(false)}
-                >
-                  Disable winmm.dll
-                </button>
-              )}
-            </div>
-          )}
-
-          {!modsState?.winmm_proxy_path && modsState?.winmm_proxy_disabled_path && (
-            <div className="flat-row" style={{ alignItems: "flex-start" }}>
-              <div className="flat-row-main">
-                <span className="flat-row-title">winmm.dll Proxy Currently Disabled</span>
-                <span className="flat-row-sub">
-                  Safely renamed to <span className="mono">winmm.dll.disabled</span> beside{" "}
-                  <span className="mono">MiniXS.exe</span> (clean for PortWatch Lab runs).
-                </span>
-              </div>
-              {onToggleWinmmProxy && (
-                <button
-                  type="button"
-                  className="btn"
-                  style={{ height: 27, padding: "0 10px", fontSize: 11.5, flexShrink: 0 }}
-                  disabled={modsBusy}
-                  onClick={() => onToggleWinmmProxy(true)}
-                >
-                  Re-enable winmm.dll
-                </button>
-              )}
-            </div>
-          )}
-
-          {!modsState || modsState.mods.length === 0 ? (
-            <div className="flat-row">
-              <div className="flat-row-main">
-                <span className="flat-row-sub">
-                  No <span className="mono">.dll</span> or <span className="mono">.asi</span> mods
-                  found yet. Click <strong>Open Mods Folder</strong> and drop mod files into{" "}
-                  <span className="mono">mods\</span>.
-                </span>
-              </div>
-            </div>
-          ) : (
-            modsState.mods.map((mod) => {
-              const sizeKb = Math.max(1, Math.round(mod.size_bytes / 1024));
-              const sizeLabel =
-                sizeKb >= 1024 ? `${(sizeKb / 1024).toFixed(1)} MB` : `${sizeKb} KB`;
-              const sourceLabel =
-                mod.source === "build"
-                  ? "Active Build\\mods"
-                  : mod.source === "parent"
-                  ? "Builds\\mods"
-                  : "Global mods\\";
-              return (
-                <div key={mod.id} className="flat-row">
-                  <div className="flat-row-main">
-                    <span
-                      className="flat-row-title"
-                      style={{
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: 7,
-                        opacity: mod.enabled ? 1 : 0.65,
-                      }}
-                    >
-                      <span>{mod.display_name}</span>
-                      <span
-                        className="mono"
-                        style={{
-                          fontSize: 10,
-                          padding: "1px 6px",
-                          borderRadius: 4,
-                          border: "1px solid var(--border-subtle)",
-                          color: mod.enabled ? "var(--text-secondary)" : "var(--text-muted)",
-                          textTransform: "uppercase",
-                        }}
-                      >
-                        .{mod.ext}
-                      </span>
-                      {!mod.enabled && (
-                        <span style={{ fontSize: 10.5, color: "var(--text-muted)", fontWeight: 500 }}>
-                          Disabled
-                        </span>
-                      )}
-                    </span>
-                    <span className="flat-row-sub mono">
-                      {mod.file_name} · {sizeLabel} · {sourceLabel}
-                    </span>
-                  </div>
-                  {onToggleMod && (
-                    <label
-                      className="switch"
-                      title={
-                        mod.enabled
-                          ? `Disable ${mod.display_name} (rename to ${mod.file_name}.disabled)`
-                          : `Enable ${mod.display_name}`
-                      }
-                    >
-                      <input
-                        type="checkbox"
-                        checked={mod.enabled}
-                        disabled={modsBusy}
-                        onChange={(e) => onToggleMod(mod.path, e.target.checked)}
-                      />
-                      <span className="switch-track">
-                        <span className="switch-thumb" />
-                      </span>
-                    </label>
-                  )}
-                </div>
-              );
-            })
-          )}
-        </div>
-      </section>
+        </section>
+      )}
 
       {/* Diagnostics & Testing */}
       <section className="section-block">

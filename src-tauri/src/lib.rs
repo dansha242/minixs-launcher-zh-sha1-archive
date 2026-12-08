@@ -452,6 +452,52 @@ async fn toggle_winmm_proxy(
 }
 
 #[tauri::command]
+async fn add_mod_file(
+    source_path: String,
+    overwrite: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<crate::mods::AddModResult, String> {
+    let cfg = state.config.lock().await.clone();
+    let build_exe = cfg.active_build().map(|b| PathBuf::from(&b.exe_path));
+    let global_dir = crate::mods::global_mods_dir();
+    crate::mods::add_mod_file_into(
+        Path::new(&source_path),
+        &global_dir,
+        build_exe.as_deref(),
+        overwrite.unwrap_or(false),
+    )
+    .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn remove_mod_file(
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<crate::mods::ModsState, String> {
+    let cfg = state.config.lock().await.clone();
+    let build_exe = cfg.active_build().map(|b| PathBuf::from(&b.exe_path));
+    let global_dir = crate::mods::global_mods_dir();
+    let allowed = crate::mods::allowed_mods_dirs(&global_dir, build_exe.as_deref());
+    crate::mods::remove_mod_file(Path::new(&path), &allowed).map_err(|e| format!("{e:#}"))?;
+    Ok(crate::mods::list_mods_in_dirs(
+        &global_dir,
+        build_exe.as_deref(),
+    ))
+}
+
+#[tauri::command]
+async fn set_all_mods_enabled(
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<crate::mods::ModsState, String> {
+    let cfg = state.config.lock().await.clone();
+    let build_exe = cfg.active_build().map(|b| PathBuf::from(&b.exe_path));
+    let global_dir = crate::mods::global_mods_dir();
+    crate::mods::set_all_mods_enabled_in_dirs(&global_dir, build_exe.as_deref(), enabled)
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
 async fn fetch_advisories(force: Option<bool>) -> Result<LauncherAdvisories, String> {
     Ok(fetch_remote_advisories(force.unwrap_or(false)).await)
 }
@@ -469,6 +515,10 @@ async fn install_self_update(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    if let Some(main_win) = app.get_webview_window("main") {
+        let startup = app.state::<window_state::StartupWindowState>();
+        let _ = startup.save_visible_webview_window(&main_win);
+    }
     install_launcher_update(&app, &state.runner, &update)
         .await
         .map_err(|e| format!("{e:#}"))
@@ -2967,10 +3017,20 @@ fn show_main_window(win: &WebviewWindow) {
         match startup.restore(&main_window) {
             Ok(Some(true)) => {}
             Ok(Some(false)) => raise_window(&main_window),
-            Ok(None) => bring_window_to_foreground(&main_window),
+            Ok(None) => {
+                // First run (no saved window-state.json yet): show then maximize cleanly on every
+                // monitor while preserving the 1280x820 un-maximized restore bounds. If the user
+                // later un-maximizes/resizes/moves, window-state.json restores that exact layout.
+                let _ = main_window.show();
+                let _ = main_window.maximize();
+                raise_window(&main_window);
+                let _ = startup.save_visible_webview_window(&main_window);
+            }
             Err(err) => {
                 eprintln!("Failed to restore window settings: {err:#}");
-                bring_window_to_foreground(&main_window);
+                let _ = main_window.show();
+                let _ = main_window.maximize();
+                raise_window(&main_window);
             }
         }
     }) {
@@ -3084,7 +3144,7 @@ pub fn run() {
             if window.label() == "main" {
                 let startup = window.state::<window_state::StartupWindowState>();
                 match event {
-                    tauri::WindowEvent::Resized(_) => {
+                    tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Moved(_) => {
                         if let Err(err) = startup.track_state(window) {
                             eprintln!("Failed to track window state: {err:#}");
                         }
@@ -3256,6 +3316,9 @@ pub fn run() {
             open_mods_folder,
             toggle_mod,
             toggle_winmm_proxy,
+            add_mod_file,
+            remove_mod_file,
+            set_all_mods_enabled,
             fetch_advisories,
             check_self_update,
             install_self_update,

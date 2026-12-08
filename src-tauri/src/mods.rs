@@ -25,6 +25,14 @@ pub struct ModsState {
     pub winmm_proxy_disabled_path: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AddModResult {
+    pub status: String, // "copied" | "exists"
+    pub file_name: String,
+    pub target_path: String,
+    pub state: ModsState,
+}
+
 /// Returns the primary persistent MiniXS v2.1.0+ `mods\` directory (`%LOCALAPPDATA%\larp\mods`),
 /// matching `apps/larp/src/mods.rs` so installed mods survive MiniXS build updates.
 pub fn global_mods_dir() -> PathBuf {
@@ -287,6 +295,129 @@ pub fn toggle_winmm_proxy(build_exe: &Path, enable: bool) -> Result<Option<PathB
     }
 }
 
+/// Safely copies a user-selected `.dll` or `.asi` file into `active_mods_dir`.
+/// Refuses to overwrite an existing file with the same name unless `overwrite == true`,
+/// returning `status: "exists"` so the UI can prompt for explicit confirmation first.
+pub fn add_mod_file_into(
+    source_path: &Path,
+    active_mods_dir: &Path,
+    build_exe: Option<&Path>,
+    overwrite: bool,
+) -> Result<AddModResult> {
+    if !source_path.is_file() {
+        bail!("Selected mod file not found: {}", source_path.display());
+    }
+    let file_name = source_path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or_else(|| anyhow::anyhow!("Invalid mod filename."))?;
+
+    let Some((_, _, is_active_ext)) = classify_mod_filename(&file_name) else {
+        bail!("Only .dll and .asi mod files can be added.");
+    };
+    if !is_active_ext {
+        bail!("Please select an active .dll or .asi file (not a .disabled file).");
+    }
+
+    std::fs::create_dir_all(active_mods_dir)
+        .with_context(|| format!("creating mods directory {}", active_mods_dir.display()))?;
+
+    let target_path = active_mods_dir.join(&file_name);
+    let disabled_sibling = active_mods_dir.join(format!("{file_name}.disabled"));
+
+    if target_path.exists()
+        && canonical_or_normalized(source_path) == canonical_or_normalized(&target_path)
+    {
+        return Ok(AddModResult {
+            status: "copied".to_owned(),
+            file_name,
+            target_path: target_path.to_string_lossy().into_owned(),
+            state: list_mods_in_dirs(active_mods_dir, build_exe),
+        });
+    }
+
+    if !overwrite && (target_path.exists() || disabled_sibling.exists()) {
+        let existing_display = if target_path.exists() {
+            target_path.to_string_lossy().into_owned()
+        } else {
+            disabled_sibling.to_string_lossy().into_owned()
+        };
+        return Ok(AddModResult {
+            status: "exists".to_owned(),
+            file_name,
+            target_path: existing_display,
+            state: list_mods_in_dirs(active_mods_dir, build_exe),
+        });
+    }
+
+    std::fs::copy(source_path, &target_path).with_context(|| {
+        format!(
+            "copying mod {} -> {}",
+            source_path.display(),
+            target_path.display()
+        )
+    })?;
+
+    Ok(AddModResult {
+        status: "copied".to_owned(),
+        file_name,
+        target_path: target_path.to_string_lossy().into_owned(),
+        state: list_mods_in_dirs(active_mods_dir, build_exe),
+    })
+}
+
+/// Safely removes a `.dll` / `.asi` (or `.disabled`) mod file strictly inside `allowed_dirs`.
+pub fn remove_mod_file(path: &Path, allowed_dirs: &[PathBuf]) -> Result<()> {
+    if !path.is_file() {
+        bail!("Mod file not found on disk: {}", path.display());
+    }
+    let Some(parent) = path.parent() else {
+        bail!("Invalid mod path.");
+    };
+    let canon_parent = canonical_or_normalized(parent);
+    let in_allowed_dir = allowed_dirs
+        .iter()
+        .any(|d| canonical_or_normalized(d) == canon_parent);
+    if !in_allowed_dir {
+        bail!("Refusing to remove file outside the active MiniXS mods directory.");
+    }
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or_else(|| anyhow::anyhow!("Invalid mod filename."))?;
+    if classify_mod_filename(&file_name).is_none() {
+        bail!("Only .dll and .asi mod files can be removed.");
+    }
+    std::fs::remove_file(path)
+        .with_context(|| format!("removing mod {}", path.display()))?;
+    Ok(())
+}
+
+/// Bulk enables or disables all discovered mods across the active MiniXS `mods\` directories.
+pub fn set_all_mods_enabled_in_dirs(
+    global_dir: &Path,
+    build_exe: Option<&Path>,
+    enable: bool,
+) -> Result<ModsState> {
+    let current = list_mods_in_dirs(global_dir, build_exe);
+    let allowed = allowed_mods_dirs(global_dir, build_exe);
+    let mut first_err: Option<anyhow::Error> = None;
+    for entry in current.mods {
+        if entry.enabled == enable {
+            continue;
+        }
+        if let Err(e) = toggle_mod_file(Path::new(&entry.path), enable, &allowed) {
+            if first_err.is_none() {
+                first_err = Some(e);
+            }
+        }
+    }
+    if let Some(err) = first_err {
+        return Err(err);
+    }
+    Ok(list_mods_in_dirs(global_dir, build_exe))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -404,6 +535,58 @@ mod tests {
         let restored = toggle_winmm_proxy(&fake_exe, true).unwrap().unwrap();
         assert_eq!(restored, proxy);
         assert_eq!(std::fs::read(&restored).unwrap(), b"proxy-dll");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn add_remove_and_bulk_toggle_mods_safely() {
+        let root = temp_test_dir("add_remove");
+        let global_mods = root.join("global_mods");
+        let downloads = root.join("downloads");
+        std::fs::create_dir_all(&downloads).unwrap();
+
+        let src_asi = downloads.join("VISE.asi");
+        let src_dll = downloads.join("SHVI.dll");
+        let src_txt = downloads.join("readme.txt");
+        std::fs::write(&src_asi, b"asi-v1").unwrap();
+        std::fs::write(&src_dll, b"dll-v1").unwrap();
+        std::fs::write(&src_txt, b"nope").unwrap();
+
+        // Reject non-dll/asi
+        assert!(add_mod_file_into(&src_txt, &global_mods, None, false).is_err());
+
+        // Copy first time succeeds
+        let r1 = add_mod_file_into(&src_asi, &global_mods, None, false).unwrap();
+        assert_eq!(r1.status, "copied");
+        assert_eq!(r1.state.mods.len(), 1);
+        assert_eq!(std::fs::read(global_mods.join("VISE.asi")).unwrap(), b"asi-v1");
+
+        // Second copy without overwrite refuses to clobber and returns status = "exists"
+        std::fs::write(&src_asi, b"asi-v2").unwrap();
+        let r2 = add_mod_file_into(&src_asi, &global_mods, None, false).unwrap();
+        assert_eq!(r2.status, "exists");
+        assert_eq!(std::fs::read(global_mods.join("VISE.asi")).unwrap(), b"asi-v1");
+
+        // Copy with overwrite = true replaces cleanly
+        let r3 = add_mod_file_into(&src_asi, &global_mods, None, true).unwrap();
+        assert_eq!(r3.status, "copied");
+        assert_eq!(std::fs::read(global_mods.join("VISE.asi")).unwrap(), b"asi-v2");
+
+        // Add second mod and bulk disable / enable all
+        add_mod_file_into(&src_dll, &global_mods, None, false).unwrap();
+        let all_off = set_all_mods_enabled_in_dirs(&global_mods, None, false).unwrap();
+        assert_eq!(all_off.mods.len(), 2);
+        assert!(all_off.mods.iter().all(|m| !m.enabled));
+        let all_on = set_all_mods_enabled_in_dirs(&global_mods, None, true).unwrap();
+        assert!(all_on.mods.iter().all(|m| m.enabled));
+
+        // Safe remove: rejects outside file, removes mod inside allowed dir
+        let allowed = allowed_mods_dirs(&global_mods, None);
+        assert!(remove_mod_file(&src_asi, &allowed).is_err());
+        remove_mod_file(&global_mods.join("SHVI.dll"), &allowed).unwrap();
+        assert!(!global_mods.join("SHVI.dll").exists());
+        assert_eq!(list_mods_in_dirs(&global_mods, None).mods.len(), 1);
 
         let _ = std::fs::remove_dir_all(&root);
     }

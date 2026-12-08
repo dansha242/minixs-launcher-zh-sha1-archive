@@ -52,8 +52,13 @@ fn save_to(path: &Path, placement: Placement) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(path, serde_json::to_vec_pretty(&placement)?)
-        .with_context(|| format!("writing {}", path.display()))
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(&placement)?)
+        .with_context(|| format!("writing {}", tmp.display()))?;
+    if path.exists() {
+        let _ = std::fs::remove_file(path);
+    }
+    std::fs::rename(&tmp, path).with_context(|| format!("renaming to {}", path.display()))
 }
 
 pub struct StartupWindowState {
@@ -93,10 +98,15 @@ impl StartupWindowState {
     }
 
     pub fn track_state(&self, window: &Window) -> Result<()> {
-        if !window.is_visible()? {
+        if !self.shown.load(Ordering::SeqCst) || !window.is_visible()? {
             return Ok(());
         }
-        self.note_state(platform::current_state(window)?);
+        let state = platform::current_state(window)?;
+        self.note_state(state);
+        save_to(
+            &settings_path(),
+            platform::capture(window, self.was_maximized.load(Ordering::SeqCst))?,
+        )?;
         Ok(())
     }
 
@@ -110,10 +120,22 @@ impl StartupWindowState {
     }
 
     pub fn save_visible_window(&self, window: &Window) -> Result<()> {
-        if window.is_visible()? {
+        if self.shown.load(Ordering::SeqCst) && window.is_visible()? {
             save_to(
                 &settings_path(),
                 platform::capture(window, self.was_maximized.load(Ordering::SeqCst))?,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn save_visible_webview_window(&self, window: &WebviewWindow) -> Result<()> {
+        if self.shown.load(Ordering::SeqCst) && window.is_visible()? {
+            let state = platform::current_state_webview(window)?;
+            self.note_state(state);
+            save_to(
+                &settings_path(),
+                platform::capture_webview(window, self.was_maximized.load(Ordering::SeqCst))?,
             )?;
         }
         Ok(())
@@ -153,8 +175,12 @@ mod platform {
         state_from_command(get_placement(HWND(window.hwnd()?.0))?.showCmd)
     }
 
-    pub fn capture(window: &Window, was_maximized: bool) -> Result<Placement> {
-        let native = get_placement(HWND(window.hwnd()?.0))?;
+    pub fn current_state_webview(window: &WebviewWindow) -> Result<WindowState> {
+        state_from_command(get_placement(HWND(window.hwnd()?.0))?.showCmd)
+    }
+
+    fn capture_hwnd(hwnd: HWND, was_maximized: bool) -> Result<Placement> {
+        let native = get_placement(hwnd)?;
         let state = state_from_command(native.showCmd)?;
         Placement {
             left: native.rcNormalPosition.left,
@@ -165,6 +191,14 @@ mod platform {
             restore_to_maximized: state == WindowState::Minimized && was_maximized,
         }
         .validate()
+    }
+
+    pub fn capture(window: &Window, was_maximized: bool) -> Result<Placement> {
+        capture_hwnd(HWND(window.hwnd()?.0), was_maximized)
+    }
+
+    pub fn capture_webview(window: &WebviewWindow, was_maximized: bool) -> Result<Placement> {
+        capture_hwnd(HWND(window.hwnd()?.0), was_maximized)
     }
 
     pub fn restore(window: &WebviewWindow, saved: Placement) -> Result<bool> {
@@ -206,7 +240,15 @@ mod platform {
         bail!("window placement is only supported on Windows")
     }
 
+    pub fn current_state_webview(_window: &WebviewWindow) -> Result<super::WindowState> {
+        bail!("window placement is only supported on Windows")
+    }
+
     pub fn capture(_window: &Window, _was_maximized: bool) -> Result<Placement> {
+        bail!("window placement is only supported on Windows")
+    }
+
+    pub fn capture_webview(_window: &WebviewWindow, _was_maximized: bool) -> Result<Placement> {
         bail!("window placement is only supported on Windows")
     }
 

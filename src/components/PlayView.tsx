@@ -109,6 +109,7 @@ const VALID_NAV_TABS: readonly NavTab[] = [
   "play",
   "setup",
   "settings",
+  "mods",
   "lab",
   "logs",
   "tester",
@@ -127,6 +128,8 @@ function defaultSecondaryTabLabel(tab: NavTab): string {
       return "Open Lab Runs";
     case "settings":
       return "Open Settings";
+    case "mods":
+      return "Open Mods";
     case "setup":
       return "Open Setup";
     case "logs":

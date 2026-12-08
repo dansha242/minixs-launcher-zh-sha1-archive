@@ -105,6 +105,13 @@ export interface ModsState {
   winmm_proxy_disabled_path: string | null;
 }
 
+export interface AddModResult {
+  status: "copied" | "exists" | string;
+  file_name: string;
+  target_path: string;
+  state: ModsState;
+}
+
 export interface LaunchProfile {
   id: string;
   name: string;
@@ -829,4 +836,4 @@ export interface TesterClaimCommandResult {
   config: LauncherConfig | null;
 }
 
-export type NavTab = "play" | "setup" | "settings" | "lab" | "logs" | "tester";
+export type NavTab = "play" | "setup" | "settings" | "mods" | "lab" | "logs" | "tester";

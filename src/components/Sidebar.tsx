@@ -6,6 +6,7 @@ import {
   MessageSquarePlus,
   Moon,
   Play,
+  Puzzle,
   RefreshCw,
   SlidersHorizontal,
   Sun,
@@ -29,6 +30,7 @@ interface SidebarProps {
   onToggleTheme: () => void;
   preflight: PreflightReport;
   processStatus: ProcessStatusPayload;
+  enabledModsCount: number;
   labRunsCount: number;
   miniViUpdateTag: string | null;
   onlineCount: number | null;
@@ -50,6 +52,7 @@ export function Sidebar({
   onToggleTheme,
   preflight,
   processStatus,
+  enabledModsCount,
   labRunsCount,
   miniViUpdateTag,
   onlineCount,
@@ -98,6 +101,14 @@ export function Sidebar({
       isErr: !preflight.ready_to_play,
     },
     { id: "settings", label: "Settings", icon: SlidersHorizontal },
+    {
+      id: "mods",
+      label: "Mods",
+      icon: Puzzle,
+      count: enabledModsCount > 0 ? String(enabledModsCount) : undefined,
+      isErr: false,
+      title: "Manage MiniXS v2.1.0+ native .dll / .asi mods",
+    },
     {
       id: "lab",
       label: "Lab Runs",

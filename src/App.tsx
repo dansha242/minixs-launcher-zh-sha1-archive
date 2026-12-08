@@ -19,6 +19,7 @@ import {
 } from "./utils/updates";
 import { LabRunsView } from "./components/LabRunsView";
 import { LogsReportView } from "./components/LogsReportView";
+import { ModsView } from "./components/ModsView";
 import { PlayView } from "./components/PlayView";
 import { SettingsView } from "./components/SettingsView";
 import { SetupView } from "./components/SetupView";
@@ -597,9 +598,10 @@ export default function App() {
       if (e.key === "1") setActiveTab("play");
       else if (e.key === "2") setActiveTab("setup");
       else if (e.key === "3") setActiveTab("settings");
-      else if (e.key === "4") setActiveTab("lab");
-      else if (e.key === "5") setActiveTab("logs");
-      else if (e.key === "6") setActiveTab("tester");
+      else if (e.key === "4") setActiveTab("mods");
+      else if (e.key === "5") setActiveTab("lab");
+      else if (e.key === "6") setActiveTab("logs");
+      else if (e.key === "7") setActiveTab("tester");
     };
     window.addEventListener("keydown", onKeyDown);
 
@@ -720,7 +722,7 @@ export default function App() {
 
   useEffect(() => {
     if (!state) return;
-    if (activeTab === "play" || activeTab === "settings") {
+    if (activeTab === "play" || activeTab === "settings" || activeTab === "mods") {
       refreshMods();
     }
   }, [activeTab, Boolean(state), state?.config.active_build_id, refreshMods]);
@@ -1534,6 +1536,7 @@ export default function App() {
           onToggleTheme={handleToggleTheme}
           preflight={state.preflight}
           processStatus={state.process_status}
+          enabledModsCount={(modsState?.mods ?? []).filter((m) => m.enabled).length}
           labRunsCount={labRuns.length}
           miniViUpdateTag={miniViUpdateRelease?.tag_name ?? null}
           onlineCount={onlineCount}
@@ -1856,48 +1859,9 @@ export default function App() {
               onOpenSavesFolder={() => {
                 api.openSavesFolder().catch((e) => showToast(`Could not open folder: ${e}`));
               }}
-              modsState={modsState}
-              modsBusy={modsBusy}
-              onRefreshMods={() => {
-                refreshMods();
-                showToast("Mods folder refreshed.");
-              }}
-              onOpenModsFolder={async () => {
-                try {
-                  await api.openModsFolder();
-                  refreshMods();
-                } catch (e) {
-                  showToast(`Could not open mods folder: ${e}`, "error");
-                }
-              }}
-              onToggleMod={async (modPath, enabled) => {
-                setModsBusy(true);
-                try {
-                  const next = await api.toggleMod(modPath, enabled);
-                  setModsState(next);
-                  showToast(enabled ? "Mod enabled." : "Mod disabled (renamed to .disabled).");
-                } catch (e) {
-                  showToast(`Could not toggle mod: ${e}`, "error");
-                } finally {
-                  setModsBusy(false);
-                }
-              }}
-              onToggleWinmmProxy={async (enabled) => {
-                setModsBusy(true);
-                try {
-                  const next = await api.toggleWinmmProxy(enabled);
-                  setModsState(next);
-                  showToast(
-                    enabled
-                      ? "Restored winmm.dll beside MiniXS.exe."
-                      : "Safely disabled winmm.dll (renamed to winmm.dll.disabled)."
-                  );
-                } catch (e) {
-                  showToast(`Could not toggle winmm.dll: ${e}`, "error");
-                } finally {
-                  setModsBusy(false);
-                }
-              }}
+              enabledModsCount={(modsState?.mods ?? []).filter((m) => m.enabled).length}
+              totalModsCount={(modsState?.mods ?? []).length}
+              onOpenModsTab={() => setActiveTab("mods")}
               defaultCacheDir={state.default_cache_dir}
               defaultDataDir={state.default_data_dir}
               autoUpdateLauncher={state.config.auto_update_launcher}
@@ -2067,6 +2031,120 @@ export default function App() {
                 setActiveTab("setup");
               }}
               onApplySafeNvProfile={() => handleRunHelper("nv-profile-1024")}
+            />
+          )}
+
+          {activeTab === "mods" && (
+            <ModsView
+              modsState={modsState}
+              modsBusy={modsBusy}
+              activeProfileId={state.config.active_profile_id}
+              activeBuildExeName={
+                activeBuild?.exe_path
+                  ? activeBuild.exe_path.split(/[\\/]/).pop() ?? "MiniXS.exe"
+                  : null
+              }
+              onRefreshMods={() => {
+                refreshMods();
+                showToast("Mods folder rescanned.");
+              }}
+              onOpenModsFolder={async () => {
+                try {
+                  await api.openModsFolder();
+                  refreshMods();
+                } catch (e) {
+                  showToast(`Could not open mods folder: ${e}`, "error");
+                }
+              }}
+              onAddModFile={async () => {
+                const picked = await api.pickModFile();
+                if (!picked) return { status: "cancelled" as const };
+                setModsBusy(true);
+                try {
+                  const res = await api.addModFile(picked, false);
+                  setModsState(res.state);
+                  if (res.status === "exists") {
+                    return {
+                      status: "exists" as const,
+                      sourcePath: picked,
+                      fileName: res.file_name,
+                    };
+                  }
+                  showToast(`Added ${res.file_name} to mods folder.`);
+                  return { status: "copied" as const, fileName: res.file_name };
+                } catch (e) {
+                  showToast(`Could not add mod: ${e}`, "error");
+                  return { status: "error" as const };
+                } finally {
+                  setModsBusy(false);
+                }
+              }}
+              onConfirmOverwriteMod={async (sourcePath) => {
+                setModsBusy(true);
+                try {
+                  const res = await api.addModFile(sourcePath, true);
+                  setModsState(res.state);
+                  showToast(`Updated ${res.file_name} in mods folder.`);
+                } catch (e) {
+                  showToast(`Could not overwrite mod: ${e}`, "error");
+                } finally {
+                  setModsBusy(false);
+                }
+              }}
+              onToggleMod={async (modPath, enabled) => {
+                setModsBusy(true);
+                try {
+                  const next = await api.toggleMod(modPath, enabled);
+                  setModsState(next);
+                  showToast(enabled ? "Mod enabled." : "Mod disabled (renamed to .disabled).");
+                } catch (e) {
+                  showToast(`Could not toggle mod: ${e}`, "error");
+                } finally {
+                  setModsBusy(false);
+                }
+              }}
+              onSetAllModsEnabled={async (enabled) => {
+                setModsBusy(true);
+                try {
+                  const next = await api.setAllModsEnabled(enabled);
+                  setModsState(next);
+                  showToast(enabled ? "Enabled all mods." : "Disabled all mods.");
+                } catch (e) {
+                  showToast(`Bulk toggle error: ${e}`, "error");
+                  refreshMods();
+                } finally {
+                  setModsBusy(false);
+                }
+              }}
+              onRemoveMod={async (modPath) => {
+                setModsBusy(true);
+                try {
+                  const next = await api.removeModFile(modPath);
+                  setModsState(next);
+                  showToast("Removed mod file.");
+                } catch (e) {
+                  showToast(`Could not remove mod: ${e}`, "error");
+                } finally {
+                  setModsBusy(false);
+                }
+              }}
+              onToggleWinmmProxy={async (enabled) => {
+                setModsBusy(true);
+                try {
+                  const next = await api.toggleWinmmProxy(enabled);
+                  setModsState(next);
+                  showToast(
+                    enabled
+                      ? "Restored winmm.dll beside MiniXS.exe."
+                      : "Safely disabled winmm.dll (renamed to winmm.dll.disabled)."
+                  );
+                } catch (e) {
+                  showToast(`Could not toggle winmm.dll: ${e}`, "error");
+                } finally {
+                  setModsBusy(false);
+                }
+              }}
+              onOpenExternalUrl={(url) => api.openExternalUrl(url).catch(() => {})}
             />
           )}
 

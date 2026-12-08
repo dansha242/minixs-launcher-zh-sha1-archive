@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 
 import type {
+  AddModResult,
   BootstrapState,
   BuildToolchainStatus,
   ConfigAndPreflight,
@@ -68,6 +69,12 @@ export const api = {
     invoke<ModsState>("toggle_mod", { path, enabled }),
   toggleWinmmProxy: (enabled: boolean) =>
     invoke<ModsState>("toggle_winmm_proxy", { enabled }),
+  addModFile: (sourcePath: string, overwrite = false) =>
+    invoke<AddModResult>("add_mod_file", { sourcePath, overwrite }),
+  removeModFile: (path: string) =>
+    invoke<ModsState>("remove_mod_file", { path }),
+  setAllModsEnabled: (enabled: boolean) =>
+    invoke<ModsState>("set_all_mods_enabled", { enabled }),
   fetchAdvisories: (force = false) =>
     invoke<LauncherAdvisories>("fetch_advisories", { force }),
   checkSelfUpdate: (force = false) =>
@@ -227,6 +234,16 @@ export const api = {
       multiple: false,
       title: "Select a MiniXS diagnostic log file (.log or .txt)",
       filters: [{ name: "Log Files", extensions: ["log", "txt"] }],
+    });
+    return typeof selected === "string" ? selected : null;
+  },
+
+  pickModFile: async (): Promise<string | null> => {
+    const selected = await openDialog({
+      directory: false,
+      multiple: false,
+      title: "Select a MiniXS mod file (.dll or .asi)",
+      filters: [{ name: "MiniXS Mods (.dll, .asi)", extensions: ["dll", "asi"] }],
     });
     return typeof selected === "string" ? selected : null;
   },
