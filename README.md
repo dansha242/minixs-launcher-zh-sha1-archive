@@ -36,6 +36,24 @@ npm run build
 npx tauri build
 ```
 
+## Linux
+
+The launcher runs natively on x86_64 Linux and starts `MiniXS.exe` through Wine, umu-run or Proton. It does not install any of them: set up a working runner and Wine prefix first.
+
+Build dependencies (Debian/Ubuntu names; use your distribution's equivalents), plus Rust stable and Node 22:
+
+```bash
+sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev patchelf build-essential pkg-config libssl-dev
+npm ci
+npx tauri build   # AppImage and deb in src-tauri/target/release/bundle/
+```
+
+Then open **Settings → Linux runner**, pick the runner and the Wine prefix, and save. Restart the launcher so saves, logs and mods are read from that prefix.
+
+Not available on Linux: PresentMon capture, the F9/F12 launcher hotkeys, the NVIDIA shader heap fix, launcher self-update (download new releases manually) and building MiniXS from source.
+
+To test without the game, pick `scripts/mock-victory.sh` as the local executable.
+
 ## Safe Testing
 
 Select `scripts\mock-victory.bat` via **Local Exe** to test launching, live log streaming, shader warmup, simulated crashes (`MOCK_VICTORY_FAIL=1`), and `.zip` report bundling safely.
