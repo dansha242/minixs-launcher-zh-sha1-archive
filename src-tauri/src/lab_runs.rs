@@ -301,6 +301,13 @@ fn extract_u64_kv(line: &str, re: &Regex) -> Option<u64> {
     re.captures(line).and_then(|c| c[1].parse::<u64>().ok())
 }
 
+/// `dedicated_mb=` as memory in use: only on a line that also gives `budget_mb=` (v1 telemetry).
+/// v2 writes `dedicated_mb=` for the card's size where it lists adapters and makes the device,
+/// and taking that as use made every run's peak the whole card.
+fn extract_dedicated_in_use_mb(line: &str, dedicated_re: &Regex, budget_re: &Regex) -> Option<u64> {
+    budget_re.is_match(line).then(|| extract_u64_kv(line, dedicated_re)).flatten()
+}
+
 /// Extracts a monotonic timestamp (in seconds) from a log line for aligning PresentMon CSV rows
 /// with the in-world (`draws/frame >= 500`) portion of a session.
 /// Supports ISO-8601 (`2026-12-03T18:10:05.123Z`), wall-clock (`18:10:05.123` / `[18:10:05]`),
@@ -534,7 +541,7 @@ pub fn parse_run_log(log_text: &str) -> ParsedRunLog {
 
         // Memory telemetry lines (supports both MiniVI v1 structured key=val lines and
         // MiniVI v2.0 `larp-gpu` frame-stats RAM/commit + prose video-memory lines).
-        if let Some(ded) = extract_u64_kv(line, dedicated_re) {
+        if let Some(ded) = extract_dedicated_in_use_mb(line, dedicated_re, budget_re) {
             if (16..=262_144).contains(&ded) {
                 parsed.memory.peak_dedicated_vram_mb = Some(
                     parsed
@@ -1398,7 +1405,7 @@ pub fn parse_play_log_timeseries(file_name: &str, log_text: &str) -> PlayLogTime
         }
 
         // 2. Memory time point (VRAM used/budget, shared VRAM, RAM/working set, commit)
-        let mut vram_used: Option<u64> = extract_u64_kv(line, dedicated_re)
+        let mut vram_used: Option<u64> = extract_dedicated_in_use_mb(line, dedicated_re, budget_re)
             .filter(|v| (16..=262_144).contains(v));
         let mut vram_budget: Option<u64> = extract_u64_kv(line, budget_re)
             .filter(|v| (512..=262_144).contains(v));
@@ -3745,6 +3752,27 @@ INFO larp_gpu::host: 19.2 fps, 52.1 ms/frame (9.8 ms preparing: copies 0.0 ms 0.
         );
         assert_eq!(budget_change_only.memory.peak_dedicated_vram_mb, Some(6120));
         assert_eq!(budget_change_only.memory.min_dxgi_budget_mb, Some(6950));
+    }
+
+    #[test]
+    fn adapter_listing_dedicated_mb_is_the_card_size_not_memory_in_use() {
+        // v2 names the card's size `dedicated_mb=` where it lists adapters and makes the device;
+        // only a line that also carries `budget_mb=` (v1 telemetry) reports memory in use.
+        let log = "2026-12-08T09:03:26.195380Z  INFO larp_gpu::adapter: host adapters: listed at=0 name=NVIDIA GeForce RTX 3080 Ti vendor=0x10de dedicated_mb=12084 software=false integrated=Some(false)
+2026-12-08T09:03:26.195439Z  INFO larp_gpu::adapter: host adapter: the device is made on this card (set LARP_ADAPTER to override) at=0 name=NVIDIA GeForce RTX 3080 Ti vendor=0x10de dedicated_mb=12084 why=OnlyOne
+2026-12-08T09:03:26.534459Z  INFO larp_gpu::host: host device: D3D12 device made adapter=NVIDIA GeForce RTX 3080 Ti vendor=0x10de dedicated_mb=12084 luid=00000000:000167f5
+2026-12-08T09:10:00.000000Z  INFO larp_gpu::host: video memory as the system counts it, periodic: the card's own: budget 10543 MB, in use 8978 MB, 5786 MB could still be reserved, 0 MB reserved; the PC's shared with the card: budget 15212 MB, in use 1071 MB, 7734 MB could still be reserved, 0 MB reserved
+";
+        let p = parse_run_log(log);
+        assert_eq!(p.memory.peak_dedicated_vram_mb, Some(8978));
+        assert_eq!(p.memory.min_dxgi_budget_mb, Some(10543));
+
+        let ts = parse_play_log_timeseries("minivi-play-20261208-090326.log", log);
+        assert_eq!(ts.kpis.peak_dedicated_vram_mb, Some(8978));
+
+        // The adapter lines alone give no memory in use at all.
+        let adapters_only: String = log.lines().take(3).map(|l| format!("{l}\n")).collect();
+        assert_eq!(parse_run_log(&adapters_only).memory.peak_dedicated_vram_mb, None);
     }
 
     #[test]
