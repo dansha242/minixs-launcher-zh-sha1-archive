@@ -42,7 +42,7 @@ Linux support is a **beta**, tested on one machine (CachyOS, AMD RX 6600).
 
 The launcher runs natively on x86_64 Linux and starts `MiniXS.exe` through Wine, umu-run or Proton. It does not install any of them.
 
-**With Proton** (easiest): install Proton Experimental through Steam, open **Settings → Linux runner**, pick it under *Installed Wine & Proton*, leave the prefix blank and save. The launcher creates the prefix when you first press Play.
+**With Proton** (easiest): install Proton Experimental through Steam. Without `umu-run`, the launcher uses it by itself; to choose a version, open **Settings → Linux runner**, pick it under *Installed Wine & Proton*, leave the prefix blank and save. The launcher creates the prefix when you first press Play.
 
 **With Wine or umu-run:** set up a prefix that already works first (for plain Wine that includes DXVK and vkd3d-proton), then pick it in the same place.
 

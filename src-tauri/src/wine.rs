@@ -43,11 +43,49 @@ pub fn set_active_runner(cfg: LinuxRunnerConfig) {
     }
 }
 
+/// The saved runner settings, with an untouched "Auto" turned into Proton where that applies.
 pub fn active_runner() -> LinuxRunnerConfig {
-    active_runner_lock()
+    let saved = active_runner_lock()
         .read()
         .map(|g| g.clone())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let (Some(home), None) = (std::env::var_os("HOME"), std::env::var_os("WINEPREFIX")) else {
+        return saved;
+    };
+    prefer_proton(saved, Path::new(&home), &which_on_path)
+}
+
+/// Plain Wine rarely has what the game needs (DXVK, vkd3d-proton), while Proton brings both. So
+/// "Auto" with nothing filled in and no umu-run uses an installed Proton, Experimental first.
+fn prefer_proton(
+    cfg: LinuxRunnerConfig,
+    home: &Path,
+    find: &dyn Fn(&str) -> Option<PathBuf>,
+) -> LinuxRunnerConfig {
+    let filled = |v: &Option<String>| v.as_deref().is_some_and(|s| !s.trim().is_empty());
+    if cfg.kind != RunnerKind::Auto
+        || filled(&cfg.command)
+        || filled(&cfg.prefix)
+        || find("umu-run").is_some()
+    {
+        return cfg;
+    }
+    let protons: Vec<InstalledRunner> = installed_runners(home, find)
+        .into_iter()
+        .filter(|r| r.kind == RunnerKind::Proton)
+        .collect();
+    let Some(pick) = protons
+        .iter()
+        .find(|r| r.label.contains("Experimental"))
+        .or_else(|| protons.last())
+    else {
+        return cfg;
+    };
+    LinuxRunnerConfig {
+        kind: RunnerKind::Proton,
+        command: Some(pick.command.clone()),
+        ..cfg
+    }
 }
 
 /// Looks up `bin` on `PATH` using `std::env::var_os("PATH")`.
@@ -674,5 +712,28 @@ mod tests {
         assert!(is_path_env_key("MINIXS_HOME"));
         assert!(!is_path_env_key("LARP_HDR"));
         assert!(!is_path_env_key("PATH"));
+    }
+
+    #[test]
+    fn untouched_auto_uses_an_installed_proton_unless_umu_is_there() {
+        let home = tempfile::tempdir().unwrap();
+        let common = home.path().join(".local/share/Steam/steamapps/common");
+        for name in ["Proton - Experimental", "Proton 9.0"] {
+            std::fs::create_dir_all(common.join(name)).unwrap();
+            std::fs::write(common.join(name).join("proton"), "").unwrap();
+        }
+        let auto = LinuxRunnerConfig::default();
+        let picked = prefer_proton(auto.clone(), home.path(), &|_| None);
+        assert_eq!(picked.kind, RunnerKind::Proton);
+        assert!(picked.command.unwrap().ends_with("Proton - Experimental/proton"));
+
+        let umu = |bin: &str| (bin == "umu-run").then(|| PathBuf::from("/usr/bin/umu-run"));
+        assert_eq!(prefer_proton(auto.clone(), home.path(), &umu), auto);
+
+        let own_prefix = LinuxRunnerConfig {
+            prefix: Some("/games/prefix".to_owned()),
+            ..auto
+        };
+        assert_eq!(prefer_proton(own_prefix.clone(), home.path(), &|_| None), own_prefix);
     }
 }
