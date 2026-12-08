@@ -187,8 +187,8 @@ export function parseWhatsNewBullets(
 }
 
 export const FALLBACK_LAUNCHER_HIGHLIGHTS: string[] = [
-  "Dedicated top-level Mods tab: promoted Mods out of Settings with a live active-mod count badge, Add Mod (.dll / .asi) file picker with overwrite confirmation, Search + Active/Disabled filters, Enable/Disable All, safe Remove confirmation, Browse Open-Source Mods link, and a dedicated winmm.dll Proxy card.",
-  "Auto Stream Budget (DXGI Smart Memory) for MiniXS v2.1+: built-in presets no longer clamp VRAM with a hardcoded 2000 MB cap on v2.1+ builds, Settings adds a Texture Stream Budget control with a 1-click Auto (Recommended) button, and the Play summary bar displays Auto budget at a glance.",
-  "Fixed in-world TV green screen & peak VRAM telemetry (thanks @arthurvanl, PR #4 & #5): Skip Intro Videos now sends LARP_SKIP_INTRO=1 on v2 builds (keeping in-world TV playback intact), and telemetry no longer reports total GPU VRAM size as peak VRAM in use.",
-  "Fixed maximized startup & window-state persistence across self-updates: first launch opens maximized cleanly on every monitor while custom windowed sizes and positions now save atomically on resize, move, close, and self-update.",
+  "Zero-friction newcomer launch: when no MiniXS build is installed yet, the main Play button turns directly into Download MiniXS v2.1.0, and the new 1-click Auto-Tune for My PC button sets safe resolution, RT, DXGI Auto Stream Budget, and a compatible Frame Generation backend for your hardware.",
+  "Fixed silent Frame Generation off on RTX 20/30-series & AMD GPUs (thanks @arthurvanl, PR #6): selecting DLSS Frame Gen on a GPU without DLSS FG support now falls back automatically to a compatible backend instead of disabling Frame Generation.",
+  "Pre-launch safety guardrails & friendly shader notice: warns before launching 6 GB VRAM GPUs with RT or >1080p, prevents the incompatible 720p + FSR4 crash combo with 1-click safe fixes, and displays a concise background shader-compile banner on new builds.",
+  "Top-level Saves tab, unified Updates area & cleaner Graphics settings: Saves now has its own sidebar tab (Quick Backup, Open Folder, Import, Restore), MiniXS and Launcher updates live together, and manual Stream Budget overrides are tucked into Advanced Settings so MiniXS v2.1+'s DXGI Auto Stream Budget stays active by default.",
 ];

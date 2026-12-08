@@ -98,6 +98,10 @@ interface PlayViewProps {
   isVerifiedTester: boolean;
   onApplyForTester: () => void;
   onSetHidePrereleaseWarning?: (hide: boolean) => void;
+  onAutoTuneForPc?: () => void;
+  autoTuning?: boolean;
+  onCheckSelfUpdate?: () => void;
+  checkingSelfUpdate?: boolean;
   modsState?: ModsState | null;
   modsBusy?: boolean;
   onDisableWinmmProxy?: () => void;
@@ -110,6 +114,7 @@ const VALID_NAV_TABS: readonly NavTab[] = [
   "setup",
   "settings",
   "mods",
+  "saves",
   "lab",
   "logs",
   "tester",
@@ -130,6 +135,8 @@ function defaultSecondaryTabLabel(tab: NavTab): string {
       return "Open Settings";
     case "mods":
       return "Open Mods";
+    case "saves":
+      return "Open Saves";
     case "setup":
       return "Open Setup";
     case "logs":
@@ -247,6 +254,10 @@ export function PlayView({
   isVerifiedTester,
   onApplyForTester: _onApplyForTester,
   onSetHidePrereleaseWarning,
+  onAutoTuneForPc,
+  autoTuning = false,
+  onCheckSelfUpdate,
+  checkingSelfUpdate = false,
   modsState = null,
   modsBusy = false,
   onDisableWinmmProxy,
@@ -303,10 +314,6 @@ export function PlayView({
     Boolean(activeBuildVersion) &&
     config.last_warmed_minivi_version !== activeBuildVersion &&
     dismissedColdNoticeFor !== activeBuildVersion;
-  const isLowVramOrArc =
-    (hardware.gpu.vram_mb > 0 && hardware.gpu.vram_mb <= 9216) ||
-    hardware.gpu.vendor === "intel" ||
-    hardware.gpu.name.toLowerCase().includes("arc");
 
   // Merge live remote advisories (`advisories.json`) with release metadata so broken/recalled
   // builds or SHA-256 hashes can be flagged instantly without shipping a launcher update.
@@ -548,194 +555,213 @@ export function PlayView({
 
       {(miniViUpdateRelease != null || launcherUpdate?.update_available) && (
         <div className="update-banner-stack">
-          {miniViUpdateRelease && activeBuild && (
-            <section
-              className="update-banner"
-              aria-label="New MiniXS build available"
-            >
-              <div className="update-banner-row">
-                <div className="update-banner-main">
-                  <div className="update-banner-head">
-                    <ArrowUpCircle size={16} strokeWidth={1.75} className="update-banner-icon" />
-                    <strong className="update-banner-title">
-                      New MiniXS build available:{" "}
-                      <span className="mono">{miniViUpdateRelease.tag_name}</span>{" "}
-                      <span className="update-banner-current">
-                        (you&apos;re on <span className="mono">{activeBuild.version}</span>)
+          <section
+            className="update-banner"
+            aria-label="Updates available"
+            style={{ display: "flex", flexDirection: "column", gap: 12 }}
+          >
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+              <span
+                className="mono"
+                style={{
+                  fontSize: 10.5,
+                  fontWeight: 700,
+                  letterSpacing: "0.06em",
+                  textTransform: "uppercase",
+                  color: "var(--accent)",
+                }}
+              >
+                Updates Available
+              </span>
+            </div>
+
+            {miniViUpdateRelease && activeBuild && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                <div className="update-banner-row">
+                  <div className="update-banner-main">
+                    <div className="update-banner-head">
+                      <ArrowUpCircle size={16} strokeWidth={1.75} className="update-banner-icon" />
+                      <strong className="update-banner-title">
+                        MiniXS Engine:{" "}
+                        <span className="mono">{miniViUpdateRelease.tag_name}</span>{" "}
+                        <span className="update-banner-current">
+                          (installed: <span className="mono">{activeBuild.version}</span>)
+                        </span>
+                      </strong>
+                    </div>
+                    <div className="update-banner-sub">
+                      <span>
+                        {miniViUpdateSummary ??
+                          "Latest stable MiniXS release verified via SHA-256."}
                       </span>
-                    </strong>
-                  </div>
-                  <div className="update-banner-sub">
-                    <span>
-                      {miniViUpdateSummary ??
-                        "Latest stable MiniXS release verified via SHA-256."}
-                    </span>
-                    {miniViUpdateRelease.body?.trim() && (
+                      {miniViUpdateRelease.body?.trim() && (
+                        <button
+                          type="button"
+                          className="update-banner-link"
+                          onClick={() => setShowMiniViNotes((v) => !v)}
+                        >
+                          {showMiniViNotes ? (
+                            <ChevronDown size={13} strokeWidth={1.75} />
+                          ) : (
+                            <ChevronRight size={13} strokeWidth={1.75} />
+                          )}
+                          <span>{showMiniViNotes ? "Hide notes" : "Release notes"}</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="update-banner-link"
-                        onClick={() => setShowMiniViNotes((v) => !v)}
+                        onClick={() => onOpenWhatsNew("minivi")}
                       >
-                        {showMiniViNotes ? (
-                          <ChevronDown size={13} strokeWidth={1.75} />
-                        ) : (
-                          <ChevronRight size={13} strokeWidth={1.75} />
-                        )}
-                        <span>{showMiniViNotes ? "Hide notes" : "Release notes"}</span>
+                        <Sparkles size={12} strokeWidth={1.75} />
+                        <span>What&apos;s New</span>
                       </button>
-                    )}
+                      {miniViUpdateRelease.html_url && (
+                        <button
+                          type="button"
+                          className="update-banner-link"
+                          onClick={() => onOpenExternalUrl(miniViUpdateRelease.html_url)}
+                        >
+                          <ExternalLink size={12} strokeWidth={1.75} />
+                          <span>GitHub</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="update-banner-actions">
                     <button
                       type="button"
-                      className="update-banner-link"
-                      onClick={() => onOpenWhatsNew("minivi")}
+                      className="btn btn-primary"
+                      disabled={isBusy || isInstallingMiniViUpdate}
+                      onClick={handleDownloadAndSwitchMiniVi}
+                      title={
+                        installedMiniViUpdateBuild
+                          ? `Switch active build to ${miniViUpdateRelease.tag_name}`
+                          : `Download ${miniViUpdateRelease.tag_name}, verify SHA-256, and select it`
+                      }
                     >
-                      <Sparkles size={12} strokeWidth={1.75} />
-                      <span>What&apos;s New</span>
-                    </button>
-                    {miniViUpdateRelease.html_url && (
-                      <button
-                        type="button"
-                        className="update-banner-link"
-                        onClick={() => onOpenExternalUrl(miniViUpdateRelease.html_url)}
-                      >
-                        <ExternalLink size={12} strokeWidth={1.75} />
-                        <span>GitHub</span>
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                <div className="update-banner-actions">
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    disabled={isBusy || isInstallingMiniViUpdate}
-                    onClick={handleDownloadAndSwitchMiniVi}
-                    title={
-                      installedMiniViUpdateBuild
-                        ? `Switch active build to ${miniViUpdateRelease.tag_name}`
-                        : `Download ${miniViUpdateRelease.tag_name}, verify SHA-256, and select it`
-                    }
-                  >
-                    <Download size={14} strokeWidth={1.75} />
-                    <span>
-                      {isInstallingMiniViUpdate
-                        ? buildProgress?.message || "Downloading & verifying..."
-                        : installedMiniViUpdateBuild
-                        ? `Switch to ${miniViUpdateRelease.tag_name}`
-                        : "Download & Switch"}
-                    </span>
-                  </button>
-                </div>
-              </div>
-
-              {showMiniViNotes && miniViUpdateRelease.body?.trim() && (
-                <pre className="update-banner-notes mono">{miniViUpdateRelease.body.trim()}</pre>
-              )}
-            </section>
-          )}
-
-          {launcherUpdate?.update_available && (
-            <section
-              className="update-banner"
-              aria-label="New MiniXS Launcher update available"
-            >
-              <div className="update-banner-row">
-                <div className="update-banner-main">
-                  <div className="update-banner-head">
-                    <Download size={16} strokeWidth={1.75} className="update-banner-icon" />
-                    <strong className="update-banner-title">
-                      New MiniXS Launcher available:{" "}
-                      <span className="mono">v{launcherUpdate.latest_version}</span>{" "}
-                      <span className="update-banner-current">
-                        (you&apos;re on <span className="mono">v{launcherVersion}</span>)
+                      <Download size={14} strokeWidth={1.75} />
+                      <span>
+                        {isInstallingMiniViUpdate
+                          ? buildProgress?.message || "Downloading & verifying..."
+                          : installedMiniViUpdateBuild
+                          ? `Switch to ${miniViUpdateRelease.tag_name}`
+                          : "Download & Switch"}
                       </span>
-                    </strong>
+                    </button>
                   </div>
-                  <div className="update-banner-sub">
-                    <span>
-                      {launcherUpdateSummary ??
-                        "Includes the latest launcher fixes, telemetry, and compatibility updates."}
-                    </span>
-                    {launcherUpdate.notes?.trim() && (
+                </div>
+
+                {showMiniViNotes && miniViUpdateRelease.body?.trim() && (
+                  <pre className="update-banner-notes mono">{miniViUpdateRelease.body.trim()}</pre>
+                )}
+              </div>
+            )}
+
+            {miniViUpdateRelease && activeBuild && launcherUpdate?.update_available && (
+              <div style={{ height: 1, background: "var(--border)" }} />
+            )}
+
+            {launcherUpdate?.update_available && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                <div className="update-banner-row">
+                  <div className="update-banner-main">
+                    <div className="update-banner-head">
+                      <Download size={16} strokeWidth={1.75} className="update-banner-icon" />
+                      <strong className="update-banner-title">
+                        MiniXS Launcher:{" "}
+                        <span className="mono">v{launcherUpdate.latest_version}</span>{" "}
+                        <span className="update-banner-current">
+                          (installed: <span className="mono">v{launcherVersion}</span>)
+                        </span>
+                      </strong>
+                    </div>
+                    <div className="update-banner-sub">
+                      <span>
+                        {launcherUpdateSummary ??
+                          "Includes the latest launcher fixes, telemetry, and compatibility updates."}
+                      </span>
+                      {launcherUpdate.notes?.trim() && (
+                        <button
+                          type="button"
+                          className="update-banner-link"
+                          onClick={() => setShowLauncherNotes((v) => !v)}
+                        >
+                          {showLauncherNotes ? (
+                            <ChevronDown size={13} strokeWidth={1.75} />
+                          ) : (
+                            <ChevronRight size={13} strokeWidth={1.75} />
+                          )}
+                          <span>{showLauncherNotes ? "Hide notes" : "Release notes"}</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="update-banner-link"
-                        onClick={() => setShowLauncherNotes((v) => !v)}
+                        onClick={() => onOpenWhatsNew("launcher")}
                       >
-                        {showLauncherNotes ? (
-                          <ChevronDown size={13} strokeWidth={1.75} />
-                        ) : (
-                          <ChevronRight size={13} strokeWidth={1.75} />
-                        )}
-                        <span>{showLauncherNotes ? "Hide notes" : "Release notes"}</span>
+                        <Sparkles size={12} strokeWidth={1.75} />
+                        <span>What&apos;s New</span>
                       </button>
-                    )}
+                      {launcherUpdate.release_url && (
+                        <button
+                          type="button"
+                          className="update-banner-link"
+                          onClick={() => onOpenExternalUrl(launcherUpdate.release_url)}
+                        >
+                          <ExternalLink size={12} strokeWidth={1.75} />
+                          <span>GitHub</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="update-banner-actions">
                     <button
                       type="button"
-                      className="update-banner-link"
-                      onClick={() => onOpenWhatsNew("launcher")}
+                      className="btn btn-primary"
+                      disabled={
+                        launcherUpdateProgress != null ||
+                        (launcherUpdate.can_auto_update && isBusy)
+                      }
+                      onClick={onInstallSelfUpdate}
+                      title={
+                        launcherUpdate.can_auto_update && isBusy
+                          ? "Close the running game before updating the launcher (otherwise active session logs/telemetry won't be captured)."
+                          : launcherUpdate.can_auto_update
+                          ? `Download, verify SHA-256, and restart into v${launcherUpdate.latest_version}`
+                          : `Open release page for v${launcherUpdate.latest_version}`
+                      }
                     >
-                      <Sparkles size={12} strokeWidth={1.75} />
-                      <span>What&apos;s New</span>
+                      <Download size={14} strokeWidth={1.75} />
+                      <span>
+                        {launcherUpdateProgress
+                          ? launcherUpdateProgress.message
+                          : launcherUpdate.can_auto_update
+                          ? "Update & Restart"
+                          : `Open v${launcherUpdate.latest_version}`}
+                      </span>
                     </button>
-                    {launcherUpdate.release_url && (
-                      <button
-                        type="button"
-                        className="update-banner-link"
-                        onClick={() => onOpenExternalUrl(launcherUpdate.release_url)}
-                      >
-                        <ExternalLink size={12} strokeWidth={1.75} />
-                        <span>GitHub</span>
-                      </button>
-                    )}
                   </div>
                 </div>
 
-                <div className="update-banner-actions">
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    disabled={
-                      launcherUpdateProgress != null ||
-                      (launcherUpdate.can_auto_update && isBusy)
-                    }
-                    onClick={onInstallSelfUpdate}
-                    title={
-                      launcherUpdate.can_auto_update && isBusy
-                        ? "Close the running game before updating the launcher (otherwise active session logs/telemetry won't be captured)."
-                        : launcherUpdate.can_auto_update
-                        ? `Download, verify SHA-256, and restart into v${launcherUpdate.latest_version}`
-                        : `Open release page for v${launcherUpdate.latest_version}`
-                    }
-                  >
-                    <Download size={14} strokeWidth={1.75} />
+                {launcherUpdate.can_auto_update && isBusy && (
+                  <div className="update-banner-running-note" role="status">
+                    <AlertTriangle size={13} strokeWidth={1.75} />
                     <span>
-                      {launcherUpdateProgress
-                        ? launcherUpdateProgress.message
-                        : launcherUpdate.can_auto_update
-                        ? "Update & Restart"
-                        : `Open v${launcherUpdate.latest_version}`}
+                      Close the running game before updating the launcher (otherwise active session
+                      logs/telemetry won&apos;t be captured).
                     </span>
-                  </button>
-                </div>
+                  </div>
+                )}
+
+                {showLauncherNotes && launcherUpdate.notes?.trim() && (
+                  <pre className="update-banner-notes mono">{launcherUpdate.notes.trim()}</pre>
+                )}
               </div>
-
-              {launcherUpdate.can_auto_update && isBusy && (
-                <div className="update-banner-running-note" role="status">
-                  <AlertTriangle size={13} strokeWidth={1.75} />
-                  <span>
-                    Close the running game before updating the launcher (otherwise active session
-                    logs/telemetry won&apos;t be captured).
-                  </span>
-                </div>
-              )}
-
-              {showLauncherNotes && launcherUpdate.notes?.trim() && (
-                <pre className="update-banner-notes mono">{launcherUpdate.notes.trim()}</pre>
-              )}
-            </section>
-          )}
+            )}
+          </section>
         </div>
       )}
 
@@ -1093,6 +1119,32 @@ export function PlayView({
                 </>
               )}
             </>
+          ) : !activeBuild ? (
+            <button
+              type="button"
+              className="play-cta"
+              disabled={Boolean(installingReleaseTag) || buildProgress != null}
+              onClick={() => {
+                const target = recommendedRelease ?? effectiveReleases[0] ?? null;
+                if (target?.exe_asset) {
+                  onInstallRelease(target);
+                } else {
+                  onFetchReleases();
+                }
+              }}
+              title="Download and install the latest official MiniXS build from GitHub"
+            >
+              <Download size={15} strokeWidth={2.1} />
+              <span>
+                {installingReleaseTag
+                  ? `Downloading ${installingReleaseTag}...`
+                  : recommendedRelease
+                  ? `Download MiniXS ${recommendedRelease.tag_name}`
+                  : releasesLoading
+                  ? "Checking MiniXS Releases..."
+                  : "Download MiniXS v2.1.0"}
+              </span>
+            </button>
           ) : (
             <button
               type="button"
@@ -1157,6 +1209,24 @@ export function PlayView({
             ))}
           </select>
 
+          {onAutoTuneForPc && (
+            <button
+              type="button"
+              className={!config.auto_settings_applied ? "btn" : "btn btn-ghost"}
+              style={
+                !config.auto_settings_applied
+                  ? { borderColor: "var(--accent)", color: "var(--text)" }
+                  : undefined
+              }
+              onClick={onAutoTuneForPc}
+              disabled={isBusy || autoTuning}
+              title={`Automatically tune resolution, RT, DXGI Auto Stream Budget, and Frame Generation backend for ${hardware.gpu.name} (${hardware.gpu.vram_gb_label} / ${hardware.system_ram_gb_label} RAM)`}
+            >
+              <Sparkles size={13} />
+              <span>{autoTuning ? "Tuning..." : "Auto-Tune for My PC"}</span>
+            </button>
+          )}
+
           <button
             type="button"
             className="btn btn-ghost"
@@ -1170,15 +1240,24 @@ export function PlayView({
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-          {!isBusy && preflight.ready_to_play && (
-            <span
-              style={{ fontSize: 11.5, color: "var(--text-muted)" }}
-              title="Pipeline cache is saved to disk automatically after your first launch."
-            >
-              First launch compiles pipelines once (~5&ndash;15 min); repeat launches start in ~25s.
+          {!isBusy && !activeBuild && (
+            <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+              No MiniXS build installed yet &mdash; click{" "}
+              <strong>
+                {recommendedRelease ? `Download MiniXS ${recommendedRelease.tag_name}` : "Download MiniXS v2.1.0"}
+              </strong>{" "}
+              to install automatically, or pick a <strong>Local Exe</strong>.
             </span>
           )}
-          {!preflight.ready_to_play && (
+          {!isBusy && activeBuild && preflight.ready_to_play && (
+            <span
+              style={{ fontSize: 11.5, color: "var(--text-muted)" }}
+              title="Shaders compile automatically in the background and stay cached across launches."
+            >
+              Shaders compile in the background on new builds (2&ndash;3 min); repeat launches start fast.
+            </span>
+          )}
+          {!preflight.ready_to_play && activeBuild && (
             <button type="button" className="btn" onClick={() => onNavigate("setup")}>
               Finish Setup
             </button>
@@ -1503,13 +1582,14 @@ export function PlayView({
         <div className="cold-warmup-wrap">
           <section
             className="cold-warmup-banner"
-            aria-label="First-launch shader warmup notice"
+            aria-label="New build shader compile notice"
           >
             <div className="cold-warmup-head">
               <div className="cold-warmup-title-row">
                 <Info size={16} strokeWidth={2} className="cold-warmup-icon" />
                 <strong className="cold-warmup-title">
-                  First launch after an update rebuilds shaders &amp; pipelines.
+                  New build installed &mdash; shaders compile in the background for the first
+                  2&ndash;3 minutes (brief hitches are normal).
                 </strong>
                 <span className="cold-warmup-ver mono">{activeBuildVersion}</span>
               </div>
@@ -1517,7 +1597,7 @@ export function PlayView({
                 type="button"
                 className="icon-btn"
                 title="Dismiss notice"
-                aria-label="Dismiss shader warmup notice"
+                aria-label="Dismiss shader compile notice"
                 onClick={() => {
                   if (dontShowColdForVersion) {
                     onDismissColdLaunchNotice(activeBuildVersion);
@@ -1529,38 +1609,16 @@ export function PlayView({
                 <X size={14} />
               </button>
             </div>
-            <p className="cold-warmup-body">
-              The very first launch compiles GPU pipelines once (<strong>~5&ndash;15 minutes</strong>{" "}
-              depending on your CPU/GPU) and may briefly show a dark screen or stutter during intro
-              cutscenes while shaders finish. Compiled pipelines are saved to disk automatically so{" "}
-              <strong>every subsequent launch starts in ~25 seconds</strong>.
-            </p>
-            {isLowVramOrArc && (
-              <p className="cold-warmup-lowvram">
-                <strong>6–8 GB VRAM / Intel Arc tip:</strong> On 6–8 GB VRAM GPUs (or Intel Arc),
-                the first 1–2 runs can feel extra choppy while shaders build — running{" "}
-                <strong>Preload Shaders</strong> once and letting the intro warm up helps
-                significantly.
-              </p>
-            )}
-            <div className="cold-warmup-footer">
+            <div className="cold-warmup-footer" style={{ marginTop: 8 }}>
               <label className="cold-warmup-check">
                 <input
                   type="checkbox"
                   checked={dontShowColdForVersion}
                   onChange={(e) => setDontShowColdForVersion(e.target.checked)}
                 />
-                <span>Don&apos;t show again for this version (auto-hides after 2 launches)</span>
+                <span>Don&apos;t show again for {activeBuildVersion}</span>
               </label>
               <div className="cold-warmup-actions">
-                <button
-                  type="button"
-                  className="btn"
-                  style={{ height: 26, padding: "0 10px", fontSize: 11.5 }}
-                  onClick={() => onNavigate("setup")}
-                >
-                  Preload Shaders
-                </button>
                 <button
                   type="button"
                   className="btn btn-primary"
@@ -1789,11 +1847,11 @@ export function PlayView({
 
       {/* Split Lower Workspace: Releases/Source (Left) + Preflight & Local Builds (Right) */}
       <div className="play-split">
-        {/* Left Pane: MiniVI Releases & Source Builder */}
+        {/* Left Pane: Unified Updates (MiniXS Builds + Launcher Updater) & Source Builder */}
         <section className="play-pane" ref={releasesPaneRef}>
           <div className="pane-head">
             <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-              <h2 className="pane-title">Releases</h2>
+              <h2 className="pane-title">Updates &amp; Builds</h2>
               <div className="seg">
                 <button
                   type="button"
@@ -1884,6 +1942,66 @@ export function PlayView({
 
           {paneMode === "releases" ? (
             <>
+              {/* Unified Launcher Self-Updater Status Row inside Updates & Builds */}
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 10,
+                  padding: "8px 10px",
+                  borderRadius: 6,
+                  border: "1px solid var(--border)",
+                  background: "var(--bg-control)",
+                  fontSize: 12,
+                  flexWrap: "wrap",
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <strong style={{ color: "var(--text-primary)" }}>Launcher</strong>
+                  <span className="mono" style={{ color: "var(--text-secondary)" }}>
+                    v{launcherVersion}
+                  </span>
+                  {launcherUpdate?.update_available ? (
+                    <span className="lab-badge accent">
+                      v{launcherUpdate.latest_version} available
+                    </span>
+                  ) : (
+                    <span style={{ color: "var(--text-muted)", fontSize: 11.5 }}>Up to date</span>
+                  )}
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  {launcherUpdate?.update_available ? (
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      style={{ height: 24, padding: "0 9px", fontSize: 11 }}
+                      disabled={
+                        launcherUpdateProgress != null ||
+                        (launcherUpdate.can_auto_update && isBusy)
+                      }
+                      onClick={onInstallSelfUpdate}
+                    >
+                      {launcherUpdateProgress
+                        ? launcherUpdateProgress.message
+                        : launcherUpdate.can_auto_update
+                        ? "Update & Restart"
+                        : `Open v${launcherUpdate.latest_version}`}
+                    </button>
+                  ) : onCheckSelfUpdate ? (
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      style={{ height: 24, padding: "0 8px", fontSize: 11 }}
+                      disabled={checkingSelfUpdate}
+                      onClick={onCheckSelfUpdate}
+                    >
+                      {checkingSelfUpdate ? "Checking..." : "Check Launcher Update"}
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+
               {releasesError && (
                 <div style={{ fontSize: 12, color: "var(--warn)" }}>
                   Could not check GitHub Releases ({releasesError}).

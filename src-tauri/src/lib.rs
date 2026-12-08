@@ -712,6 +712,62 @@ async fn reset_to_recommended(state: State<'_, AppState>) -> Result<LauncherConf
     Ok(cfg.clone())
 }
 
+/// 1-click "Auto-Tune for My PC": reads GPU model/VRAM/RAM + active MiniXS version and picks
+/// safe resolution, RT on/off, Auto Stream Budget (DXGI Smart Memory on v2.1+), and a compatible
+/// Frame Generation backend without touching saves/cache/input preferences.
+#[tauri::command]
+async fn auto_tune_for_pc(state: State<'_, AppState>) -> Result<LauncherConfig, String> {
+    let mut cfg = state.config.lock().await;
+    let prev_mnk = cfg.launch_settings.mouse_keyboard;
+    let prev_fullscreen = cfg.launch_settings.fullscreen;
+    let prev_cache = cfg.launch_settings.cache_dir.clone();
+    let prev_data = cfg.launch_settings.data_dir.clone();
+
+    let active_ver = cfg.active_build().map(|b| b.version.clone());
+    let is_v2 = active_build_is_v2(&cfg);
+    let is_8gb_16gb_rig = state.hardware.gpu.vram_tier == VramTier::Low8Gb
+        && state.hardware.system_ram_mb > 0
+        && state.hardware.system_ram_mb <= 18_432;
+
+    let (target_profile_id, mut tuned) = if is_8gb_16gb_rig
+        && cfg.profiles.iter().any(|p| p.id == SAFE_8GB_16GB_PROFILE_ID)
+    {
+        (
+            SAFE_8GB_16GB_PROFILE_ID.to_owned(),
+            safe_8gb_16gb_settings_for_version(&state.hardware, active_ver.as_deref()),
+        )
+    } else {
+        (
+            "default".to_owned(),
+            recommend_settings_for_version(&state.hardware, is_v2).settings,
+        )
+    };
+
+    tuned.mouse_keyboard = prev_mnk;
+    tuned.fullscreen = prev_fullscreen;
+    tuned.cache_dir = prev_cache;
+    tuned.data_dir = prev_data;
+    tuned.frame_gen_type = effective_frame_gen_type(
+        &tuned.frame_gen_type,
+        state.hardware.gpu.supports_dlss_fg,
+    )
+    .to_owned();
+    if crate::config::is_minivi_v2_1_or_newer(active_ver.as_deref()) {
+        tuned.stream_budget_mb = None;
+    }
+
+    cfg.pre_lab_profile_id = None;
+    cfg.pre_lab_settings = None;
+    cfg.active_profile_id = target_profile_id.clone();
+    cfg.launch_settings = tuned.clone();
+    cfg.auto_settings_applied = true;
+    if let Some(p) = cfg.profiles.iter_mut().find(|p| p.id == target_profile_id) {
+        p.settings = tuned;
+    }
+    save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+    Ok(cfg.clone())
+}
+
 #[tauri::command]
 async fn set_input_mode_preference(
     mouse_keyboard: bool,
@@ -3369,6 +3425,7 @@ pub fn run() {
             update_profile,
             delete_profile,
             reset_to_recommended,
+            auto_tune_for_pc,
             set_input_mode_preference,
             set_theme,
             set_auto_update_launcher,

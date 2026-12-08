@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ArrowRight, ChevronDown, ChevronRight, FolderOpen, Puzzle, RotateCcw, Save, Trash2, Upload } from "lucide-react";
+import { ArrowRight, ChevronDown, ChevronRight, Puzzle, Save, Trash2 } from "lucide-react";
 
 import type {
   EnvOverride,
@@ -8,8 +8,6 @@ import type {
   LaunchProfile,
   LaunchSettings,
   PresentMonStatus,
-  SaveBackupInfo,
-  SaveFolderInfo,
   TelemetryPreview,
 } from "../types/launcher";
 
@@ -24,14 +22,8 @@ interface SettingsViewProps {
   settings: LaunchSettings;
   profiles: LaunchProfile[];
   activeProfileId: string;
-  saveFolders: SaveFolderInfo[];
-  saveBackups: SaveBackupInfo[];
-  saveBackupBusy: boolean;
-  onCreateSaveBackup: () => void;
-  onRestoreSaveBackup: (backupId: string) => void;
-  onImportSaveFolder: () => void;
-  onDeleteSaveBackup: (backupId: string) => void;
-  onOpenSavesFolder: () => void;
+  saveBackupsCount?: number;
+  onOpenSavesTab?: () => void;
   enabledModsCount?: number;
   totalModsCount?: number;
   onOpenModsTab?: () => void;
@@ -61,8 +53,6 @@ interface SettingsViewProps {
   onUpdatePerfLogShareMode: (mode: "ask" | "always" | "never") => void;
   onUpdateSettings: (next: LaunchSettings) => void;
   onPickCacheDir: () => void;
-  onPickDataDir: () => void;
-  onRefreshSaveFolders: () => void;
   onSelectProfile: (profileId: string) => void;
   onCreateProfile: (name: string, description: string) => void;
   onUpdateProfile: (profileId: string, name?: string | null) => void;
@@ -76,20 +66,6 @@ interface SettingsViewProps {
   onRunFullOfflinePreload: () => void;
   fullPreloadDisabled: boolean;
   onApplySafeNvProfile?: () => void;
-}
-
-function formatSaveModified(folder: SaveFolderInfo): string {
-  if (!folder.exists || folder.modified_epoch_secs === 0) {
-    return "Not created yet";
-  }
-  const dateStr = new Date(folder.modified_epoch_secs * 1000).toLocaleString(undefined, {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-  return `Modified ${dateStr} · ${folder.file_count} file${folder.file_count === 1 ? "" : "s"}`;
 }
 
 const QUICK_OVERRIDES: {
@@ -182,14 +158,8 @@ export function SettingsView({
   settings,
   profiles,
   activeProfileId,
-  saveFolders,
-  saveBackups,
-  saveBackupBusy,
-  onCreateSaveBackup,
-  onRestoreSaveBackup,
-  onImportSaveFolder,
-  onDeleteSaveBackup,
-  onOpenSavesFolder,
+  saveBackupsCount = 0,
+  onOpenSavesTab,
   enabledModsCount = 0,
   totalModsCount = 0,
   onOpenModsTab,
@@ -215,8 +185,6 @@ export function SettingsView({
   onUpdatePerfLogShareMode,
   onUpdateSettings,
   onPickCacheDir,
-  onPickDataDir,
-  onRefreshSaveFolders,
   onSelectProfile,
   onCreateProfile,
   onUpdateProfile,
@@ -1091,57 +1059,6 @@ export function SettingsView({
               </button>
             </div>
           </div>
-
-          {isV2Build && (
-            <div className="flat-row">
-              <div className="flat-row-main">
-                <span className="flat-row-title">Texture Stream Budget</span>
-                <span className="flat-row-sub">
-                  {settings.stream_budget_mb
-                    ? `Manual override (--stream-budget ${settings.stream_budget_mb}). Click Auto (Recommended) to let MiniXS v2.1+ DXGI Smart Memory manage VRAM dynamically.`
-                    : "Auto (Recommended) — omits --stream-budget so MiniXS v2.1+ built-in DXGI Auto Stream Budget manages VRAM dynamically without blurry textures."}
-                </span>
-              </div>
-              <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
-                <button
-                  type="button"
-                  className={!settings.stream_budget_mb ? "btn btn-primary" : "btn"}
-                  style={{ height: 30, padding: "0 11px", fontSize: 12 }}
-                  onClick={() => patch({ stream_budget_mb: null })}
-                  title="Clear manual override and let MiniXS v2.1+ DXGI Smart Memory manage VRAM automatically"
-                >
-                  Auto (Recommended)
-                </button>
-                <div style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-                  <input
-                    type="number"
-                    className="input mono"
-                    style={{ width: 90, textAlign: "right" }}
-                    min={512}
-                    max={16384}
-                    step={100}
-                    placeholder="Auto"
-                    aria-label="Manual texture stream budget in MB"
-                    value={settings.stream_budget_mb ?? ""}
-                    onChange={(e) => {
-                      const raw = e.target.value.trim();
-                      if (!raw) {
-                        patch({ stream_budget_mb: null });
-                        return;
-                      }
-                      const parsed = Number.parseInt(raw, 10);
-                      if (Number.isFinite(parsed) && parsed > 0) {
-                        patch({ stream_budget_mb: Math.min(16384, parsed) });
-                      }
-                    }}
-                  />
-                  <span className="mono" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
-                    MB
-                  </span>
-                </div>
-              </div>
-            </div>
-          )}
         </div>
       </section>
 
@@ -1268,202 +1185,36 @@ export function SettingsView({
         </div>
       </section>
 
-      {/* Storage & Save Profiles */}
+      {/* Storage & Saves */}
       <section className="section-block">
-        <div className="section-heading">
-          <span>Storage &amp; Save Profiles</span>
-          <button
-            type="button"
-            className="btn-ghost"
-            style={{ fontSize: 11, fontWeight: 500 }}
-            onClick={onRefreshSaveFolders}
-          >
-            Rescan Saves
-          </button>
-        </div>
+        <h2 className="section-heading">Storage &amp; Saves</h2>
         <div className="flat-list">
-          <div className="flat-row" style={{ alignItems: "flex-start" }}>
-            <div className="flat-row-main">
-              <span className="flat-row-title">
-                Save Profile / Saves Folder (VICTORY_DATA_DIR / LARP_DATA_DIR)
-              </span>
-              <span className="flat-row-sub">
-                Defaults to <span className="mono">{defaultDataDir}</span> so saves from other forks carry over automatically.
-              </span>
-              {(() => {
-                const activePath = settings.data_dir ?? defaultDataDir;
-                const activeFolder = saveFolders.find(
-                  (f) => f.path.toLowerCase() === activePath.toLowerCase()
-                );
-                const isEmptyCustom =
-                  Boolean(settings.data_dir) &&
-                  (!activeFolder || !activeFolder.exists || activeFolder.file_count === 0);
-                return (
-                  <>
-                    <span className="flat-row-sub mono" style={{ marginTop: 2 }}>
-                      {activePath}
-                      {activeFolder ? ` · ${formatSaveModified(activeFolder)}` : ""}
-                    </span>
-                    {isEmptyCustom && (
-                      <span className="flat-row-sub" style={{ marginTop: 3, color: "var(--warn)" }}>
-                        This custom save folder currently has no save files — click Reset for default saves, or use Import Folder below to copy your existing saves in.
-                      </span>
-                    )}
-                  </>
-                );
-              })()}
-            </div>
-            <div style={{ display: "flex", gap: 6, alignItems: "center", flexShrink: 0 }}>
-              <select
-                aria-label="Save Profile Folder"
-                className="select"
-                style={{ maxWidth: 270 }}
-                value={settings.data_dir ?? ""}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  patch({ data_dir: val === "" ? null : val });
-                }}
-              >
-                {saveFolders.map((folder) => (
-                  <option
-                    key={folder.path}
-                    value={folder.is_default ? "" : folder.path}
-                  >
-                    {folder.label} — {formatSaveModified(folder)}
-                  </option>
-                ))}
-              </select>
-              <button type="button" className="btn" onClick={onPickDataDir}>
-                Browse...
-              </button>
-              {settings.data_dir && (
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => patch({ data_dir: null })}
-                  title={`Reset to ${defaultDataDir}`}
-                >
-                  Reset
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="flat-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10, flexWrap: "wrap" }}>
+          {onOpenSavesTab && (
+            <div className="flat-row">
               <div className="flat-row-main">
-                <span className="flat-row-title">
-                  Local Save Backups &amp; Import
+                <span className="flat-row-title" style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
+                  <Save size={14} strokeWidth={1.9} />
+                  <span>Saves &amp; Local Backups</span>
                 </span>
                 <span className="flat-row-sub">
-                  Back up, restore, or import your own local{" "}
-                  <span className="mono">00000000-0000-0000-0000-00007952987a</span> save storage.
-                  Restoring or importing automatically creates a safety backup of your current saves first.
+                  Open your saves folder, switch save profiles, or take 1-click backups in the dedicated
+                  Saves tab.{" "}
+                  {saveBackupsCount > 0
+                    ? `(${saveBackupsCount} local backup${saveBackupsCount === 1 ? "" : "s"})`
+                    : `(${settings.data_dir ?? defaultDataDir})`}
                 </span>
               </div>
-              <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", flexShrink: 0 }}>
-                <button
-                  type="button"
-                  className="btn"
-                  disabled={saveBackupBusy}
-                  onClick={onCreateSaveBackup}
-                  title="Copy your current local save files into a timestamped backup folder"
-                >
-                  <Save size={13} />
-                  <span>Backup Saves</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn"
-                  disabled={saveBackupBusy || fullPreloadDisabled}
-                  onClick={onImportSaveFolder}
-                  title="Import one of your own local save folders into the active save directory (auto-backs up current saves first)"
-                >
-                  <Upload size={13} />
-                  <span>Import Folder...</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  onClick={onOpenSavesFolder}
-                  title="Open active saves folder in Windows Explorer"
-                >
-                  <FolderOpen size={13} />
-                  <span>Open Folder</span>
-                </button>
-              </div>
-            </div>
-            {saveBackups.length > 0 && (
-              <div
-                style={{
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 5,
-                  padding: "8px 10px",
-                  borderRadius: 6,
-                  border: "1px solid var(--border)",
-                  background: "var(--bg-control)",
-                }}
+              <button
+                type="button"
+                className="btn"
+                style={{ flexShrink: 0 }}
+                onClick={onOpenSavesTab}
               >
-                {saveBackups.slice(0, 8).map((b) => {
-                  const dateLabel =
-                    b.created_epoch_secs > 0
-                      ? new Date(b.created_epoch_secs * 1000).toLocaleString(undefined, {
-                          month: "short",
-                          day: "numeric",
-                          hour: "2-digit",
-                          minute: "2-digit",
-                        })
-                      : "";
-                  const kb = Math.max(1, Math.round(b.total_bytes / 1024));
-                  return (
-                    <div
-                      key={b.id}
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: 8,
-                        fontSize: 12,
-                      }}
-                    >
-                      <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flexWrap: "wrap" }}>
-                        <strong style={{ color: "var(--text-primary)" }}>{b.label}</strong>
-                        <span className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                          {dateLabel ? `${dateLabel} · ` : ""}
-                          {b.file_count} file{b.file_count === 1 ? "" : "s"} · {kb} KB
-                        </span>
-                      </div>
-                      <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
-                        <button
-                          type="button"
-                          className="btn"
-                          style={{ height: 24, padding: "0 8px", fontSize: 11 }}
-                          disabled={saveBackupBusy || fullPreloadDisabled}
-                          onClick={() => onRestoreSaveBackup(b.id)}
-                          title="Restore this backup into your active save directory (creates a pre-restore safety backup first)"
-                        >
-                          <RotateCcw size={11} />
-                          <span>Restore</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          style={{ width: 24, height: 24 }}
-                          disabled={saveBackupBusy}
-                          onClick={() => onDeleteSaveBackup(b.id)}
-                          title="Delete this local backup"
-                          aria-label={`Delete save backup ${b.label}`}
-                        >
-                          <Trash2 size={12} />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
+                <span>Manage Saves</span>
+                <ArrowRight size={13} />
+              </button>
+            </div>
+          )}
 
           <div className="flat-row" style={{ alignItems: "flex-start" }}>
             <div className="flat-row-main">
@@ -2058,6 +1809,59 @@ export function SettingsView({
         {advancedOpen && (
           <div style={{ display: "flex", flexDirection: "column", gap: 10, paddingTop: 6 }}>
             <div className="flat-list">
+              {isV2Build && (
+                <div className="flat-row">
+                  <div className="flat-row-main">
+                    <span className="flat-row-title">
+                      Texture Stream Budget Override (<span className="mono">--stream-budget</span>)
+                    </span>
+                    <span className="flat-row-sub">
+                      {settings.stream_budget_mb
+                        ? `Manual override (--stream-budget ${settings.stream_budget_mb}). Click Auto (Recommended) to let MiniXS v2.1+ DXGI Smart Memory manage VRAM dynamically.`
+                        : "Auto (Recommended) — omits --stream-budget so MiniXS v2.1+ built-in DXGI Auto Stream Budget manages VRAM dynamically without blurry textures."}
+                    </span>
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+                    <button
+                      type="button"
+                      className={!settings.stream_budget_mb ? "btn btn-primary" : "btn"}
+                      style={{ height: 30, padding: "0 11px", fontSize: 12 }}
+                      onClick={() => patch({ stream_budget_mb: null })}
+                      title="Clear manual override and let MiniXS v2.1+ DXGI Smart Memory manage VRAM automatically"
+                    >
+                      Auto (Recommended)
+                    </button>
+                    <div style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                      <input
+                        type="number"
+                        className="input mono"
+                        style={{ width: 90, textAlign: "right" }}
+                        min={512}
+                        max={16384}
+                        step={100}
+                        placeholder="Auto"
+                        aria-label="Manual texture stream budget in MB"
+                        value={settings.stream_budget_mb ?? ""}
+                        onChange={(e) => {
+                          const raw = e.target.value.trim();
+                          if (!raw) {
+                            patch({ stream_budget_mb: null });
+                            return;
+                          }
+                          const parsed = Number.parseInt(raw, 10);
+                          if (Number.isFinite(parsed) && parsed > 0) {
+                            patch({ stream_budget_mb: Math.min(16384, parsed) });
+                          }
+                        }}
+                      />
+                      <span className="mono" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                        MB
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               <div className="flat-row">
                 <div className="flat-row-main">
                   <span className="flat-row-title">

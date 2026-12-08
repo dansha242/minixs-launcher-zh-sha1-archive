@@ -98,6 +98,7 @@ export const api = {
   deleteProfile: (profileId: string) =>
     invoke<LauncherConfig>("delete_profile", { profileId }),
   resetToRecommended: () => invoke<LauncherConfig>("reset_to_recommended"),
+  autoTuneForPc: () => invoke<LauncherConfig>("auto_tune_for_pc"),
   setInputModePreference: (mouseKeyboard: boolean) =>
     invoke<LauncherConfig>("set_input_mode_preference", { mouseKeyboard }),
   setTheme: (theme: "dark" | "light") => invoke<LauncherConfig>("set_theme", { theme }),

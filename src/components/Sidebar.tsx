@@ -8,6 +8,7 @@ import {
   Play,
   Puzzle,
   RefreshCw,
+  Save,
   SlidersHorizontal,
   Sun,
   Users,
@@ -31,6 +32,7 @@ interface SidebarProps {
   preflight: PreflightReport;
   processStatus: ProcessStatusPayload;
   enabledModsCount: number;
+  saveBackupsCount: number;
   labRunsCount: number;
   miniViUpdateTag: string | null;
   onlineCount: number | null;
@@ -53,6 +55,7 @@ export function Sidebar({
   preflight,
   processStatus,
   enabledModsCount,
+  saveBackupsCount,
   labRunsCount,
   miniViUpdateTag,
   onlineCount,
@@ -108,6 +111,14 @@ export function Sidebar({
       count: enabledModsCount > 0 ? String(enabledModsCount) : undefined,
       isErr: false,
       title: "Manage MiniXS v2.1.0+ native .dll / .asi mods",
+    },
+    {
+      id: "saves",
+      label: "Saves",
+      icon: Save,
+      count: saveBackupsCount > 0 ? String(saveBackupsCount) : undefined,
+      isErr: false,
+      title: "Open saves folder, switch save profiles, and manage local backups",
     },
     {
       id: "lab",

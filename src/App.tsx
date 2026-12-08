@@ -21,6 +21,7 @@ import { LabRunsView } from "./components/LabRunsView";
 import { LogsReportView } from "./components/LogsReportView";
 import { ModsView } from "./components/ModsView";
 import { PlayView } from "./components/PlayView";
+import { SavesView } from "./components/SavesView";
 import { SettingsView } from "./components/SettingsView";
 import { SetupView } from "./components/SetupView";
 import { Sidebar } from "./components/Sidebar";
@@ -126,6 +127,9 @@ export default function App() {
   const [gameFolderError, setGameFolderError] = useState<string | null>(null);
   const [seriesXrtOffModalOpen, setSeriesXrtOffModalOpen] = useState(false);
   const [seriesXrtModalBusy, setSeriesXrtModalBusy] = useState(false);
+  const [guardrailModal, setGuardrailModal] = useState<null | "vram6gb" | "fsr720p">(null);
+  const [guardrailBusy, setGuardrailBusy] = useState(false);
+  const [autoTuning, setAutoTuning] = useState(false);
   const [savingInputMode, setSavingInputMode] = useState(false);
 
   const [labRuns, setLabRuns] = useState<LabRunRecord[]>([]);
@@ -599,9 +603,10 @@ export default function App() {
       else if (e.key === "2") setActiveTab("setup");
       else if (e.key === "3") setActiveTab("settings");
       else if (e.key === "4") setActiveTab("mods");
-      else if (e.key === "5") setActiveTab("lab");
-      else if (e.key === "6") setActiveTab("logs");
-      else if (e.key === "7") setActiveTab("tester");
+      else if (e.key === "5") setActiveTab("saves");
+      else if (e.key === "6") setActiveTab("lab");
+      else if (e.key === "7") setActiveTab("logs");
+      else if (e.key === "8") setActiveTab("tester");
     };
     window.addEventListener("keydown", onKeyDown);
 
@@ -706,11 +711,13 @@ export default function App() {
   ]);
 
   useEffect(() => {
-    if (!state || activeTab !== "settings") return;
-    api
-      .listSaveBackups()
-      .then(setSaveBackups)
-      .catch(() => {});
+    if (!state) return;
+    if (activeTab === "play" || activeTab === "saves" || activeTab === "settings") {
+      api
+        .listSaveBackups()
+        .then(setSaveBackups)
+        .catch(() => {});
+    }
   }, [activeTab, Boolean(state)]);
 
   const refreshMods = useCallback(() => {
@@ -1035,8 +1042,62 @@ export default function App() {
         setSeriesXrtOffModalOpen(true);
         return;
       }
+
+      // Guardrail 1: incompatible 720p + FSR / FSR4 combo (+0x28f03e8 crash)
+      const isPortWatchLab =
+        state.config.active_profile_id === "portwatch-lab" ||
+        state.config.active_profile_id === "portwatch-lab-rt";
+      if (!isPortWatchLab) {
+        const is720p =
+          (s.console_profile === "series-s" && s.series_s_res === "720") ||
+          (s.console_profile !== "series-s" && s.resolution === "720");
+        const hasFsrOverride = s.extra_vars.some(
+          (ov) =>
+            ov.enabled &&
+            /^(?:LARP|VICTORY|MINIVI)_UPSCALER$/i.test(ov.key.trim()) &&
+            /^(?:fsr|6)/i.test(ov.value.trim())
+        );
+        if (is720p && (s.upscaler === "fsr" || hasFsrOverride)) {
+          setGuardrailModal("fsr720p");
+          return;
+        }
+
+        // Guardrail 2: 6 GB VRAM GPU with RT On or >1080p enabled
+        const is6GbCard =
+          state.hardware.gpu.vram_mb > 0 && state.hardware.gpu.vram_mb <= 6656;
+        const isAbove1080p =
+          (s.console_profile !== "series-s" &&
+            ["1440", "4k", "1080to1440", "native"].includes(s.resolution)) ||
+          (s.console_profile === "series-s" && ["1440", "4k"].includes(s.series_s_res));
+        if (is6GbCard && (!isRtOff || isAbove1080p)) {
+          setGuardrailModal("vram6gb");
+          return;
+        }
+      }
     }
     await executeLaunchPlay();
+  };
+
+  const handleAutoTuneForPc = async () => {
+    if (!state || autoTuning) return;
+    setAutoTuning(true);
+    try {
+      const config = await api.autoTuneForPc();
+      setState((prev) => (prev ? { ...prev, config } : prev));
+      const s = config.launch_settings;
+      const resLabel =
+        s.console_profile === "series-s"
+          ? `Series S ${s.series_s_res}p`
+          : `Series X ${s.resolution === "native" ? "Native" : s.resolution}`;
+      const rtLabel = s.ray_tracing_mode === "hw" ? "HW RT On" : "RT Off";
+      showToast(
+        `Auto-Tuned for ${state.hardware.gpu.name}: ${resLabel}, ${rtLabel}, Auto Stream Budget.`
+      );
+    } catch (e) {
+      showToast(`Auto-Tune failed: ${e}`, "error");
+    } finally {
+      setAutoTuning(false);
+    }
   };
 
   const handleSeriesXModalSwitchSeriesS = async () => {
@@ -1537,6 +1598,7 @@ export default function App() {
           preflight={state.preflight}
           processStatus={state.process_status}
           enabledModsCount={(modsState?.mods ?? []).filter((m) => m.enabled).length}
+          saveBackupsCount={saveBackups.length}
           labRunsCount={labRuns.length}
           miniViUpdateTag={miniViUpdateRelease?.tag_name ?? null}
           onlineCount={onlineCount}
@@ -1729,6 +1791,10 @@ export default function App() {
                     : "Prerelease warning banner re-enabled."
                 );
               }}
+              onAutoTuneForPc={handleAutoTuneForPc}
+              autoTuning={autoTuning}
+              onCheckSelfUpdate={handleCheckSelfUpdate}
+              checkingSelfUpdate={checkingUpdate}
               modsState={modsState}
               modsBusy={modsBusy}
               onDisableWinmmProxy={async () => {
@@ -1785,80 +1851,8 @@ export default function App() {
               settings={state.config.launch_settings}
               profiles={state.config.profiles}
               activeProfileId={state.config.active_profile_id}
-              saveFolders={state.save_folders}
-              saveBackups={saveBackups}
-              saveBackupBusy={saveBackupBusy}
-              onCreateSaveBackup={async () => {
-                setSaveBackupBusy(true);
-                try {
-                  const created = await api.createSaveBackup();
-                  const list = await api.listSaveBackups().catch(() => [created]);
-                  setSaveBackups(list);
-                  showToast(
-                    `Backed up ${created.file_count} save file(s) (${created.label}).`
-                  );
-                } catch (e) {
-                  showToast(`Save backup failed: ${e}`, "error");
-                } finally {
-                  setSaveBackupBusy(false);
-                }
-              }}
-              onRestoreSaveBackup={async (backupId) => {
-                setSaveBackupBusy(true);
-                try {
-                  const list = await api.restoreSaveBackup(backupId);
-                  setSaveBackups(list);
-                  const save_folders = await api.listSaveFolders().catch(() => null);
-                  if (save_folders) {
-                    setState((prev) => (prev ? { ...prev, save_folders } : prev));
-                  }
-                  showToast("Restored save backup (previous saves backed up automatically).");
-                } catch (e) {
-                  showToast(`Restore failed: ${e}`, "error");
-                } finally {
-                  setSaveBackupBusy(false);
-                }
-              }}
-              onImportSaveFolder={async () => {
-                const picked = await api.pickFolder(
-                  "Select Local Save Folder to Import (00000000-0000-0000-0000-00007952987a)"
-                );
-                if (!picked) return;
-                setSaveBackupBusy(true);
-                try {
-                  const copied = await api.importSaveFolder(picked);
-                  const [list, save_folders] = await Promise.all([
-                    api.listSaveBackups().catch(() => null),
-                    api.listSaveFolders().catch(() => null),
-                  ]);
-                  if (list) setSaveBackups(list);
-                  if (save_folders) {
-                    setState((prev) => (prev ? { ...prev, save_folders } : prev));
-                  }
-                  showToast(
-                    `Imported ${copied} save file(s) (previous saves backed up automatically).`
-                  );
-                } catch (e) {
-                  showToast(`Save import failed: ${e}`, "error");
-                } finally {
-                  setSaveBackupBusy(false);
-                }
-              }}
-              onDeleteSaveBackup={async (backupId) => {
-                setSaveBackupBusy(true);
-                try {
-                  const list = await api.deleteSaveBackup(backupId);
-                  setSaveBackups(list);
-                  showToast("Deleted local save backup.");
-                } catch (e) {
-                  showToast(`Delete failed: ${e}`, "error");
-                } finally {
-                  setSaveBackupBusy(false);
-                }
-              }}
-              onOpenSavesFolder={() => {
-                api.openSavesFolder().catch((e) => showToast(`Could not open folder: ${e}`));
-              }}
+              saveBackupsCount={saveBackups.length}
+              onOpenSavesTab={() => setActiveTab("saves")}
               enabledModsCount={(modsState?.mods ?? []).filter((m) => m.enabled).length}
               totalModsCount={(modsState?.mods ?? []).length}
               onOpenModsTab={() => setActiveTab("mods")}
@@ -1966,26 +1960,6 @@ export default function App() {
                   cache_dir: picked,
                 });
                 showToast("Cache folder updated.");
-              }}
-              onPickDataDir={async () => {
-                const picked = await api.pickFolder(
-                  "Select Saves / Data Folder (VICTORY_DATA_DIR)"
-                );
-                if (!picked) return;
-                await handleUpdateSettings({
-                  ...state.config.launch_settings,
-                  data_dir: picked,
-                });
-                const save_folders = await api.listSaveFolders().catch(() => null);
-                if (save_folders) {
-                  setState((prev) => (prev ? { ...prev, save_folders } : prev));
-                }
-                showToast("Saves folder updated.");
-              }}
-              onRefreshSaveFolders={async () => {
-                const save_folders = await api.listSaveFolders();
-                setState((prev) => (prev ? { ...prev, save_folders } : prev));
-                showToast(`Found ${save_folders.length} save folder(s).`);
               }}
               onSelectProfile={handleSelectProfile}
               onCreateProfile={handleCreateProfile}
@@ -2145,6 +2119,129 @@ export default function App() {
                 }
               }}
               onOpenExternalUrl={(url) => api.openExternalUrl(url).catch(() => {})}
+            />
+          )}
+
+          {activeTab === "saves" && (
+            <SavesView
+              settings={state.config.launch_settings}
+              defaultDataDir={state.default_data_dir}
+              saveFolders={state.save_folders}
+              saveBackups={saveBackups}
+              saveBackupBusy={saveBackupBusy}
+              isBusyRunning={
+                state.process_status.phase === "running" ||
+                state.process_status.phase === "preloading" ||
+                state.process_status.phase === "helper_running"
+              }
+              onSelectSaveDir={async (dataDir) => {
+                await handleUpdateSettings({
+                  ...state.config.launch_settings,
+                  data_dir: dataDir,
+                });
+                const save_folders = await api.listSaveFolders().catch(() => null);
+                if (save_folders) {
+                  setState((prev) => (prev ? { ...prev, save_folders } : prev));
+                }
+                showToast(dataDir ? "Switched active save folder." : "Reset to default save folder.");
+              }}
+              onPickDataDir={async () => {
+                const picked = await api.pickFolder(
+                  "Select Saves / Data Folder (VICTORY_DATA_DIR / LARP_DATA_DIR)"
+                );
+                if (!picked) return;
+                await handleUpdateSettings({
+                  ...state.config.launch_settings,
+                  data_dir: picked,
+                });
+                const save_folders = await api.listSaveFolders().catch(() => null);
+                if (save_folders) {
+                  setState((prev) => (prev ? { ...prev, save_folders } : prev));
+                }
+                showToast("Saves folder updated.");
+              }}
+              onRefreshSaveFolders={async () => {
+                const [save_folders, list] = await Promise.all([
+                  api.listSaveFolders().catch(() => null),
+                  api.listSaveBackups().catch(() => null),
+                ]);
+                if (save_folders) {
+                  setState((prev) => (prev ? { ...prev, save_folders } : prev));
+                }
+                if (list) setSaveBackups(list);
+                showToast("Save folders and backups refreshed.");
+              }}
+              onCreateSaveBackup={async () => {
+                setSaveBackupBusy(true);
+                try {
+                  const created = await api.createSaveBackup();
+                  const list = await api.listSaveBackups().catch(() => [created]);
+                  setSaveBackups(list);
+                  showToast(
+                    `Backed up ${created.file_count} save file(s) (${created.label}).`
+                  );
+                } catch (e) {
+                  showToast(`Save backup failed: ${e}`, "error");
+                } finally {
+                  setSaveBackupBusy(false);
+                }
+              }}
+              onRestoreSaveBackup={async (backupId) => {
+                setSaveBackupBusy(true);
+                try {
+                  const list = await api.restoreSaveBackup(backupId);
+                  setSaveBackups(list);
+                  const save_folders = await api.listSaveFolders().catch(() => null);
+                  if (save_folders) {
+                    setState((prev) => (prev ? { ...prev, save_folders } : prev));
+                  }
+                  showToast("Restored save backup (previous saves backed up automatically).");
+                } catch (e) {
+                  showToast(`Restore failed: ${e}`, "error");
+                } finally {
+                  setSaveBackupBusy(false);
+                }
+              }}
+              onImportSaveFolder={async () => {
+                const picked = await api.pickFolder(
+                  "Select Local Save Folder to Import (00000000-0000-0000-0000-00007952987a)"
+                );
+                if (!picked) return;
+                setSaveBackupBusy(true);
+                try {
+                  const copied = await api.importSaveFolder(picked);
+                  const [list, save_folders] = await Promise.all([
+                    api.listSaveBackups().catch(() => null),
+                    api.listSaveFolders().catch(() => null),
+                  ]);
+                  if (list) setSaveBackups(list);
+                  if (save_folders) {
+                    setState((prev) => (prev ? { ...prev, save_folders } : prev));
+                  }
+                  showToast(
+                    `Imported ${copied} save file(s) (previous saves backed up automatically).`
+                  );
+                } catch (e) {
+                  showToast(`Save import failed: ${e}`, "error");
+                } finally {
+                  setSaveBackupBusy(false);
+                }
+              }}
+              onDeleteSaveBackup={async (backupId) => {
+                setSaveBackupBusy(true);
+                try {
+                  const list = await api.deleteSaveBackup(backupId);
+                  setSaveBackups(list);
+                  showToast("Deleted local save backup.");
+                } catch (e) {
+                  showToast(`Delete failed: ${e}`, "error");
+                } finally {
+                  setSaveBackupBusy(false);
+                }
+              }}
+              onOpenSavesFolder={() => {
+                api.openSavesFolder().catch((e) => showToast(`Could not open folder: ${e}`));
+              }}
             />
           )}
 
@@ -2672,6 +2769,239 @@ export default function App() {
               You can change these preferences or reset your anonymous install ID anytime in{" "}
               <strong>Settings &rarr; Active-User Presence &amp; Anonymous Telemetry</strong>.
             </p>
+          </div>
+        </div>
+      )}
+
+      {guardrailModal === "fsr720p" && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="fsr-720p-guard-title"
+          onClick={() => {
+            if (!guardrailBusy) setGuardrailModal(null);
+          }}
+        >
+          <div
+            className="modal-dialog prelaunch-warn-dialog"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="prelaunch-warn-head">
+              <div className="prelaunch-warn-title-wrap">
+                <AlertTriangle size={22} strokeWidth={2.1} className="prelaunch-warn-icon" />
+                <div>
+                  <h2 id="fsr-720p-guard-title" className="modal-title">
+                    720p + FSR / FSR 4 can crash on launch (+0x28f03e8)
+                  </h2>
+                  <p className="modal-desc" style={{ marginTop: 4 }}>
+                    Running MiniXS at <strong>720p</strong> with <strong>FSR</strong> enabled is
+                    known to trigger a <span className="mono">+0x28f03e8</span> crash on FSR 4
+                    setups. Switch to <strong>1080p</strong> or disable FSR to launch cleanly.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="icon-btn"
+                disabled={guardrailBusy}
+                onClick={() => setGuardrailModal(null)}
+                title="Cancel launch"
+                aria-label="Cancel launch"
+              >
+                <X size={15} />
+              </button>
+            </div>
+
+            <div className="prelaunch-warn-actions">
+              <button
+                type="button"
+                className="prelaunch-warn-action-btn recommended"
+                disabled={guardrailBusy}
+                onClick={async () => {
+                  if (!state) return;
+                  setGuardrailBusy(true);
+                  try {
+                    const nextSettings: LaunchSettings = {
+                      ...state.config.launch_settings,
+                      series_s_res: "1080",
+                      resolution:
+                        state.config.launch_settings.resolution === "720"
+                          ? "1080"
+                          : state.config.launch_settings.resolution,
+                    };
+                    const config = await api.saveLaunchSettings(nextSettings);
+                    setState((prev) => (prev ? { ...prev, config } : prev));
+                    setGuardrailModal(null);
+                    showToast("Switched resolution to 1080p — launching MiniXS.");
+                    await executeLaunchPlay();
+                  } catch (e) {
+                    showToast(`Could not update resolution: ${e}`, "error");
+                  } finally {
+                    setGuardrailBusy(false);
+                  }
+                }}
+              >
+                <span className="prelaunch-warn-action-title">
+                  <span>Switch to 1080p &amp; Play</span>
+                  <span className="lab-badge ok">Recommended</span>
+                </span>
+                <span className="prelaunch-warn-action-sub">
+                  Keeps FSR upscaling active while avoiding the 720p + FSR 4 crash.
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className="prelaunch-warn-action-btn"
+                disabled={guardrailBusy}
+                onClick={async () => {
+                  if (!state) return;
+                  setGuardrailBusy(true);
+                  try {
+                    const nextSettings: LaunchSettings = {
+                      ...state.config.launch_settings,
+                      upscaler: "off",
+                      dlss_mode: "off",
+                    };
+                    const config = await api.saveLaunchSettings(nextSettings);
+                    setState((prev) => (prev ? { ...prev, config } : prev));
+                    setGuardrailModal(null);
+                    showToast("Disabled FSR upscaler — launching MiniXS at 720p.");
+                    await executeLaunchPlay();
+                  } catch (e) {
+                    showToast(`Could not update upscaler: ${e}`, "error");
+                  } finally {
+                    setGuardrailBusy(false);
+                  }
+                }}
+              >
+                <span className="prelaunch-warn-action-title">
+                  <span>Turn Upscaler Off &amp; Play at 720p</span>
+                </span>
+                <span className="prelaunch-warn-action-sub">
+                  Keeps 720p output without FSR upscaling.
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className="prelaunch-warn-action-btn subtle"
+                disabled={guardrailBusy}
+                onClick={async () => {
+                  setGuardrailModal(null);
+                  await executeLaunchPlay();
+                }}
+              >
+                <span className="prelaunch-warn-action-title">
+                  <span>Launch Anyway</span>
+                </span>
+                <span className="prelaunch-warn-action-sub">
+                  Continue with 720p + FSR as currently configured.
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {guardrailModal === "vram6gb" && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="vram-6gb-guard-title"
+          onClick={() => {
+            if (!guardrailBusy) setGuardrailModal(null);
+          }}
+        >
+          <div
+            className="modal-dialog prelaunch-warn-dialog"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="prelaunch-warn-head">
+              <div className="prelaunch-warn-title-wrap">
+                <AlertTriangle size={22} strokeWidth={2.1} className="prelaunch-warn-icon" />
+                <div>
+                  <h2 id="vram-6gb-guard-title" className="modal-title">
+                    6 GB VRAM GPU detected ({state.hardware.gpu.vram_gb_label})
+                  </h2>
+                  <p className="modal-desc" style={{ marginTop: 4 }}>
+                    Windows and open browsers reserve roughly <strong>~1 GB of VRAM</strong>,
+                    leaving ~5 GB usable for MiniXS. Launching with{" "}
+                    <strong>Ray Tracing On</strong> or above <strong>1080p</strong> can run out of
+                    VRAM and crash or stutter heavily.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="icon-btn"
+                disabled={guardrailBusy}
+                onClick={() => setGuardrailModal(null)}
+                title="Cancel launch"
+                aria-label="Cancel launch"
+              >
+                <X size={15} />
+              </button>
+            </div>
+
+            <div className="prelaunch-warn-actions">
+              <button
+                type="button"
+                className="prelaunch-warn-action-btn recommended"
+                disabled={guardrailBusy}
+                onClick={async () => {
+                  if (!state) return;
+                  setGuardrailBusy(true);
+                  try {
+                    const nextSettings: LaunchSettings = {
+                      ...state.config.launch_settings,
+                      console_profile: "series-s",
+                      series_s_res: "1080",
+                      ray_tracing: false,
+                      ray_tracing_mode: "off",
+                      stream_budget_mb: null,
+                    };
+                    const config = await api.saveLaunchSettings(nextSettings);
+                    setState((prev) => (prev ? { ...prev, config } : prev));
+                    setGuardrailModal(null);
+                    showToast("Switched to Safe 1080p + RT Off — launching MiniXS.");
+                    await executeLaunchPlay();
+                  } catch (e) {
+                    showToast(`Could not update settings: ${e}`, "error");
+                  } finally {
+                    setGuardrailBusy(false);
+                  }
+                }}
+              >
+                <span className="prelaunch-warn-action-title">
+                  <span>Switch to Safe 1080p + RT Off &amp; Play</span>
+                  <span className="lab-badge ok">Recommended</span>
+                </span>
+                <span className="prelaunch-warn-action-sub">
+                  Series S 1080p, Ray Tracing Off, and Auto Stream Budget (DXGI Smart Memory).
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className="prelaunch-warn-action-btn subtle"
+                disabled={guardrailBusy}
+                onClick={async () => {
+                  setGuardrailModal(null);
+                  await executeLaunchPlay();
+                }}
+              >
+                <span className="prelaunch-warn-action-title">
+                  <span>Launch Anyway</span>
+                </span>
+                <span className="prelaunch-warn-action-sub">
+                  Keep your current Ray Tracing / resolution settings (close background browsers to
+                  free VRAM).
+                </span>
+              </button>
+            </div>
           </div>
         </div>
       )}

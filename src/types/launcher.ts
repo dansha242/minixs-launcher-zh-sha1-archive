@@ -836,4 +836,4 @@ export interface TesterClaimCommandResult {
   config: LauncherConfig | null;
 }
 
-export type NavTab = "play" | "setup" | "settings" | "mods" | "lab" | "logs" | "tester";
+export type NavTab = "play" | "setup" | "settings" | "mods" | "saves" | "lab" | "logs" | "tester";

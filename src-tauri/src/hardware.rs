@@ -515,8 +515,15 @@ pub fn recommend_settings_for_version(
             let is_6gb_or_less = gpu.vram_mb <= 6656;
             settings.console_profile = "series-s".to_owned();
             settings.resolution = "1080to1440".to_owned();
-            settings.series_s_res = if is_6gb_or_less { "720" } else { "900" }.to_owned();
+            // Avoid incompatible 720p + FSR combo (+0x28f03e8 crash on FSR4): use 900p when FSR is selected.
+            settings.series_s_res = if is_6gb_or_less && settings.upscaler != "fsr" {
+                "720"
+            } else {
+                "900"
+            }
+            .to_owned();
             settings.frame_gen = "off".to_owned();
+            settings.stream_budget_mb = None;
             settings.ray_tracing = default_v2_hw_rt;
             settings.ray_tracing_mode = if default_v2_hw_rt { "hw" } else { "off" }.to_owned();
             if is_6gb_or_less {
