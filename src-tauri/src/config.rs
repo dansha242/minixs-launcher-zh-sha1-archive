@@ -678,6 +678,31 @@ pub fn is_minivi_v2_version(version: Option<&str>) -> bool {
     false
 }
 
+/// Returns `true` when `version` is MiniXS `v2.1.0` or newer (including `v2.1.0-rc.*`,
+/// `v2.1.0-test.*`, `v2.2+`, local/source builds, or `None` when no pre-2.1 build is pinned).
+/// MiniXS v2.1.0+ ships with built-in DXGI Auto Stream Budget and a live 4-stage VRAM governor,
+/// so presets should leave `stream_budget_mb = None` instead of passing a hardcoded `--stream-budget`.
+pub fn is_minivi_v2_1_or_newer(version: Option<&str>) -> bool {
+    let Some(raw) = version.map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    let lower = raw.to_ascii_lowercase();
+    if lower == "local" || lower == "dev" || lower.starts_with("source") {
+        return true;
+    }
+    let stripped = lower.strip_prefix('v').unwrap_or(&lower);
+    let numeric_head = stripped.split(['-', '+']).next().unwrap_or(stripped);
+    let mut parts = numeric_head.split('.');
+    if let (Some(major_str), Some(minor_str)) = (parts.next(), parts.next()) {
+        if let (Ok(major), Ok(minor)) = (major_str.parse::<u32>(), minor_str.parse::<u32>()) {
+            if (2..2000).contains(&major) {
+                return (major, minor) >= (2, 1);
+            }
+        }
+    }
+    false
+}
+
 /// Returns `true` if `version` is `v2026.12.03.08` or newer (including `v2.*` or local/source
 /// builds where Hardware RT DXR 1.1 is supported).
 pub fn version_supports_hw_rt(version: &str) -> bool {
@@ -882,15 +907,22 @@ pub fn ensure_builtin_profiles(cfg: &mut LauncherConfig, mut builtin: LaunchProf
     true
 }
 
-/// Repairs already-persisted built-in profiles in `config.json` on startup so upgraded users
-/// never keep stale/broken defaults:
+/// Repairs already-persisted built-in profiles in `config.json` on startup or build switch so
+/// upgraded users never keep stale/broken defaults:
 /// - `portwatch-lab` ("PortWatch Lab Report") must always use `ray_tracing: false` and
-///   `ray_tracing_mode: "off"` (fixes configs that previously saved `"hw"`, silently running RT On).
-/// - `portwatch-lab-rt` (4K + HW RT On) defaults `stream_budget_mb` to `1600` on 8 GB VRAM
-///   (`Low8Gb`) GPUs so 4K + HW RT fits inside Windows' ~6.5–7.1 GB usable VRAM budget.
-/// - `safe-8gb-16gb` enforces RT Off and `--stream-budget 2000`.
-pub fn reconcile_builtin_profiles(cfg: &mut LauncherConfig, is_low_8gb: bool) -> bool {
+///   `ray_tracing_mode: "off"`.
+/// - On MiniXS `v2.1+` (`is_minivi_v2_1_or_newer`), `safe-8gb-16gb` and `portwatch-lab-rt`
+///   clear legacy hardcoded `stream_budget_mb` caps (`2500` / `2000` / `1600`) back to `None`
+///   so MiniXS v2.1.0's built-in DXGI Auto Stream Budget manages VRAM dynamically.
+/// - On older pre-2.1 builds (`v2.0.0`, `v2.0.1`), `safe-8gb-16gb` keeps `2000` and 8 GB
+///   `portwatch-lab-rt` keeps `1600` as fallbacks.
+pub fn reconcile_builtin_profiles_for_version(
+    cfg: &mut LauncherConfig,
+    is_low_8gb: bool,
+    minivi_version: Option<&str>,
+) -> bool {
     let mut changed = false;
+    let use_auto_budget = is_minivi_v2_1_or_newer(minivi_version);
 
     for p in &mut cfg.profiles {
         if p.id == "portwatch-lab" {
@@ -900,7 +932,12 @@ pub fn reconcile_builtin_profiles(cfg: &mut LauncherConfig, is_low_8gb: bool) ->
                 changed = true;
             }
         } else if p.id == "portwatch-lab-rt" {
-            if is_low_8gb
+            if use_auto_budget {
+                if matches!(p.settings.stream_budget_mb, Some(1600) | Some(2000) | Some(2500)) {
+                    p.settings.stream_budget_mb = None;
+                    changed = true;
+                }
+            } else if is_low_8gb
                 && effective_ray_tracing_mode(&p.settings) == "hw"
                 && p.settings.stream_budget_mb.is_none()
             {
@@ -913,15 +950,31 @@ pub fn reconcile_builtin_profiles(cfg: &mut LauncherConfig, is_low_8gb: bool) ->
                 p.settings.ray_tracing_mode = "off".to_owned();
                 changed = true;
             }
-            if p.settings.stream_budget_mb.is_none() || p.settings.stream_budget_mb == Some(2500) {
-                p.settings.stream_budget_mb = Some(2000);
-                changed = true;
-            }
-            if p.description.contains("--stream-budget 2500") {
-                p.description = p
-                    .description
-                    .replace("--stream-budget 2500", "--stream-budget 2000");
-                changed = true;
+            if use_auto_budget {
+                if matches!(p.settings.stream_budget_mb, Some(2000) | Some(2500)) {
+                    p.settings.stream_budget_mb = None;
+                    changed = true;
+                }
+                for legacy in ["--stream-budget 2500", "--stream-budget 2000"] {
+                    if p.description.contains(legacy) {
+                        p.description = p
+                            .description
+                            .replace(legacy, "Auto Stream Budget (DXGI Smart Memory)");
+                        changed = true;
+                    }
+                }
+            } else {
+                if p.settings.stream_budget_mb.is_none() || p.settings.stream_budget_mb == Some(2500)
+                {
+                    p.settings.stream_budget_mb = Some(2000);
+                    changed = true;
+                }
+                if p.description.contains("--stream-budget 2500") {
+                    p.description = p
+                        .description
+                        .replace("--stream-budget 2500", "--stream-budget 2000");
+                    changed = true;
+                }
             }
         }
     }
@@ -932,26 +985,44 @@ pub fn reconcile_builtin_profiles(cfg: &mut LauncherConfig, is_low_8gb: bool) ->
         cfg.launch_settings.ray_tracing = false;
         cfg.launch_settings.ray_tracing_mode = "off".to_owned();
         changed = true;
-    } else if cfg.active_profile_id == "portwatch-lab-rt"
-        && is_low_8gb
-        && effective_ray_tracing_mode(&cfg.launch_settings) == "hw"
-        && cfg.launch_settings.stream_budget_mb.is_none()
-    {
-        cfg.launch_settings.stream_budget_mb = Some(1600);
-        changed = true;
+    } else if cfg.active_profile_id == "portwatch-lab-rt" {
+        if use_auto_budget {
+            if matches!(
+                cfg.launch_settings.stream_budget_mb,
+                Some(1600) | Some(2000) | Some(2500)
+            ) {
+                cfg.launch_settings.stream_budget_mb = None;
+                changed = true;
+            }
+        } else if is_low_8gb
+            && effective_ray_tracing_mode(&cfg.launch_settings) == "hw"
+            && cfg.launch_settings.stream_budget_mb.is_none()
+        {
+            cfg.launch_settings.stream_budget_mb = Some(1600);
+            changed = true;
+        }
     } else if cfg.active_profile_id == "safe-8gb-16gb" {
         if cfg.launch_settings.ray_tracing || cfg.launch_settings.ray_tracing_mode != "off" {
             cfg.launch_settings.ray_tracing = false;
             cfg.launch_settings.ray_tracing_mode = "off".to_owned();
             changed = true;
         }
-        if cfg.launch_settings.stream_budget_mb == Some(2500) {
+        if use_auto_budget {
+            if matches!(cfg.launch_settings.stream_budget_mb, Some(2000) | Some(2500)) {
+                cfg.launch_settings.stream_budget_mb = None;
+                changed = true;
+            }
+        } else if cfg.launch_settings.stream_budget_mb == Some(2500) {
             cfg.launch_settings.stream_budget_mb = Some(2000);
             changed = true;
         }
     }
 
     changed
+}
+
+pub fn reconcile_builtin_profiles(cfg: &mut LauncherConfig, is_low_8gb: bool) -> bool {
+    reconcile_builtin_profiles_for_version(cfg, is_low_8gb, None)
 }
 
 /// Records `build_sha` as having completed shader warmup (capped to the 32 most recent builds).
@@ -3116,13 +3187,22 @@ mod tests {
 
     #[test]
     fn reconcile_builtin_profiles_repairs_portwatch_lab_rt_off_and_8gb_budgets() {
+        // Version parser check for v2.1+ DXGI Auto Stream Budget
+        assert!(is_minivi_v2_1_or_newer(Some("v2.1.0")));
+        assert!(is_minivi_v2_1_or_newer(Some("v2.1.0-rc.5")));
+        assert!(is_minivi_v2_1_or_newer(Some("v2.2.0")));
+        assert!(is_minivi_v2_1_or_newer(Some("local")));
+        assert!(is_minivi_v2_1_or_newer(None));
+        assert!(!is_minivi_v2_1_or_newer(Some("v2.0.0")));
+        assert!(!is_minivi_v2_1_or_newer(Some("v2.0.1")));
+        assert!(!is_minivi_v2_1_or_newer(Some("v2026.12.06.04")));
+
+        // 1. On MiniXS v2.1+, stale hardcoded 2000/2500/1600 caps are cleared back to None (Auto)
         let mut cfg = LauncherConfig::default();
         cfg.active_profile_id = "portwatch-lab".to_owned();
         cfg.launch_settings.ray_tracing = true;
         cfg.launch_settings.ray_tracing_mode = "hw".to_owned();
 
-        // Simulate stale config.json where `portwatch-lab` accidentally saved `"hw"`,
-        // `portwatch-lab-rt` has no stream_budget_mb, and `safe-8gb-16gb` had 2500.
         cfg.profiles.push(LaunchProfile {
             id: "portwatch-lab".to_owned(),
             name: "PortWatch Lab Report".to_owned(),
@@ -3142,24 +3222,28 @@ mod tests {
                 resolution: "4k".to_owned(),
                 ray_tracing: true,
                 ray_tracing_mode: "hw".to_owned(),
-                stream_budget_mb: None,
+                stream_budget_mb: Some(1600),
                 ..LaunchSettings::default()
             },
         });
         cfg.profiles.push(LaunchProfile {
             id: "safe-8gb-16gb".to_owned(),
             name: "8 GB VRAM / 16 GB RAM Safe".to_owned(),
-            description: "Safe --stream-budget 2500".to_owned(),
+            description: "Safe --stream-budget 2000".to_owned(),
             settings: LaunchSettings {
                 console_profile: "series-s".to_owned(),
                 ray_tracing: false,
                 ray_tracing_mode: "off".to_owned(),
-                stream_budget_mb: Some(2500),
+                stream_budget_mb: Some(2000),
                 ..LaunchSettings::default()
             },
         });
 
-        assert!(reconcile_builtin_profiles(&mut cfg, true));
+        assert!(reconcile_builtin_profiles_for_version(
+            &mut cfg,
+            true,
+            Some("v2.1.0")
+        ));
 
         let pw = cfg.profiles.iter().find(|p| p.id == "portwatch-lab").unwrap();
         assert!(!pw.settings.ray_tracing);
@@ -3172,18 +3256,24 @@ mod tests {
             .iter()
             .find(|p| p.id == "portwatch-lab-rt")
             .unwrap();
-        assert_eq!(pw_rt.settings.stream_budget_mb, Some(1600));
+        assert_eq!(pw_rt.settings.stream_budget_mb, None);
 
         let safe = cfg.profiles.iter().find(|p| p.id == "safe-8gb-16gb").unwrap();
-        assert_eq!(safe.settings.stream_budget_mb, Some(2000));
-        assert!(safe.description.contains("--stream-budget 2000"));
+        assert_eq!(safe.settings.stream_budget_mb, None);
+        assert!(safe
+            .description
+            .contains("Auto Stream Budget (DXGI Smart Memory)"));
 
         // Second pass is idempotent
-        assert!(!reconcile_builtin_profiles(&mut cfg, true));
+        assert!(!reconcile_builtin_profiles_for_version(
+            &mut cfg,
+            true,
+            Some("v2.1.0")
+        ));
 
-        // On >8 GB GPUs (`is_low_8gb = false`), `portwatch-lab-rt` keeps `stream_budget_mb: None`
-        let mut cfg_16gb = LauncherConfig::default();
-        cfg_16gb.profiles.push(LaunchProfile {
+        // 2. On pre-2.1 builds (`v2.0.0`), 8 GB fallback budgets (2000 / 1600) are preserved
+        let mut cfg_v20 = LauncherConfig::default();
+        cfg_v20.profiles.push(LaunchProfile {
             id: "portwatch-lab-rt".to_owned(),
             name: "PortWatch Lab Report (RT On)".to_owned(),
             description: "Lab RT".to_owned(),
@@ -3195,16 +3285,42 @@ mod tests {
                 ..LaunchSettings::default()
             },
         });
-        assert!(!reconcile_builtin_profiles(&mut cfg_16gb, false));
+        cfg_v20.profiles.push(LaunchProfile {
+            id: "safe-8gb-16gb".to_owned(),
+            name: "8 GB VRAM / 16 GB RAM Safe".to_owned(),
+            description: "Safe --stream-budget 2500".to_owned(),
+            settings: LaunchSettings {
+                console_profile: "series-s".to_owned(),
+                ray_tracing: false,
+                ray_tracing_mode: "off".to_owned(),
+                stream_budget_mb: Some(2500),
+                ..LaunchSettings::default()
+            },
+        });
+        assert!(reconcile_builtin_profiles_for_version(
+            &mut cfg_v20,
+            true,
+            Some("v2.0.0")
+        ));
         assert_eq!(
-            cfg_16gb
+            cfg_v20
                 .profiles
                 .iter()
                 .find(|p| p.id == "portwatch-lab-rt")
                 .unwrap()
                 .settings
                 .stream_budget_mb,
-            None
+            Some(1600)
+        );
+        assert_eq!(
+            cfg_v20
+                .profiles
+                .iter()
+                .find(|p| p.id == "safe-8gb-16gb")
+                .unwrap()
+                .settings
+                .stream_budget_mb,
+            Some(2000)
         );
     }
 

@@ -682,9 +682,9 @@ pub fn portwatch_lab_profile(hw: &HardwareInfo) -> LaunchProfile {
 }
 
 /// Builds the PortWatch Lab **RT-On** specification tailored to GPU DXR 1.1 capability and
-/// active MiniVI build version (defaults to Hardware RT DXR 1.1 on DXR 1.1 GPUs with `v2026.12.03.08+`).
-/// On 8 GB VRAM (`Low8Gb`) GPUs running 4K + HW RT On, defaults `--stream-budget` to `1600` MiB
-/// so VRAM stays inside Windows' ~6.5–7.1 GB usable budget instead of spilling over.
+/// active MiniXS build version (defaults to Hardware RT DXR 1.1 on DXR 1.1 GPUs with `v2026.12.03.08+`).
+/// On MiniXS `v2.1+`, leaves `stream_budget_mb = None` so built-in DXGI Auto Stream Budget manages
+/// VRAM dynamically; falls back to `1600` MiB only on older pre-2.1 builds on 8 GB GPUs.
 pub fn portwatch_lab_rt_settings_for_version(
     hw: &HardwareInfo,
     minivi_version: Option<&str>,
@@ -694,7 +694,10 @@ pub fn portwatch_lab_rt_settings_for_version(
         && minivi_version.is_none_or(version_supports_hw_rt);
     settings.ray_tracing = true;
     settings.ray_tracing_mode = if use_hw_rt { "hw" } else { "sw" }.to_owned();
-    if hw.gpu.vram_tier == VramTier::Low8Gb && use_hw_rt {
+    if hw.gpu.vram_tier == VramTier::Low8Gb
+        && use_hw_rt
+        && !crate::config::is_minivi_v2_1_or_newer(minivi_version)
+    {
         settings.stream_budget_mb = Some(1600);
     }
     settings
@@ -713,24 +716,23 @@ pub fn portwatch_lab_rt_profile(hw: &HardwareInfo) -> LaunchProfile {
     } else {
         "FSR Quality (67%)"
     };
-    let budget_note = if hw.gpu.vram_tier == VramTier::Low8Gb && hw.gpu.supports_dxr11 {
-        " Uses --stream-budget 1600 on 8 GB GPUs so 4K + HW RT fits safely in VRAM."
-    } else {
-        ""
-    };
     LaunchProfile {
         id: PORTWATCH_LAB_RT_PROFILE_ID.to_owned(),
         name: "PortWatch Lab Report (RT On)".to_owned(),
         description: format!(
-            "Exact PortWatch Lab RT test specs: 1440p -> 4K (3840x2160), {upscaler_label}, Ray Tracing On, Frame Gen Off, Windowed or Fullscreen, F3 FPS Overlay On, DRED Off.{budget_note}"
+            "Exact PortWatch Lab RT test specs: 1440p -> 4K (3840x2160), {upscaler_label}, Ray Tracing On, Frame Gen Off, Windowed or Fullscreen, F3 FPS Overlay On, DRED Off."
         ),
         settings: portwatch_lab_rt_settings(hw),
     }
 }
 
 /// Builds the built-in **8 GB VRAM / 16 GB RAM Safe** settings preset:
-/// Series S (1080p), DLSS/FSR Quality, RT Off, Frame Gen Off, `--stream-budget 2000`.
-pub fn safe_8gb_16gb_settings(hw: &HardwareInfo) -> LaunchSettings {
+/// Series S (1080p), DLSS/FSR Quality, RT Off, Frame Gen Off, and Auto Stream Budget (DXGI Smart
+/// Memory) on MiniXS v2.1+ (falling back to `--stream-budget 2000` only on older pre-2.1 builds).
+pub fn safe_8gb_16gb_settings_for_version(
+    hw: &HardwareInfo,
+    minivi_version: Option<&str>,
+) -> LaunchSettings {
     let mut settings = LaunchSettings::default();
     settings.console_profile = "series-s".to_owned();
     settings.series_s_res = "1080".to_owned();
@@ -746,11 +748,21 @@ pub fn safe_8gb_16gb_settings(hw: &HardwareInfo) -> LaunchSettings {
     settings.frame_gen_ready = false;
     settings.ray_tracing = false;
     settings.ray_tracing_mode = "off".to_owned();
-    settings.stream_budget_mb = Some(2000);
+    settings.stream_budget_mb = if crate::config::is_minivi_v2_1_or_newer(minivi_version) {
+        None
+    } else {
+        Some(2000)
+    };
     settings.dred_mode = "off".to_owned();
     settings.log_level = "info".to_owned();
     settings.fps_limit = 1000;
     settings
+}
+
+/// Builds the built-in **8 GB VRAM / 16 GB RAM Safe** settings preset (defaulting to v2.1+ Auto
+/// Stream Budget).
+pub fn safe_8gb_16gb_settings(hw: &HardwareInfo) -> LaunchSettings {
+    safe_8gb_16gb_settings_for_version(hw, None)
 }
 
 /// Returns the built-in **8 GB VRAM / 16 GB RAM Safe** launch profile.
@@ -764,7 +776,7 @@ pub fn safe_8gb_16gb_profile(hw: &HardwareInfo) -> LaunchProfile {
         id: SAFE_8GB_16GB_PROFILE_ID.to_owned(),
         name: "8 GB VRAM / 16 GB RAM Safe".to_owned(),
         description: format!(
-            "Low-VRAM & 16 GB RAM safe preset: Series S (1080p), {upscaler_label}, RT Off, Frame Gen Off, --stream-budget 2000. On NVIDIA GPUs, also apply nv-profile --mb 1024 for extra RAM headroom."
+            "Low-VRAM & 16 GB RAM safe preset: Series S (1080p), {upscaler_label}, RT Off, Frame Gen Off, Auto Stream Budget (DXGI Smart Memory). On NVIDIA GPUs, also apply nv-profile --mb 1024 for extra RAM headroom."
         ),
         settings: safe_8gb_16gb_settings(hw),
     }
@@ -1297,8 +1309,12 @@ mod tests {
         let rt_prof = portwatch_lab_rt_profile(&nv);
         assert!(rt_prof.settings.ray_tracing);
         assert_eq!(rt_prof.settings.ray_tracing_mode, "hw");
-        assert_eq!(rt_prof.settings.stream_budget_mb, Some(1600));
+        assert_eq!(rt_prof.settings.stream_budget_mb, None);
         assert!(rt_prof.settings.auto_capture_presentmon);
+        assert_eq!(
+            portwatch_lab_rt_settings_for_version(&nv, Some("v2.0.0")).stream_budget_mb,
+            Some(1600)
+        );
 
         let safe_prof = safe_8gb_16gb_profile(&nv);
         assert_eq!(safe_prof.id, SAFE_8GB_16GB_PROFILE_ID);
@@ -1308,7 +1324,11 @@ mod tests {
         assert_eq!(safe_prof.settings.dlss_mode, "quality");
         assert!(!safe_prof.settings.ray_tracing);
         assert_eq!(safe_prof.settings.ray_tracing_mode, "off");
-        assert_eq!(safe_prof.settings.stream_budget_mb, Some(2000));
+        assert_eq!(safe_prof.settings.stream_budget_mb, None);
+        assert_eq!(
+            safe_8gb_16gb_settings_for_version(&nv, Some("v2.0.0")).stream_budget_mb,
+            Some(2000)
+        );
 
         let normal_rec = recommend_settings(&nv);
         assert!(!normal_rec.settings.auto_capture_presentmon);

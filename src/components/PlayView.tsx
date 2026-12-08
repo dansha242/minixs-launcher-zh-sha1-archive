@@ -449,7 +449,9 @@ export function PlayView({
       ? "SW-RT"
       : "RT Off",
     ...(isV2Build && s.hdr ? ["HDR"] : []),
-    ...(isV2Build && s.stream_budget_mb ? [`${s.stream_budget_mb} MB budget`] : []),
+    ...(isV2Build
+      ? [s.stream_budget_mb ? `${s.stream_budget_mb} MB budget` : "Auto budget"]
+      : []),
     s.fps_limit >= 1000 ? "Uncapped" : `${s.fps_limit} FPS`,
     s.mouse_keyboard
       ? "Keyboard + Mouse"
@@ -1261,7 +1263,14 @@ export function PlayView({
                       8 GB VRAM / 16 GB RAM Safe Profile active
                     </strong>{" "}
                     (Series S &middot; {hardware.gpu.supports_dlss ? "DLSS Quality" : "FSR Quality"} &middot; RT Off &middot;{" "}
-                    <span className="mono">--stream-budget 2000</span>).
+                    {config.launch_settings.stream_budget_mb ? (
+                      <span className="mono">
+                        --stream-budget {config.launch_settings.stream_budget_mb}
+                      </span>
+                    ) : (
+                      <span>Auto Stream Budget (DXGI Smart Memory)</span>
+                    )}
+                    ).
                     {hardware.gpu.vendor === "nvidia" && !isSafeNv1024Applied && (
                       <>
                         {" "}
@@ -1314,7 +1323,7 @@ export function PlayView({
                   </strong>{" "}
                   Switch in 1 click to the <strong>8 GB VRAM / 16 GB RAM Safe</strong> profile
                   (Series S, {hardware.gpu.supports_dlss ? "DLSS" : "FSR"} Quality,{" "}
-                  <span className="mono">--stream-budget 2000</span>) for rock-solid memory headroom.
+                  Auto Stream Budget (DXGI Smart Memory)) for rock-solid memory headroom.
                 </span>
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>

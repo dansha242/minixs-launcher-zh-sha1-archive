@@ -715,8 +715,14 @@ export function SettingsView({
               <strong>8 GB VRAM / 16 GB RAM Safe Profile Active</strong>
               <span style={{ color: "var(--text-secondary)", fontSize: 12 }}>
                 Tuned for 8 GB VRAM + 16 GB RAM rigs: Series S (1080p) &middot;{" "}
-                {hardware.gpu.supports_dlss ? "DLSS Quality" : "FSR Quality"} &middot; RT Off &middot;
-                Frame Gen Off &middot; <span className="mono">--stream-budget 2000</span>.
+                {hardware.gpu.supports_dlss ? "DLSS Quality" : "FSR Quality"} &middot; RT Off &middot;{" "}
+                Frame Gen Off &middot;{" "}
+                {settings.stream_budget_mb ? (
+                  <span className="mono">--stream-budget {settings.stream_budget_mb}</span>
+                ) : (
+                  <span>Auto Stream Budget (DXGI Smart Memory)</span>
+                )}
+                .
                 {hardware.gpu.vendor === "nvidia" && !isSafeNv1024Applied && (
                   <>
                     {" "}
@@ -1085,6 +1091,57 @@ export function SettingsView({
               </button>
             </div>
           </div>
+
+          {isV2Build && (
+            <div className="flat-row">
+              <div className="flat-row-main">
+                <span className="flat-row-title">Texture Stream Budget</span>
+                <span className="flat-row-sub">
+                  {settings.stream_budget_mb
+                    ? `Manual override (--stream-budget ${settings.stream_budget_mb}). Click Auto (Recommended) to let MiniXS v2.1+ DXGI Smart Memory manage VRAM dynamically.`
+                    : "Auto (Recommended) — omits --stream-budget so MiniXS v2.1+ built-in DXGI Auto Stream Budget manages VRAM dynamically without blurry textures."}
+                </span>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+                <button
+                  type="button"
+                  className={!settings.stream_budget_mb ? "btn btn-primary" : "btn"}
+                  style={{ height: 30, padding: "0 11px", fontSize: 12 }}
+                  onClick={() => patch({ stream_budget_mb: null })}
+                  title="Clear manual override and let MiniXS v2.1+ DXGI Smart Memory manage VRAM automatically"
+                >
+                  Auto (Recommended)
+                </button>
+                <div style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                  <input
+                    type="number"
+                    className="input mono"
+                    style={{ width: 90, textAlign: "right" }}
+                    min={512}
+                    max={16384}
+                    step={100}
+                    placeholder="Auto"
+                    aria-label="Manual texture stream budget in MB"
+                    value={settings.stream_budget_mb ?? ""}
+                    onChange={(e) => {
+                      const raw = e.target.value.trim();
+                      if (!raw) {
+                        patch({ stream_budget_mb: null });
+                        return;
+                      }
+                      const parsed = Number.parseInt(raw, 10);
+                      if (Number.isFinite(parsed) && parsed > 0) {
+                        patch({ stream_budget_mb: Math.min(16384, parsed) });
+                      }
+                    }}
+                  />
+                  <span className="mono" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                    MB
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       </section>
 

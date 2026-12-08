@@ -29,7 +29,8 @@ use crate::config::{
     ensure_builtin_profiles, import_save_folder as import_save_folder_files, is_builtin_profile_id,
     is_minivi_v2_version, is_shader_cache_cold_for_build,
     list_save_backups as list_save_backup_entries, load_config_from, migrate_config_rt_modes,
-    normalize_perf_log_share_mode, reconcile_builtin_profiles, record_minivi_version_launch,
+    normalize_perf_log_share_mode, reconcile_builtin_profiles_for_version,
+    record_minivi_version_launch,
     resolve_data_dir, restore_save_backup as restore_save_backup_files, sanitize_extra_vars,
     save_config_to, select_profile_in_config, sync_victory_menu_file,
     update_custom_profile_in_config, validate_game_dir_path, validate_game_dir_structure,
@@ -40,7 +41,8 @@ use crate::hardware::{
     apply_v2_default_rt_on_build_switch, classify_preset_slug, classify_rt_mode, detect_hardware,
     is_portwatch_lab_profile, portwatch_lab_profile, portwatch_lab_rt_profile,
     portwatch_lab_rt_settings_for_version, portwatch_lab_settings, recommend_settings_for_version,
-    safe_8gb_16gb_profile, safe_8gb_16gb_settings, HardwareInfo, HardwareRecommendation, VramTier,
+    safe_8gb_16gb_profile, safe_8gb_16gb_settings_for_version, HardwareInfo,
+    HardwareRecommendation, VramTier,
     PORTWATCH_LAB_PROFILE_ID, PORTWATCH_LAB_RT_PROFILE_ID, SAFE_8GB_16GB_PROFILE_ID,
 };
 use crate::lab_runs::{
@@ -687,7 +689,8 @@ async fn reset_to_recommended(state: State<'_, AppState>) -> Result<LauncherConf
     } else if cfg.active_profile_id == PORTWATCH_LAB_PROFILE_ID {
         portwatch_lab_settings(&state.hardware)
     } else if cfg.active_profile_id == SAFE_8GB_16GB_PROFILE_ID {
-        safe_8gb_16gb_settings(&state.hardware)
+        let active_ver = cfg.active_build().map(|b| b.version.clone());
+        safe_8gb_16gb_settings_for_version(&state.hardware, active_ver.as_deref())
     } else {
         recommend_settings_for_version(&state.hardware, is_v2).settings
     };
@@ -849,8 +852,14 @@ async fn install_release(
     let next_is_v2 = installed_build_is_v2(&installed);
     cfg.builds.retain(|b| b.id != installed.id);
     cfg.active_build_id = Some(installed.id.clone());
+    let next_ver = installed.version.clone();
     cfg.builds.insert(0, installed);
     apply_v2_default_rt_on_build_switch(&mut cfg, &state.hardware, prev_was_v2, next_is_v2);
+    reconcile_builtin_profiles_for_version(
+        &mut cfg,
+        state.hardware.gpu.vram_tier == VramTier::Low8Gb,
+        Some(next_ver.as_str()),
+    );
     save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
 
     let preflight = preflight_for_cfg(&cfg, &state.hardware);
@@ -882,8 +891,14 @@ async fn build_from_source(
     let next_is_v2 = installed_build_is_v2(&installed);
     cfg.builds.retain(|b| b.id != installed.id);
     cfg.active_build_id = Some(installed.id.clone());
+    let next_ver = installed.version.clone();
     cfg.builds.insert(0, installed);
     apply_v2_default_rt_on_build_switch(&mut cfg, &state.hardware, prev_was_v2, next_is_v2);
+    reconcile_builtin_profiles_for_version(
+        &mut cfg,
+        state.hardware.gpu.vram_tier == VramTier::Low8Gb,
+        Some(next_ver.as_str()),
+    );
     save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
 
     let preflight = preflight_for_cfg(&cfg, &state.hardware);
@@ -913,8 +928,14 @@ async fn add_local_build(
     cfg.builds
         .retain(|b| b.id != installed.id && b.exe_path != installed.exe_path);
     cfg.active_build_id = Some(installed.id.clone());
+    let next_ver = installed.version.clone();
     cfg.builds.insert(0, installed);
     apply_v2_default_rt_on_build_switch(&mut cfg, &state.hardware, prev_was_v2, next_is_v2);
+    reconcile_builtin_profiles_for_version(
+        &mut cfg,
+        state.hardware.gpu.vram_tier == VramTier::Low8Gb,
+        Some(next_ver.as_str()),
+    );
     save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
 
     let preflight = preflight_for_cfg(&cfg, &state.hardware);
@@ -939,6 +960,11 @@ async fn select_active_build(
         let next_is_v2 = installed_build_is_v2(&found);
         cfg.active_build_id = Some(build_id);
         apply_v2_default_rt_on_build_switch(&mut cfg, &state.hardware, prev_was_v2, next_is_v2);
+        reconcile_builtin_profiles_for_version(
+            &mut cfg,
+            state.hardware.gpu.vram_tier == VramTier::Low8Gb,
+            Some(found.version.as_str()),
+        );
         save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
         found
     };
@@ -3100,7 +3126,12 @@ pub fn run() {
     if migrate_config_rt_modes(&mut cfg, prefer_hw_rt) {
         dirty = true;
     }
-    if reconcile_builtin_profiles(&mut cfg, hardware.gpu.vram_tier == VramTier::Low8Gb) {
+    let startup_active_ver = cfg.active_build().map(|b| b.version.clone());
+    if reconcile_builtin_profiles_for_version(
+        &mut cfg,
+        hardware.gpu.vram_tier == VramTier::Low8Gb,
+        startup_active_ver.as_deref(),
+    ) {
         dirty = true;
     }
     if !cfg.presentmon_auto_default_applied {

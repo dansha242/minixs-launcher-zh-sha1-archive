@@ -187,7 +187,8 @@ export function parseWhatsNewBullets(
 }
 
 export const FALLBACK_LAUNCHER_HIGHLIGHTS: string[] = [
-  "Clean-room PortWatch Lab isolation: PortWatch Lab profiles now lock strictly vanilla flags, strip custom env overrides, inject LARP_NO_MODS=1, and warn/block if a winmm.dll proxy sits beside MiniXS.exe — without ever modifying your saved settings or mods\\ files. Switching back to any other profile immediately restores everything intact.",
-  "Native Mods Manager (MiniXS v2.1.0+): new Mods section in Settings with an Open Mods Folder button and safe per-mod enable/disable toggles (.dll ↔ .dll.disabled / .asi ↔ .asi.disabled, never deleting files) for built-in .dll/.asi mods and victory_on_title_mapped hooks (e.g., VISE / SHVI).",
-  "Open-source GPL-3.0-or-later license metadata added across LICENSE, package.json, and Cargo.toml, plus telemetry worker source synced with the live hardened api.minixs.dev deployment.",
+  "Dedicated top-level Mods tab: promoted Mods out of Settings with a live active-mod count badge, Add Mod (.dll / .asi) file picker with overwrite confirmation, Search + Active/Disabled filters, Enable/Disable All, safe Remove confirmation, Browse Open-Source Mods link, and a dedicated winmm.dll Proxy card.",
+  "Auto Stream Budget (DXGI Smart Memory) for MiniXS v2.1+: built-in presets no longer clamp VRAM with a hardcoded 2000 MB cap on v2.1+ builds, Settings adds a Texture Stream Budget control with a 1-click Auto (Recommended) button, and the Play summary bar displays Auto budget at a glance.",
+  "Fixed in-world TV green screen & peak VRAM telemetry (thanks @arthurvanl, PR #4 & #5): Skip Intro Videos now sends LARP_SKIP_INTRO=1 on v2 builds (keeping in-world TV playback intact), and telemetry no longer reports total GPU VRAM size as peak VRAM in use.",
+  "Fixed maximized startup & window-state persistence across self-updates: first launch opens maximized cleanly on every monitor while custom windowed sizes and positions now save atomically on resize, move, close, and self-update.",
 ];
