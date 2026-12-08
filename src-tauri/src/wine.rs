@@ -725,7 +725,7 @@ mod tests {
         let auto = LinuxRunnerConfig::default();
         let picked = prefer_proton(auto.clone(), home.path(), &|_| None);
         assert_eq!(picked.kind, RunnerKind::Proton);
-        assert!(picked.command.unwrap().ends_with("Proton - Experimental/proton"));
+        assert!(Path::new(&picked.command.unwrap()).ends_with("Proton - Experimental/proton"));
 
         let umu = |bin: &str| (bin == "umu-run").then(|| PathBuf::from("/usr/bin/umu-run"));
         assert_eq!(prefer_proton(auto.clone(), home.path(), &umu), auto);
