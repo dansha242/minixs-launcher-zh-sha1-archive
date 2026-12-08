@@ -520,7 +520,9 @@ pub async fn ensure_v2_agility_sdk_provisioned<F>(
 where
     F: FnMut(&str),
 {
-    if !build_requires_agility_sdk_620(build_version, Some(build_exe)) {
+    // The Agility SDK is Microsoft's D3D12 runtime for Windows. Under Wine and Proton, D3D12 comes
+    // from vkd3d-proton, so there is nothing to install and nothing to block the launch on.
+    if cfg!(not(windows)) || !build_requires_agility_sdk_620(build_version, Some(build_exe)) {
         return Ok(false);
     }
     let build_dir = build_exe
