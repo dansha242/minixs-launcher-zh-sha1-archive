@@ -187,7 +187,8 @@ export function parseWhatsNewBullets(
 }
 
 export const FALLBACK_LAUNCHER_HIGHLIGHTS: string[] = [
-  "Fixed the 5-minute auto-warmup loop on repeat launches: existing warm-manifest-v1.bin files (or populated shader + pipeline caches) are now treated as warm automatically, and clean Play launches record the active build SHA so skipping warmup once never traps you in repeated warmups.",
-  "Added Ultrawide-safe Native / Desktop resolution option (and default on MiniXS v2.0+ Series X recommendations): omits --res / LARP_RESOLUTION so 21:9 and 32:9 displays render at full native aspect ratio without 16:9 stretching.",
-  "Includes v0.2.4 fixes: 1-click MiniXS.exe NVIDIA Shader Heap (2048 MB) re-prompt on Play & Setup, preload Elapsed timer staying anchored across tabs and stages, and clean-room Local Save Backups & Import with empty-folder safeguards.",
+  "Native full-res & 4K F12 screenshots: automatically wires MiniXS.exe (v2.1.0-rc.2+) into your active Screenshots folder with a 4s capture handoff window so lossless 4K PortWatch captures finish cleanly even on 1080p, 1440p, or ultrawide monitors.",
+  "Window size & position persistence: remembers your launcher window bounds and maximized state across restarts while keeping a comfortable 1280x820 first-run default for 1080p high-DPI laptops (thanks @ElBiggus).",
+  "NVIDIA 1024 MB shader heap confirmation: once applied for MiniXS.exe, the 8 GB Safe profile replaces the Apply button with a clear applied badge, and Setup diagnostics display the exact configured heap size (1024 MB vs 2048 MB).",
+  "Faster live online count refresh: live user presence now updates every 60 seconds with a 90-second heartbeat.",
 ];
