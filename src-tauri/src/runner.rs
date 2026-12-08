@@ -270,9 +270,28 @@ fn filetime_to_unix_secs(ft: windows::Win32::Foundation::FILETIME) -> u64 {
     (ticks / 10_000_000).saturating_sub(WINDOWS_TO_UNIX_EPOCH_SECS)
 }
 
+pub fn parse_proc_stat_pgrp(stat: &str) -> Option<u32> {
+    let after_comm = stat.rsplit_once(')')?.1;
+    let mut parts = after_comm.split_whitespace();
+    let _state = parts.next()?;
+    let _ppid = parts.next()?;
+    parts.next()?.parse::<u32>().ok()
+}
+
+pub fn cmdline_names_minivi(cmdline: &[u8]) -> bool {
+    cmdline
+        .split(|&b| b == 0)
+        .filter(|s| !s.is_empty())
+        .any(|arg| {
+            let text = String::from_utf8_lossy(arg);
+            is_minivi_image_path(&text)
+        })
+}
+
 /// Verifies on Windows that `pid` is STILL alive AND its image name is `MiniVI.exe` (or legacy
 /// `victory.exe`) AND its creation time is consistent with `started_at_unix` (preventing recycled
-/// PID false positives).
+/// PID false positives). On Linux, checks `/proc` for a process in `pgrp == pid` whose cmdline
+/// names `MiniXS.exe` / `MiniVI.exe` / `victory.exe`.
 pub fn is_pid_live_minivi_process(pid: u32, started_at_unix: Option<u64>) -> bool {
     if pid == 0 {
         return false;
@@ -338,7 +357,36 @@ pub fn is_pid_live_minivi_process(pid: u32, started_at_unix: Option<u64>) -> boo
             true
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        let _ = started_at_unix;
+        let Ok(entries) = std::fs::read_dir("/proc") else {
+            return false;
+        };
+        for entry in entries.flatten() {
+            let Some(name) = entry.file_name().into_string().ok() else {
+                continue;
+            };
+            if name.parse::<u32>().is_err() {
+                continue;
+            }
+            let proc_dir = entry.path();
+            let Ok(stat) = std::fs::read_to_string(proc_dir.join("stat")) else {
+                continue;
+            };
+            if parse_proc_stat_pgrp(&stat) != Some(pid) {
+                continue;
+            }
+            let Ok(cmdline) = std::fs::read(proc_dir.join("cmdline")) else {
+                continue;
+            };
+            if cmdline_names_minivi(&cmdline) {
+                return true;
+            }
+        }
+        false
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = started_at_unix;
         false
@@ -380,7 +428,14 @@ fn wait_for_pid_exit_blocking(pid: u32, started_at_unix: Option<u64>) -> Option<
         }
         None
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        while is_pid_live_minivi_process(pid, started_at_unix) {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        None
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = (pid, started_at_unix);
         None
@@ -1876,6 +1931,8 @@ fn spawn_managed_process_inner(
     for (k, v) in &launch_env {
         cmd.env(k, v);
     }
+    #[cfg(unix)]
+    cmd.process_group(0);
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -2402,13 +2459,7 @@ pub async fn skip_warmup_and_launch(app: AppHandle, runner: SharedRunner) -> Res
     };
 
     if let Some(pid) = pid {
-        #[cfg(windows)]
-        {
-            let mut kill = Command::new("taskkill");
-            kill.args(["/PID", &pid.to_string(), "/T", "/F"])
-                .creation_flags(CREATE_NO_WINDOW);
-            let _ = kill.status().await;
-        }
+        stop_process_tree(pid).await;
         // Wait briefly for the preload exit task to release `active_pid`.
         for _ in 0..20 {
             if runner.lock().await.active_pid.is_none() {
@@ -2963,7 +3014,65 @@ async fn finalize_finished_play_session(
     }
 }
 
-/// Stops the currently running managed process tree (Windows `taskkill /PID <pid> /T /F`).
+async fn stop_process_tree(pid: u32) {
+    #[cfg(windows)]
+    {
+        let mut kill = Command::new("taskkill");
+        kill.args(["/PID", &pid.to_string(), "/T", "/F"])
+            .creation_flags(CREATE_NO_WINDOW);
+        let _ = kill.status().await;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if pid > 0 {
+            if let Ok(pgid) = libc::pid_t::try_from(pid) {
+                unsafe {
+                    libc::kill(-pgid, libc::SIGTERM);
+                }
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while std::time::Instant::now() < deadline {
+                    if !is_pid_live_minivi_process(pid, None) {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+                unsafe {
+                    libc::kill(-pgid, libc::SIGKILL);
+                }
+            }
+            if let Ok(resolved) = crate::wine::resolve_runner(
+                &crate::wine::active_runner(),
+                &crate::wine::which_on_path,
+            ) {
+                if resolved.kind == crate::wine::RunnerKind::Wine {
+                    let wineserver = resolved
+                        .program
+                        .parent()
+                        .map(|d| d.join("wineserver"))
+                        .filter(|p| p.is_file())
+                        .or_else(|| crate::wine::which_on_path("wineserver"));
+                    if let Some(ws) = wineserver {
+                        let mut cmd = Command::new(ws);
+                        cmd.arg("-k");
+                        for (k, v) in &resolved.env {
+                            if k == "WINEPREFIX" {
+                                cmd.env(k, v);
+                            }
+                        }
+                        let _ = cmd.status().await;
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = pid;
+    }
+}
+
+/// Stops the currently running managed process tree (Windows `taskkill /PID <pid> /T /F`,
+/// Linux process-group SIGTERM -> SIGKILL + `wineserver -k`).
 pub async fn stop_active_process(app: &AppHandle, runner: &SharedRunner) -> Result<()> {
     let pid = {
         let mut guard = runner.lock().await;
@@ -2978,13 +3087,7 @@ pub async fn stop_active_process(app: &AppHandle, runner: &SharedRunner) -> Resu
         return Ok(());
     };
 
-    #[cfg(windows)]
-    {
-        let mut kill = Command::new("taskkill");
-        kill.args(["/PID", &pid.to_string(), "/T", "/F"])
-            .creation_flags(CREATE_NO_WINDOW);
-        let _ = kill.status().await;
-    }
+    stop_process_tree(pid).await;
 
     let line = ProcessLogLine {
         timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
@@ -3428,5 +3531,21 @@ mod tests {
                 ("VICTORY_DATA_DIR".to_owned(), r"D:\x".to_owned()),
             ]
         );
+    }
+
+    #[test]
+    fn pgrp_parsed_with_parens_in_comm() {
+        assert_eq!(
+            parse_proc_stat_pgrp("123 (Mini XS) (x).exe) S 1 4242 4242 0"),
+            Some(4242)
+        );
+        assert_eq!(parse_proc_stat_pgrp("not valid stat"), None);
+    }
+
+    #[test]
+    fn cmdline_matches_wine_argv() {
+        assert!(cmdline_names_minivi(b"/usr/bin/wine\0Z:\\b\\MiniXS.exe\0play\0"));
+        assert!(!cmdline_names_minivi(b"/usr/bin/wine\0notepad.exe\0"));
+        assert!(!cmdline_names_minivi(b""));
     }
 }

@@ -48,6 +48,9 @@ windows = { version = "0.58", features = [
     "Win32_Foundation",
 ] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [features]
 # Enabled automatically by `tauri build` or via `cargo build --release --features custom-protocol`
 custom-protocol = ["tauri/custom-protocol"]
