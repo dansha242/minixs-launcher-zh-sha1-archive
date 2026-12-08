@@ -257,6 +257,9 @@ pub struct LauncherConfig {
     /// `None` defaults to `true` when `telemetry_opt_in == Some(true)`, and `false` otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub share_pipeline_hashes: Option<bool>,
+    /// Linux Wine/umu/Proton runner configuration (ignored on Windows).
+    #[serde(default)]
+    pub linux_runner: crate::wine::LinuxRunnerConfig,
 }
 
 /// Records a Play launch on `minivi_version` and automatically marks `last_warmed_minivi_version`
@@ -331,6 +334,7 @@ impl Default for LauncherConfig {
             pre_lab_profile_id: None,
             pre_lab_settings: None,
             share_pipeline_hashes: None,
+            linux_runner: crate::wine::LinuxRunnerConfig::default(),
         }
     }
 }
@@ -2119,6 +2123,7 @@ pub fn load_config_from(path: &Path) -> LauncherConfig {
         });
         cfg.active_profile_id = "default".to_owned();
     }
+    crate::wine::set_active_runner(cfg.linux_runner.clone());
     cfg
 }
 
@@ -2129,6 +2134,7 @@ pub fn save_config_to(path: &Path, cfg: &LauncherConfig) -> Result<()> {
     }
     let json = serde_json::to_string_pretty(cfg)?;
     std::fs::write(path, json).with_context(|| format!("writing {}", path.display()))?;
+    crate::wine::set_active_runner(cfg.linux_runner.clone());
     Ok(())
 }
 
@@ -3443,6 +3449,30 @@ mod tests {
             loaded_custom.telemetry_endpoint_url.as_deref(),
             Some("https://staging.minixs.dev")
         );
+    }
+
+    #[test]
+    fn config_without_linux_runner_loads_default_and_roundtrips() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.json");
+
+        let mut val = serde_json::to_value(LauncherConfig::default()).unwrap();
+        val.as_object_mut().unwrap().remove("linux_runner");
+        std::fs::write(&cfg_path, serde_json::to_string_pretty(&val).unwrap()).unwrap();
+
+        let loaded = load_config_from(&cfg_path);
+        assert_eq!(loaded.linux_runner, crate::wine::LinuxRunnerConfig::default());
+
+        let mut custom = loaded;
+        custom.linux_runner = crate::wine::LinuxRunnerConfig {
+            kind: crate::wine::RunnerKind::Proton,
+            command: Some("/opt/proton/proton".to_owned()),
+            prefix: Some("/home/user/pfx".to_owned()),
+            env: vec![("DXVK_HUD".to_owned(), "fps".to_owned())],
+        };
+        save_config_to(&cfg_path, &custom).unwrap();
+        let roundtripped = load_config_from(&cfg_path);
+        assert_eq!(roundtripped.linux_runner, custom.linux_runner);
     }
 
     #[test]

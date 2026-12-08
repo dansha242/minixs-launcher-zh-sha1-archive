@@ -13,6 +13,7 @@ pub mod sanitizer;
 pub mod screenshots;
 pub mod telemetry;
 pub mod updater;
+pub mod wine;
 mod window_state;
 
 use std::path::{Path, PathBuf};
