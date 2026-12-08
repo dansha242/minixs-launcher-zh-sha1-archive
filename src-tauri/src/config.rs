@@ -70,7 +70,7 @@ pub struct LaunchSettings {
     pub log_level: String,
     /// Optional GPU adapter filter name/index (`None` = auto).
     pub gpu_adapter: Option<String>,
-    /// Skip intro video playback (`VICTORY_SKIP_BINK=1`).
+    /// Skip intro video playback (`LARP_SKIP_INTRO=1` on v2 builds, `VICTORY_SKIP_BINK=1` before).
     pub skip_intro: bool,
     /// Enable mouse and keyboard input bindings (`LARP_CONTROLS=mnk` + `LARP_PROMPTS=keys` on
     /// MiniXS v2.0+, `VICTORY_MNK=1` via `victory-settings.txt` on v1).
@@ -2149,9 +2149,13 @@ pub fn build_play_args_for_build(
     }
 
     if settings.skip_intro {
-        push_set(&mut args, "SKIP_BINK", "1");
         if is_v2_build {
-            push_larp(&mut args, "SKIP_BINK", "1");
+            // `LARP_SKIP_BINK=1` skips every Bink movie that does not loop, which leaves the
+            // in-world TV a solid green. `LARP_SKIP_INTRO=1` (v2.0.0+) skips the intro alone.
+            // The legacy name is left out too: v2 translates it to `LARP_SKIP_BINK=1`.
+            push_larp(&mut args, "SKIP_INTRO", "1");
+        } else {
+            push_set(&mut args, "SKIP_BINK", "1");
         }
     }
 
@@ -3245,7 +3249,10 @@ mod tests {
         assert!(v2_mnk
             .windows(2)
             .any(|w| w == ["--set", "LARP_ADAPTER=NVIDIA GeForce RTX 4060 Ti"]));
-        assert!(v2_mnk.windows(2).any(|w| w == ["--set", "LARP_SKIP_BINK=1"]));
+        // Skip Intro Videos asks v2 for the intro alone: `SKIP_BINK`, under either name, would
+        // also skip the in-world TV's movies.
+        assert!(v2_mnk.windows(2).any(|w| w == ["--set", "LARP_SKIP_INTRO=1"]));
+        assert!(!v2_mnk.iter().any(|a| a.contains("SKIP_BINK")));
         assert!(v2_mnk
             .windows(2)
             .any(|w| w == ["--set", r"LARP_CACHE_DIR=E:\MiniXS-Cache"]));

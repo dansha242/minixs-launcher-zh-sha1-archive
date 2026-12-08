@@ -492,7 +492,7 @@ export function SettingsView({
     if (settings.skip_intro) {
       parts.push(
         isV2Build
-          ? `--set ${prefix}SKIP_BINK=1 --set LARP_SKIP_BINK=1`
+          ? `--set LARP_SKIP_INTRO=1`
           : `--set ${prefix}SKIP_BINK=1`
       );
     }
