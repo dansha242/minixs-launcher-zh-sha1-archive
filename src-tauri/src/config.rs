@@ -2022,6 +2022,17 @@ pub fn apply_portwatch_lab_isolation(args: &mut Vec<String>, env: &mut Vec<(Stri
 }
 
 /// Translates `LaunchSettings` into exact `MiniVI.exe play` CLI arguments.
+/// The frame-generation backend to launch with. MiniXS never substitutes a generator that
+/// was named: `--fg-type dlss` on a card without native DLSS Frame Generation (RTX 20/30)
+/// leaves frame generation off. `auto` takes DLSS where it can generate, else FSR 3.
+pub fn effective_frame_gen_type(requested: &str, gpu_supports_dlss_fg: bool) -> &str {
+    if requested == "dlss" && !gpu_supports_dlss_fg {
+        "auto"
+    } else {
+        requested
+    }
+}
+
 pub fn build_play_args(title_exe: &Path, settings: &LaunchSettings) -> Vec<String> {
     build_play_args_for_build(title_exe, settings, "VICTORY_", false)
 }
@@ -2431,6 +2442,16 @@ pub fn sync_victory_menu_file(runtime_home: &Path, settings: &LaunchSettings) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dlss_backend_falls_back_to_auto_without_native_dlss_fg() {
+        // RTX 20/30: a named `dlss` generator is never substituted by MiniXS, so frame
+        // generation would stay off. `auto` lets it take DLSS where present, else FSR.
+        assert_eq!(effective_frame_gen_type("dlss", false), "auto");
+        assert_eq!(effective_frame_gen_type("dlss", true), "dlss");
+        assert_eq!(effective_frame_gen_type("fsr", false), "fsr");
+        assert_eq!(effective_frame_gen_type("auto", false), "auto");
+    }
 
     #[test]
     fn build_play_args_supports_4k_dlss_quality_and_debug_flags() {

@@ -22,6 +22,7 @@ use tauri_plugin_opener::OpenerExt;
 use tokio::sync::Mutex;
 
 use crate::config::{
+    effective_frame_gen_type,
     apply_launch_settings_to_config, apply_portwatch_lab_isolation, build_play_args_for_build,
     build_play_env, build_portwatch_lab_isolated_settings, config_file_path,
     create_save_backup as create_save_backup_files, default_cache_dir, default_data_dir,
@@ -1045,7 +1046,12 @@ async fn remove_build(
 
 #[tauri::command]
 async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    let cfg = state.config.lock().await.clone();
+    let mut cfg = state.config.lock().await.clone();
+    cfg.launch_settings.frame_gen_type = effective_frame_gen_type(
+        &cfg.launch_settings.frame_gen_type,
+        state.hardware.gpu.supports_dlss_fg,
+    )
+    .to_owned();
     let build = cfg
         .active_build()
         .ok_or_else(|| "Download a MiniXS release, build from source, or pick a local executable first.".to_owned())?;
