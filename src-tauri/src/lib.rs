@@ -1,6 +1,7 @@
 pub mod config;
 pub mod doctor;
 pub mod hardware;
+pub mod hardware_linux;
 pub mod lab_runs;
 pub mod logs;
 pub mod mods;
