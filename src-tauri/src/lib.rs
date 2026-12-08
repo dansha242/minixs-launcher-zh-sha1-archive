@@ -1,5 +1,6 @@
 pub mod config;
 pub mod doctor;
+pub mod fsr_linux;
 pub mod hardware;
 pub mod hardware_linux;
 pub mod lab_runs;
@@ -140,6 +141,28 @@ pub struct BootstrapState {
     pub platform: String,
     pub initial_tab: Option<String>,
     pub relaunched_after_update: bool,
+}
+
+#[cfg(not(windows))]
+async fn ensure_linux_fsr(app: &AppHandle, build_exe: &Path) -> Result<(), String> {
+    let home = victory_home_dir();
+    if fsr_linux::is_installed(&home, build_exe.parent()) {
+        return Ok(());
+    }
+    let report = |phase: ProcessPhase, message: &str| {
+        let _ = app.emit(
+            "process-status",
+            ProcessStatusPayload {
+                phase,
+                task_label: message.to_owned(),
+                exit_code: None,
+                message: message.to_owned(),
+            },
+        );
+    };
+    let result = fsr_linux::install(&home, |msg| report(ProcessPhase::HelperRunning, msg)).await;
+    report(ProcessPhase::Idle, "");
+    result.map_err(|e| format!("AMD FSR is required on Linux (the 3D world is black without it). {e}"))
 }
 
 fn open_in_file_manager(path: &Path, select: bool) {
@@ -1328,6 +1351,9 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
         return Err("The selected MiniXS build is missing on disk.".to_owned());
     }
 
+    #[cfg(not(windows))]
+    ensure_linux_fsr(&app, &build_exe).await?;
+
     // Ensure v2.0 builds always have D3D12 Agility SDK 1.620+ right before launching (instant copy
     // from shared cache / sibling build folder, or auto-run `MiniVI.exe get-d3d12` + cache it).
     let agility_prov = ensure_v2_agility_sdk_provisioned(
@@ -1593,6 +1619,11 @@ async fn run_helper(
 
     let runtime_home = victory_home_dir();
     let extra_env = build_play_env(&runtime_home, &cfg.launch_settings);
+
+    #[cfg(not(windows))]
+    if action == "get-fsr" {
+        return ensure_linux_fsr(&app, &build_exe).await;
+    }
 
     if action == "nv-profile" || action == "nv-profile-1024" || action == "nv-profile-remove" {
         let is_remove = action == "nv-profile-remove";

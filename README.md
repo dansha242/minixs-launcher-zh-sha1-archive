@@ -50,6 +50,10 @@ npx tauri build   # AppImage and deb in src-tauri/target/release/bundle/
 
 Then open **Settings → Linux runner**, pick the runner and the Wine prefix, and save. Restart the launcher so saves, logs and mods are read from that prefix.
 
+The game needs AMD FSR to show its 3D picture, whatever your graphics card or upscaler setting. The launcher downloads it from AMD's repository the first time you press Play.
+
+If the picture looks soft with FSR, add `LARP_UPSCALER_SCALE=0.6667` under the runner's environment to render at a higher resolution.
+
 Not available on Linux: PresentMon capture, the F9/F12 launcher hotkeys, the NVIDIA shader heap fix, launcher self-update (download new releases manually) and building MiniXS from source.
 
 To test without the game, pick `scripts/mock-victory.sh` as the local executable.

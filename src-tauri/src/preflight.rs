@@ -1203,8 +1203,16 @@ pub fn run_preflight_full_inner(
                 id: "fsr_sdk".to_owned(),
                 label: "AMD FSR 3 Frame Generation".to_owned(),
                 status: CheckStatus::Optional,
-                summary: "Not installed (optional)".to_owned(),
-                detail: format!("Downloads AMD FidelityFX (~30 MB) into {victory_home_label} via MiniVI.exe get-fsr."),
+                summary: if is_linux_runner {
+                    "Not installed yet (required on Linux)".to_owned()
+                } else {
+                    "Not installed (optional)".to_owned()
+                },
+                detail: if is_linux_runner {
+                    format!("Without it the 3D world is black. Downloaded into {victory_home_label} when you press Play.")
+                } else {
+                    format!("Downloads AMD FidelityFX (~30 MB) into {victory_home_label} via MiniVI.exe get-fsr.")
+                },
                 helper_action: Some("get-fsr".to_owned()),
             });
         }
