@@ -1079,7 +1079,7 @@ pub fn build_launcher_update_from_tag(
         portable_download_url: Some(format!("{dl_base}/{LAUNCHER_PORTABLE_ASSET}")),
         checksums_url: Some(format!("{dl_base}/{LAUNCHER_SHA256SUMS_ASSET}")),
         asset_size_bytes: None,
-        can_auto_update: true,
+        can_auto_update: cfg!(windows),
     }
 }
 
@@ -1728,9 +1728,10 @@ pub async fn check_launcher_update(
                 portable_download_url: portable_asset.and_then(GhAsset::resolved_download_url),
                 checksums_url: checksums_asset.and_then(GhAsset::resolved_download_url),
                 asset_size_bytes: chosen_asset.map(|a| a.size),
-                can_auto_update: chosen_asset
-                    .and_then(GhAsset::resolved_download_url)
-                    .is_some(),
+                can_auto_update: cfg!(windows)
+                    && chosen_asset
+                        .and_then(GhAsset::resolved_download_url)
+                        .is_some(),
             }));
         }
     }
@@ -2059,6 +2060,14 @@ pub async fn install_launcher_update(
     runner: &SharedRunner,
     update: &LauncherUpdateInfo,
 ) -> Result<()> {
+    #[cfg(not(windows))]
+    {
+        let _ = (app, runner, update);
+        anyhow::bail!("Self-update is not available on Linux. Download the new release manually.");
+    }
+
+    #[cfg(windows)]
+    {
     {
         let runner_guard = runner.lock().await;
         check_self_update_allowed(&runner_guard)?;
@@ -2252,6 +2261,7 @@ pub async fn install_launcher_update(
     });
     app.exit(0);
     Ok(())
+    }
 }
 
 fn quick_version_probe(program: &str, args: &[&str]) -> Option<String> {
@@ -3373,7 +3383,7 @@ mod tests {
             "installed",
         );
         assert!(upd.update_available);
-        assert!(upd.can_auto_update);
+        assert_eq!(upd.can_auto_update, cfg!(windows));
         assert_eq!(
             upd.setup_download_url.as_deref(),
             Some("https://github.com/Androtim/MiniXS-Launcher/releases/download/v9.9.9/MiniVI-Launcher-setup.exe")

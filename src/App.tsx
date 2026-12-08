@@ -24,6 +24,7 @@ import { LogsReportView } from "./components/LogsReportView";
 import { ModsView } from "./components/ModsView";
 import { PlayView } from "./components/PlayView";
 import { SavesView } from "./components/SavesView";
+import { LinuxRunnerSection } from "./components/LinuxRunnerSection";
 import { SettingsView } from "./components/SettingsView";
 import { SetupView } from "./components/SetupView";
 import { Sidebar } from "./components/Sidebar";
@@ -1710,6 +1711,7 @@ export default function App() {
 
           {activeTab === "play" && (
             <PlayView
+              isWindows={state.platform === "windows"}
               hardware={state.hardware}
               config={state.config}
               preflight={state.preflight}
@@ -1748,7 +1750,7 @@ export default function App() {
               onRefreshToolchain={handleRefreshToolchain}
               onOpenExternalUrl={(url) => api.openExternalUrl(url).catch(() => {})}
               onNavigate={setActiveTab}
-              presentMonStatus={presentMonStatus}
+              presentMonStatus={state.platform === "windows" ? presentMonStatus : null}
               presentMonRecording={presentMonRecording}
               togglingPresentMon={togglingPresentMon}
               onStartPresentMon={async () => {
@@ -1834,6 +1836,8 @@ export default function App() {
 
           {activeTab === "setup" && (
             <SetupView
+              isWindows={state.platform === "windows"}
+              victoryHomePath={state.victory_home_path}
               hardware={state.hardware}
               config={state.config}
               preflight={state.preflight}
@@ -1857,6 +1861,26 @@ export default function App() {
 
           {activeTab === "settings" && (
             <SettingsView
+              isWindows={state.platform === "windows"}
+              linuxRunnerSection={
+                state.platform === "windows" ? null : (
+                  <LinuxRunnerSection
+                    runner={state.config.linux_runner}
+                    onPickPrefix={() => api.pickFolder("Select Wine prefix")}
+                    onSave={async (runner) => {
+                      try {
+                        const res = await api.setLinuxRunner(runner);
+                        setState((prev) =>
+                          prev ? { ...prev, config: res.config, preflight: res.preflight } : prev
+                        );
+                        showToast("Linux runner saved. Restart the launcher to reload saves and logs.");
+                      } catch (e) {
+                        showToast(`Could not save Linux runner: ${e}`, "error");
+                      }
+                    }}
+                  />
+                )
+              }
               hardware={state.hardware}
               recommendation={state.recommendation}
               activeBuildVersion={activeBuild?.version ?? null}
@@ -2054,7 +2078,7 @@ export default function App() {
                 navigator.clipboard.writeText(cmd).catch(() => {});
                 showToast("CLI command copied.");
               }}
-              presentMonStatus={presentMonStatus}
+              presentMonStatus={state.platform === "windows" ? presentMonStatus : null}
               installingPresentMon={installingPresentMon}
               onInstallPresentMon={async () => {
                 setInstallingPresentMon(true);
@@ -2331,9 +2355,10 @@ export default function App() {
 
           {activeTab === "lab" && (
             <LabRunsView
+              isWindows={state.platform === "windows"}
               runs={labRuns}
               focusRunId={focusedLabRunId}
-              presentMonStatus={presentMonStatus}
+              presentMonStatus={state.platform === "windows" ? presentMonStatus : null}
               onGrantPresentMonEtw={async () => {
                 try {
                   const msg = await api.grantPresentmonEtwPermission();

@@ -40,6 +40,7 @@ interface LabRunsViewProps {
   focusRunId?: string | null;
   presentMonStatus: PresentMonStatus | null;
   onGrantPresentMonEtw: () => void;
+  isWindows: boolean;
   onRefreshRuns: () => void;
   onRefreshRun: (runId: string) => void;
   onAttachPresentmon: (runId: string) => void;
@@ -178,6 +179,7 @@ export function LabRunsView({
   focusRunId,
   presentMonStatus,
   onGrantPresentMonEtw,
+  isWindows,
   onRefreshRuns,
   onRefreshRun,
   onAttachPresentmon,
@@ -879,7 +881,9 @@ export function LabRunsView({
                       >
                         <strong style={{ fontSize: 12 }}>{selectedPm.warningBadgeText}</strong>
                         <span style={{ fontSize: 11.5, color: "var(--text-secondary)" }}>
-                          {etwNeedsSetup
+                          {!isWindows
+                            ? "Frame capture is not available on Linux. Attach a PresentMon (.csv) or CapFrameX (.json) file instead."
+                            : etwNeedsSetup
                             ? "Enable Silent Capture once (adds your Windows user to Performance Log Users via one UAC prompt — no Admin needed on future launches), or press F9 once you're loaded in-world to record 60s+."
                             : "Silent Capture is already enabled. Wait until you're loaded in-world, then press F9 (or let auto-capture run for 60s+) so PresentMon records ≥ 300 in-world frames."}
                         </span>

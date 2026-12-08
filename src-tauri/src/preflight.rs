@@ -617,6 +617,63 @@ pub fn run_preflight_for_build(
     )
 }
 
+pub fn build_linux_runner_preflight_item(
+    runner: &crate::wine::LinuxRunnerConfig,
+    find: &dyn Fn(&str) -> Option<PathBuf>,
+) -> PreflightItem {
+    let resolved = match crate::wine::resolve_runner(runner, find) {
+        Ok(r) => r,
+        Err(msg) => {
+            return PreflightItem {
+                id: "linux_runner".to_owned(),
+                label: "Wine runner & prefix".to_owned(),
+                status: CheckStatus::Missing,
+                summary: msg,
+                detail: "Configure Wine, umu-run, or Proton in Settings -> Linux runner."
+                    .to_owned(),
+                helper_action: None,
+            };
+        }
+    };
+
+    let Some(prefix_path) = crate::wine::effective_prefix(runner) else {
+        return PreflightItem {
+            id: "linux_runner".to_owned(),
+            label: "Wine runner & prefix".to_owned(),
+            status: CheckStatus::Missing,
+            summary: "No Wine prefix configured".to_owned(),
+            detail: "Wine prefix not found. Pick it in Settings -> Linux runner.".to_owned(),
+            helper_action: None,
+        };
+    };
+
+    let valid_prefix = crate::wine::wine_root(&prefix_path)
+        .and_then(|root| crate::wine::prefix_local_appdata(&root))
+        .is_some();
+    if !valid_prefix {
+        return PreflightItem {
+            id: "linux_runner".to_owned(),
+            label: "Wine runner & prefix".to_owned(),
+            status: CheckStatus::Missing,
+            summary: format!("Wine prefix not found at {}", prefix_path.display()),
+            detail: format!(
+                "Wine prefix not found at {}. Pick it in Settings -> Linux runner.",
+                prefix_path.display()
+            ),
+            helper_action: None,
+        };
+    }
+
+    PreflightItem {
+        id: "linux_runner".to_owned(),
+        label: "Wine runner & prefix".to_owned(),
+        status: CheckStatus::Ok,
+        summary: format!("{} · {}", resolved.program.display(), prefix_path.display()),
+        detail: "Wine runner and prefix are ready.".to_owned(),
+        helper_action: None,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn run_preflight_for_build_with_nv_state(
     title_dir: Option<&str>,
@@ -628,7 +685,16 @@ pub fn run_preflight_for_build_with_nv_state(
     nv_shader_heap_applied_exe: Option<&str>,
     nv_shader_heap_applied_mb: Option<u32>,
 ) -> PreflightReport {
-    run_preflight_full(
+    #[cfg(target_os = "linux")]
+    let runner = crate::wine::active_runner();
+    #[cfg(target_os = "linux")]
+    let linux_runner: Option<(&crate::wine::LinuxRunnerConfig, &dyn Fn(&str) -> Option<PathBuf>)> =
+        Some((&runner, &crate::wine::which_on_path));
+    #[cfg(not(target_os = "linux"))]
+    let linux_runner: Option<(&crate::wine::LinuxRunnerConfig, &dyn Fn(&str) -> Option<PathBuf>)> =
+        None;
+
+    run_preflight_full_inner(
         title_dir,
         title_exe,
         build_exe,
@@ -639,6 +705,7 @@ pub fn run_preflight_for_build_with_nv_state(
         query_windows_commit_headroom(),
         nv_shader_heap_applied_exe,
         nv_shader_heap_applied_mb,
+        linux_runner,
     )
 }
 
@@ -722,7 +789,45 @@ pub fn run_preflight_full(
     nv_shader_heap_applied_exe: Option<&str>,
     nv_shader_heap_applied_mb: Option<u32>,
 ) -> PreflightReport {
+    run_preflight_full_inner(
+        title_dir,
+        title_exe,
+        build_exe,
+        build_version,
+        hw,
+        victory_home,
+        console_profile,
+        commit_info,
+        nv_shader_heap_applied_exe,
+        nv_shader_heap_applied_mb,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn run_preflight_full_inner(
+    title_dir: Option<&str>,
+    title_exe: Option<&str>,
+    build_exe: Option<&str>,
+    build_version: Option<&str>,
+    hw: &HardwareInfo,
+    victory_home: &Path,
+    console_profile: &str,
+    commit_info: Option<CommitMemoryInfo>,
+    nv_shader_heap_applied_exe: Option<&str>,
+    nv_shader_heap_applied_mb: Option<u32>,
+    linux_runner: Option<(&crate::wine::LinuxRunnerConfig, &dyn Fn(&str) -> Option<PathBuf>)>,
+) -> PreflightReport {
     let mut items = Vec::new();
+    let is_linux_runner = linux_runner.is_some();
+    let linux_runner_ok = if let Some((runner_cfg, find)) = linux_runner {
+        let item = build_linux_runner_preflight_item(runner_cfg, find);
+        let ok = item.status == CheckStatus::Ok;
+        items.push(item);
+        ok
+    } else {
+        true
+    };
 
     // 1. Game folder / executable check (strictly read-only; detects via MicrosoftGame.config or generic .exe)
     let has_title_input = title_dir.is_some_and(|s| !s.trim().is_empty())
@@ -893,8 +998,10 @@ pub fn run_preflight_full(
     }
 
     // 2c. Windows Virtual Memory (Commit) headroom check (non-blocking warning when pagefile is tiny/disabled)
-    if let Some(info) = commit_info {
-        items.push(build_virtual_memory_preflight_item(info, console_profile));
+    if !is_linux_runner {
+        if let Some(info) = commit_info {
+            items.push(build_virtual_memory_preflight_item(info, console_profile));
+        }
     }
 
     // 3. D3D12 Agility SDK (Required on Windows 10 for v1.x; >= 1.620 REQUIRED and blocking on
@@ -904,6 +1011,7 @@ pub fn run_preflight_full(
         build_requires_agility_sdk_620(build_version, build_exe.map(Path::new));
     let mut agility_ok_for_v2 = true;
     let agility_path = build_dir.map(|d| d.join("D3D12").join("D3D12Core.dll"));
+    if !is_linux_runner {
     match agility_path {
         Some(ref p) if p.is_file() => match validate_dll(p) {
             Ok(_) => {
@@ -1007,6 +1115,13 @@ pub fn run_preflight_full(
             }
         }
     }
+    }
+
+    let victory_home_label = if is_linux_runner {
+        victory_home.display().to_string()
+    } else {
+        "%LOCALAPPDATA%\\victory".to_owned()
+    };
 
     // 4. NVIDIA DLSS / Streamline SDK
     match find_streamline(victory_home, build_dir) {
@@ -1049,7 +1164,7 @@ pub fn run_preflight_full(
                 label: "NVIDIA DLSS & Frame Gen SDK".to_owned(),
                 status,
                 summary,
-                detail: "Downloads NVIDIA Streamline (~70 MB) into %LOCALAPPDATA%\\victory via MiniVI.exe get-dlss.".to_owned(),
+                detail: format!("Downloads NVIDIA Streamline (~70 MB) into {victory_home_label} via MiniVI.exe get-dlss."),
                 helper_action: Some("get-dlss".to_owned()),
             });
         }
@@ -1087,7 +1202,7 @@ pub fn run_preflight_full(
                 label: "AMD FSR 3 Frame Generation".to_owned(),
                 status: CheckStatus::Optional,
                 summary: "Not installed (optional)".to_owned(),
-                detail: "Downloads AMD FidelityFX (~30 MB) into %LOCALAPPDATA%\\victory via MiniVI.exe get-fsr.".to_owned(),
+                detail: format!("Downloads AMD FidelityFX (~30 MB) into {victory_home_label} via MiniVI.exe get-fsr."),
                 helper_action: Some("get-fsr".to_owned()),
             });
         }
@@ -1163,9 +1278,17 @@ pub fn run_preflight_full(
             CheckStatus::Optional
         },
         summary: if larp_warm {
-            "Shader & Pipeline cache warm (%LOCALAPPDATA%\\larp\\cache)".to_owned()
+            if is_linux_runner {
+                format!("Shader & Pipeline cache warm ({victory_home_label})")
+            } else {
+                "Shader & Pipeline cache warm (%LOCALAPPDATA%\\larp\\cache)".to_owned()
+            }
         } else if victory_warm {
-            "Cache present in %LOCALAPPDATA%\\victory".to_owned()
+            if is_linux_runner {
+                format!("Cache present in {victory_home_label}")
+            } else {
+                "Cache present in %LOCALAPPDATA%\\victory".to_owned()
+            }
         } else if needs_agility_620 {
             "Compiles & caches automatically on first launch into %LOCALAPPDATA%\\larp\\cache"
                 .to_owned()
@@ -1181,7 +1304,7 @@ pub fn run_preflight_full(
     });
 
     // 6b. NVIDIA Shader Heap driver profile helper (NVIDIA GPUs + MiniXS v2.0 builds)
-    if hw.gpu.vendor == crate::hardware::GpuVendor::Nvidia && needs_agility_620 {
+    if !is_linux_runner && hw.gpu.vendor == crate::hardware::GpuVendor::Nvidia && needs_agility_620 {
         let prev_applied = nv_shader_heap_applied_exe
             .map(str::trim)
             .filter(|s| !s.is_empty());
@@ -1237,7 +1360,7 @@ pub fn run_preflight_full(
         .unwrap_or_default();
 
     PreflightReport {
-        ready_to_play: title_dir_valid && build_valid && agility_ok_for_v2,
+        ready_to_play: title_dir_valid && build_valid && agility_ok_for_v2 && linux_runner_ok,
         title_dir_valid,
         build_valid,
         victory_home_exists: victory_home.is_dir(),
@@ -1946,6 +2069,19 @@ mod tests {
     }
 
     #[test]
+    fn runner_row_error_when_no_runner() {
+        let cfg = crate::wine::LinuxRunnerConfig::default();
+        let item = build_linux_runner_preflight_item(&cfg, &|_| None);
+        assert_eq!(item.id, "linux_runner");
+        assert_eq!(item.status, CheckStatus::Missing);
+        assert!(
+            item.summary.contains("No Wine runner found"),
+            "got: {}",
+            item.summary
+        );
+    }
+
+    #[test]
     fn detects_xess_fg_sdk_dlls_beside_exe_and_via_custom_path() {
         let temp = tempfile::tempdir().unwrap();
         let build_dir = temp.path().join("build");
@@ -2008,5 +2144,43 @@ mod tests {
             find_xess_fg_dir(None, Some(custom_dir.to_str().unwrap())),
             Some(custom_dir)
         );
+    }
+
+    #[test]
+    fn runner_row_error_when_prefix_uninitialised() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = crate::wine::LinuxRunnerConfig {
+            kind: crate::wine::RunnerKind::Wine,
+            command: None,
+            prefix: Some(dir.path().to_string_lossy().into_owned()),
+            env: Vec::new(),
+        };
+        let item = build_linux_runner_preflight_item(&cfg, &|bin| {
+            (bin == "wine").then(|| PathBuf::from("/usr/bin/wine"))
+        });
+        assert_eq!(item.status, CheckStatus::Missing);
+        assert!(
+            item.detail.contains(&dir.path().to_string_lossy().to_string()),
+            "got: {}",
+            item.detail
+        );
+    }
+
+    #[test]
+    fn runner_row_ok() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("drive_c/users/u/AppData/Local")).unwrap();
+        let cfg = crate::wine::LinuxRunnerConfig {
+            kind: crate::wine::RunnerKind::Wine,
+            command: None,
+            prefix: Some(dir.path().to_string_lossy().into_owned()),
+            env: Vec::new(),
+        };
+        let item = build_linux_runner_preflight_item(&cfg, &|bin| {
+            (bin == "wine").then(|| PathBuf::from("/usr/bin/wine"))
+        });
+        assert_eq!(item.status, CheckStatus::Ok);
+        assert!(item.summary.contains("/usr/bin/wine"));
+        assert!(item.summary.contains(&dir.path().to_string_lossy().to_string()));
     }
 }

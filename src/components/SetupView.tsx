@@ -12,6 +12,8 @@ import type {
 } from "../types/launcher";
 
 interface SetupViewProps {
+  isWindows: boolean;
+  victoryHomePath: string;
   hardware: HardwareInfo;
   config: LauncherConfig;
   preflight: PreflightReport;
@@ -67,6 +69,8 @@ function helperLabel(action: string, status: CheckStatus, summary?: string): str
 }
 
 export function SetupView({
+  isWindows,
+  victoryHomePath,
   hardware,
   config,
   preflight,
@@ -189,7 +193,7 @@ export function SetupView({
         <div className="section-heading">
           <span>Runtime Dependencies &amp; Cache</span>
           <span className="mono" style={{ fontWeight: 400 }}>
-            %LOCALAPPDATA%\victory
+            {isWindows ? "%LOCALAPPDATA%\\victory" : victoryHomePath}
           </span>
         </div>
 

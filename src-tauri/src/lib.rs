@@ -137,8 +137,31 @@ pub struct BootstrapState {
     pub save_folders: Vec<SaveFolderInfo>,
     pub pipeline_sync_status: crate::pipelines::PipelineSyncStatus,
     pub launcher_version: String,
+    pub platform: String,
     pub initial_tab: Option<String>,
     pub relaunched_after_update: bool,
+}
+
+fn open_in_file_manager(path: &Path, select: bool) {
+    #[cfg(windows)]
+    {
+        if select {
+            let _ = std::process::Command::new("explorer.exe")
+                .arg(format!("/select,{}", path.display()))
+                .spawn();
+        } else {
+            let _ = std::process::Command::new("explorer.exe").arg(path).spawn();
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let dir = if select {
+            path.parent().unwrap_or(path)
+        } else {
+            path
+        };
+        let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -208,6 +231,7 @@ fn active_build_is_v2(cfg: &LauncherConfig) -> bool {
 
 fn preflight_for_cfg(cfg: &LauncherConfig, hw: &HardwareInfo) -> PreflightReport {
     let active = cfg.active_build();
+    #[cfg(windows)]
     if let Some(build) = active {
         let exe_path = Path::new(&build.exe_path);
         if build_requires_agility_sdk_620(Some(&build.version), Some(exe_path)) {
@@ -338,6 +362,7 @@ async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapStat
         save_folders,
         pipeline_sync_status: crate::pipelines::read_current_sync_status(),
         launcher_version: env!("CARGO_PKG_VERSION").to_owned(),
+        platform: std::env::consts::OS.to_owned(),
         initial_tab,
         relaunched_after_update,
     })
@@ -436,10 +461,7 @@ async fn open_saves_folder(state: State<'_, AppState>) -> Result<(), String> {
     let runtime_home = victory_home_dir();
     let dir = resolve_data_dir(&runtime_home, &cfg.launch_settings);
     let _ = std::fs::create_dir_all(&dir);
-    #[cfg(windows)]
-    {
-        let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
-    }
+    open_in_file_manager(&dir, false);
     Ok(())
 }
 
@@ -580,10 +602,7 @@ async fn open_mods_folder() -> Result<String, String> {
     let dir = crate::mods::global_mods_dir();
     std::fs::create_dir_all(&dir)
         .map_err(|e| format!("Could not create mods folder {}: {e}", dir.display()))?;
-    #[cfg(windows)]
-    {
-        let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
-    }
+    open_in_file_manager(&dir, false);
     Ok(dir.to_string_lossy().into_owned())
 }
 
@@ -756,6 +775,21 @@ async fn set_title_exe(
     if let Some(parent) = path.parent() {
         cfg.title_dir = Some(parent.to_string_lossy().into_owned());
     }
+    save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+    let preflight = preflight_for_cfg(&cfg, &state.hardware);
+    Ok(ConfigAndPreflight {
+        config: cfg.clone(),
+        preflight,
+    })
+}
+
+#[tauri::command]
+async fn set_linux_runner(
+    linux_runner: crate::wine::LinuxRunnerConfig,
+    state: State<'_, AppState>,
+) -> Result<ConfigAndPreflight, String> {
+    let mut cfg = state.config.lock().await;
+    cfg.linux_runner = linux_runner;
     save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
     let preflight = preflight_for_cfg(&cfg, &state.hardware);
     Ok(ConfigAndPreflight {
@@ -2021,12 +2055,7 @@ async fn export_report_bundle(state: State<'_, AppState>) -> Result<ReportBundle
     };
     let result = export_report_zip(&input, None).map_err(|e| format!("{e:#}"))?;
 
-    #[cfg(windows)]
-    {
-        let _ = std::process::Command::new("explorer.exe")
-            .arg(format!("/select,{}", result.zip_path))
-            .spawn();
-    }
+    open_in_file_manager(Path::new(&result.zip_path), true);
 
     Ok(result)
 }
@@ -2041,10 +2070,7 @@ async fn open_victory_logs_folder() -> Result<(), String> {
         let _ = std::fs::create_dir_all(&victory_logs);
         victory_logs
     };
-    #[cfg(windows)]
-    {
-        let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
-    }
+    open_in_file_manager(&dir, false);
     Ok(())
 }
 
@@ -2107,10 +2133,7 @@ async fn copy_screenshot_to_clipboard(path: String) -> Result<(), String> {
 async fn open_screenshots_folder() -> Result<(), String> {
     let dir = screenshots_dir(&victory_home_dir());
     let _ = std::fs::create_dir_all(&dir);
-    #[cfg(windows)]
-    {
-        let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
-    }
+    open_in_file_manager(&dir, false);
     Ok(())
 }
 
@@ -3266,21 +3289,12 @@ async fn reveal_presentmon_csv(csv_path: Option<String>) -> Result<(), String> {
         .map(PathBuf::from)
         .filter(|p| p.is_file());
 
-    #[cfg(windows)]
-    {
-        if let Some(file_path) = target {
-            let _ = std::process::Command::new("explorer.exe")
-                .arg(format!("/select,{}", file_path.display()))
-                .spawn();
-        } else {
-            let dir = victory_home_dir().join("lab_runs");
-            let _ = std::fs::create_dir_all(&dir);
-            let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = target;
+    if let Some(file_path) = target {
+        open_in_file_manager(&file_path, true);
+    } else {
+        let dir = victory_home_dir().join("lab_runs");
+        let _ = std::fs::create_dir_all(&dir);
+        open_in_file_manager(&dir, false);
     }
     Ok(())
 }
@@ -3721,6 +3735,7 @@ pub fn run() {
             get_toolchain_status,
             set_title_dir,
             set_title_exe,
+            set_linux_runner,
             save_launch_settings,
             select_profile,
             create_profile,
