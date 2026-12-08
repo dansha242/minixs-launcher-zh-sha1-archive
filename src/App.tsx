@@ -795,6 +795,10 @@ export default function App() {
     );
   }
 
+  useEffect(() => {
+    if (state?.platform) document.documentElement.dataset.platform = state.platform;
+  }, [state?.platform]);
+
   if (!state) {
     return (
       <div
