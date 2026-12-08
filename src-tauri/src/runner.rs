@@ -1601,12 +1601,29 @@ pub fn wrap_for_wine(
             final_args.push(arg.clone());
         }
     }
+    let mut program = runner.program.clone();
+    if runner.kind == crate::wine::RunnerKind::Proton {
+        let mut shell_args = vec![
+            "-c".to_owned(),
+            PROTON_SCRIPT.to_owned(),
+            program.to_string_lossy().into_owned(),
+        ];
+        shell_args.append(&mut final_args);
+        final_args = shell_args;
+        program = PathBuf::from("/bin/sh");
+    }
     WrappedSpawn {
-        program: runner.program.clone(),
+        program,
         args: final_args,
         env: runner.env.clone(),
     }
 }
+
+/// `proton run` starts programs through its `steam.exe`, which gives them a console window of
+/// their own, so their output never reaches the launcher. `runinprefix` keeps the pipes but does
+/// not create or update the prefix; any other verb does, and `getcompatpath` opens nothing.
+/// `$0` is the proton script.
+const PROTON_SCRIPT: &str = r#""$0" getcompatpath / >/dev/null 2>&1; exec "$0" "$@""#;
 
 pub fn convert_path_env(env: &mut Vec<(String, String)>) {
     for (k, v) in env.iter_mut() {
@@ -3509,14 +3526,18 @@ mod tests {
 
         let proton = crate::wine::ResolvedRunner {
             program: PathBuf::from("/opt/proton/proton"),
-            pre_args: vec!["run".to_owned()],
+            pre_args: vec!["runinprefix".to_owned()],
             env: Vec::new(),
             kind: crate::wine::RunnerKind::Proton,
         };
         let wrapped_proton = wrap_for_wine(&proton, Path::new("/b/MiniXS.exe"), &args, &|s| {
             s == "/games/t i tle"
         });
-        assert_eq!(wrapped_proton.args.first().map(String::as_str), Some("run"));
+        assert_eq!(wrapped_proton.program, PathBuf::from("/bin/sh"));
+        assert_eq!(
+            wrapped_proton.args[2..5],
+            ["/opt/proton/proton", "runinprefix", "/b/MiniXS.exe"]
+        );
     }
 
     #[test]

@@ -285,7 +285,7 @@ pub fn resolve_runner(
     };
 
     let pre_args = if kind == RunnerKind::Proton {
-        vec!["run".to_owned()]
+        vec!["runinprefix".to_owned()]
     } else {
         Vec::new()
     };
@@ -491,7 +491,7 @@ mod tests {
             (bin == "/opt/proton/proton").then(|| PathBuf::from(bin))
         })
         .unwrap();
-        assert_eq!(resolved.pre_args, vec!["run".to_owned()]);
+        assert_eq!(resolved.pre_args, vec!["runinprefix".to_owned()]);
         assert!(resolved
             .env
             .contains(&("STEAM_COMPAT_DATA_PATH".to_owned(), "/p".to_owned())));
