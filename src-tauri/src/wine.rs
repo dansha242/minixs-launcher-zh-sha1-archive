@@ -173,7 +173,11 @@ pub fn strip_appimage_env(cmd: &mut std::process::Command) {
 /// Proton installs DXVK and vkd3d-proton into the prefix, but only tells Wine to use them on the
 /// verbs that also set the prefix up. We start programs with `runinprefix`, so say it ourselves;
 /// without it Wine's own Direct3D loads and no D3D12 device can be made.
-const PROTON_D3D_OVERRIDES: &str = "d3d8,d3d9,d3d10core,d3d11,d3d12,d3d12core,dxgi=n";
+///
+/// `d3dcompiler_47=n,b` prefers Microsoft's compiler when one sits beside the exe: Wine's own
+/// cannot compile some of the runtime's passes, which leaves the scene unlit.
+const PROTON_D3D_OVERRIDES: &str =
+    "d3d8,d3d9,d3d10core,d3d11,d3d12,d3d12core,dxgi=n;d3dcompiler_47=n,b";
 
 fn effective_prefix_with_env(
     cfg: &LinuxRunnerConfig,
