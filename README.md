@@ -54,6 +54,8 @@ The game needs AMD FSR to show its 3D picture, whatever your graphics card or up
 
 If the picture looks soft with FSR, add `LARP_UPSCALER_SCALE=0.6667` under the runner's environment to render at a higher resolution.
 
+Known issue: on an AMD RX 6600 with stock Proton Experimental, characters' mouths could hang open. A custom Wine runner with a patched Mesa driver and vkd3d-proton did not show it; which of those parts makes the difference has not been tested.
+
 Not available on Linux: PresentMon capture, the F9/F12 launcher hotkeys, the NVIDIA shader heap fix, launcher self-update (download new releases manually) and building MiniXS from source.
 
 To test without the game, pick `scripts/mock-victory.sh` as the local executable.
