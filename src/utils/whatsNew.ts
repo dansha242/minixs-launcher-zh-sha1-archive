@@ -187,8 +187,7 @@ export function parseWhatsNewBullets(
 }
 
 export const FALLBACK_LAUNCHER_HIGHLIGHTS: string[] = [
-  "Native full-res & 4K F12 screenshots: automatically wires MiniXS.exe (v2.1.0-rc.2+) into your active Screenshots folder with a 4s capture handoff window so lossless 4K PortWatch captures finish cleanly even on 1080p, 1440p, or ultrawide monitors.",
-  "Window size & position persistence: remembers your launcher window bounds and maximized state across restarts while keeping a comfortable 1280x820 first-run default for 1080p high-DPI laptops (thanks @ElBiggus).",
-  "NVIDIA 1024 MB shader heap confirmation: once applied for MiniXS.exe, the 8 GB Safe profile replaces the Apply button with a clear applied badge, and Setup diagnostics display the exact configured heap size (1024 MB vs 2048 MB).",
-  "Faster live online count refresh: live user presence now updates every 60 seconds with a 90-second heartbeat.",
+  "Clean-room PortWatch Lab isolation: PortWatch Lab profiles now lock strictly vanilla flags, strip custom env overrides, inject LARP_NO_MODS=1, and warn/block if a winmm.dll proxy sits beside MiniXS.exe — without ever modifying your saved settings or mods\\ files. Switching back to any other profile immediately restores everything intact.",
+  "Native Mods Manager (MiniXS v2.1.0+): new Mods section in Settings with an Open Mods Folder button and safe per-mod enable/disable toggles (.dll ↔ .dll.disabled / .asi ↔ .asi.disabled, never deleting files) for built-in .dll/.asi mods and victory_on_title_mapped hooks (e.g., VISE / SHVI).",
+  "Open-source GPL-3.0-or-later license metadata added across LICENSE, package.json, and Cargo.toml, plus telemetry worker source synced with the live hardened api.minixs.dev deployment.",
 ];
