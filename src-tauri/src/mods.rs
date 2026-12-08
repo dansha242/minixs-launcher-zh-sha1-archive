@@ -42,6 +42,10 @@ pub fn global_mods_dir() -> PathBuf {
             return PathBuf::from(trimmed).join("larp").join("mods");
         }
     }
+    #[cfg(not(windows))]
+    if let Some(local) = crate::wine::resolve_local_appdata(&crate::wine::active_runner()) {
+        return local.join("larp").join("mods");
+    }
     crate::config::victory_home_dir().join("mods")
 }
 

@@ -1511,20 +1511,109 @@ pub fn parse_preload_progress(
     None
 }
 
-/// Builds a Tokio command that executes either a native `.exe` directly or a `.bat`/`.cmd`
-/// mock stub cleanly via `cmd.exe /C`, with `CREATE_NO_WINDOW` on Windows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WrappedSpawn {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
+
+pub fn wrap_for_wine(
+    runner: &crate::wine::ResolvedRunner,
+    exe: &Path,
+    args: &[String],
+    is_host_path: &dyn Fn(&str) -> bool,
+) -> WrappedSpawn {
+    let mut final_args = runner.pre_args.clone();
+    final_args.push(exe.to_string_lossy().into_owned());
+    let mut after_set = false;
+    for arg in args {
+        if after_set {
+            after_set = false;
+            if let Some((k, v)) = arg.split_once('=') {
+                if crate::wine::is_path_env_key(k) && v.starts_with('/') {
+                    final_args.push(format!("{k}={}", crate::wine::to_wine_path(v)));
+                    continue;
+                }
+            }
+        }
+        if arg == "--set" {
+            after_set = true;
+        }
+        if is_host_path(arg) {
+            final_args.push(crate::wine::to_wine_path(arg));
+        } else {
+            final_args.push(arg.clone());
+        }
+    }
+    WrappedSpawn {
+        program: runner.program.clone(),
+        args: final_args,
+        env: runner.env.clone(),
+    }
+}
+
+pub fn convert_path_env(env: &mut Vec<(String, String)>) {
+    for (k, v) in env.iter_mut() {
+        if crate::wine::is_path_env_key(k) && v.starts_with('/') {
+            *v = crate::wine::to_wine_path(v);
+        }
+    }
+}
+
+/// Builds a Tokio command that executes either a native `.exe` directly (wrapped through the
+/// configured Wine-family runner on Linux) or a `.bat`/`.cmd` mock stub cleanly via `cmd.exe /C`,
+/// with `CREATE_NO_WINDOW` on Windows.
 pub fn build_command(exe_path: &Path, args: &[String], working_dir: Option<&Path>) -> Command {
     let is_batch = exe_path
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("bat") || e.eq_ignore_ascii_case("cmd"));
 
-    let mut cmd = if is_batch && cfg!(windows) {
+    let is_exe = exe_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("exe"));
+
+    #[cfg(windows)]
+    let mut cmd = if is_batch {
         let mut c = Command::new("cmd.exe");
         c.arg("/C").arg(exe_path);
         c.args(args);
         c
     } else {
+        let _ = is_exe;
+        let mut c = Command::new(exe_path);
+        c.args(args);
+        c
+    };
+
+    #[cfg(not(windows))]
+    let mut cmd = if is_exe {
+        let _ = is_batch;
+        match crate::wine::resolve_runner(
+            &crate::wine::active_runner(),
+            &crate::wine::which_on_path,
+        ) {
+            Ok(resolved) => {
+                let wrapped = wrap_for_wine(&resolved, exe_path, args, &|s| {
+                    s.starts_with('/') && Path::new(s).exists()
+                });
+                let mut c = Command::new(&wrapped.program);
+                c.args(&wrapped.args);
+                for (k, v) in &wrapped.env {
+                    c.env(k, v);
+                }
+                c
+            }
+            Err(msg) => {
+                let mut c = Command::new("sh");
+                c.args(["-c", "printf '%s\\n' \"$1\" >&2; exit 127", "_", &msg]);
+                c
+            }
+        }
+    } else {
+        let _ = is_batch;
         let mut c = Command::new(exe_path);
         c.args(args);
         c
@@ -1553,6 +1642,24 @@ pub async fn run_captured(
     extra_env: &[(&str, &str)],
 ) -> Result<(i32, Vec<ProcessLogLine>)> {
     let mut cmd = build_command(exe_path, args, working_dir);
+    #[cfg(not(windows))]
+    {
+        let mut owned_env: Vec<(String, String)> = extra_env
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        if exe_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+        {
+            convert_path_env(&mut owned_env);
+        }
+        for (k, v) in &owned_env {
+            cmd.env(k, v);
+        }
+    }
+    #[cfg(windows)]
     for (k, v) in extra_env {
         cmd.env(k, v);
     }
@@ -1748,13 +1855,25 @@ fn spawn_managed_process_inner(
     }
     let shots_dir = crate::screenshots::screenshots_dir(&crate::config::victory_home_dir());
     let _ = std::fs::create_dir_all(&shots_dir);
-    if !extra_env
+    let mut launch_env = extra_env.clone();
+    if !launch_env
         .iter()
         .any(|(k, _)| k.eq_ignore_ascii_case("LARP_SCREENSHOT_DIR"))
     {
-        cmd.env("LARP_SCREENSHOT_DIR", &shots_dir);
+        launch_env.push((
+            "LARP_SCREENSHOT_DIR".to_owned(),
+            shots_dir.to_string_lossy().into_owned(),
+        ));
     }
-    for (k, v) in &extra_env {
+    #[cfg(not(windows))]
+    if exe_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+    {
+        convert_path_env(&mut launch_env);
+    }
+    for (k, v) in &launch_env {
         cmd.env(k, v);
     }
     let mut child = match cmd.spawn() {
@@ -3249,6 +3368,65 @@ mod tests {
         assert_eq!(
             decide_post_session_doctor_action(false, Some(-1073741510), &clean_report),
             (false, false)
+        );
+    }
+
+    #[test]
+    fn wrap_puts_runner_first_and_converts_host_paths() {
+        let umu = crate::wine::ResolvedRunner {
+            program: PathBuf::from("/usr/bin/umu-run"),
+            pre_args: Vec::new(),
+            env: vec![("WINEPREFIX".to_owned(), "/p".to_owned())],
+            kind: crate::wine::RunnerKind::Umu,
+        };
+        let args = vec![
+            "play".to_owned(),
+            "/games/t i tle".to_owned(),
+            "--fps".to_owned(),
+            "60".to_owned(),
+        ];
+        let wrapped = wrap_for_wine(&umu, Path::new("/b/MiniXS.exe"), &args, &|s| {
+            s == "/games/t i tle"
+        });
+        assert_eq!(wrapped.program, PathBuf::from("/usr/bin/umu-run"));
+        assert_eq!(
+            wrapped.args,
+            vec![
+                "/b/MiniXS.exe".to_owned(),
+                "play".to_owned(),
+                r"Z:\games\t i tle".to_owned(),
+                "--fps".to_owned(),
+                "60".to_owned(),
+            ]
+        );
+
+        let proton = crate::wine::ResolvedRunner {
+            program: PathBuf::from("/opt/proton/proton"),
+            pre_args: vec!["run".to_owned()],
+            env: Vec::new(),
+            kind: crate::wine::RunnerKind::Proton,
+        };
+        let wrapped_proton = wrap_for_wine(&proton, Path::new("/b/MiniXS.exe"), &args, &|s| {
+            s == "/games/t i tle"
+        });
+        assert_eq!(wrapped_proton.args.first().map(String::as_str), Some("run"));
+    }
+
+    #[test]
+    fn convert_path_env_only_touches_path_keys() {
+        let mut env = vec![
+            ("VICTORY_CACHE_DIR".to_owned(), "/c a".to_owned()),
+            ("LARP_HDR".to_owned(), "1".to_owned()),
+            ("VICTORY_DATA_DIR".to_owned(), r"D:\x".to_owned()),
+        ];
+        convert_path_env(&mut env);
+        assert_eq!(
+            env,
+            vec![
+                ("VICTORY_CACHE_DIR".to_owned(), r"Z:\c a".to_owned()),
+                ("LARP_HDR".to_owned(), "1".to_owned()),
+                ("VICTORY_DATA_DIR".to_owned(), r"D:\x".to_owned()),
+            ]
         );
     }
 }

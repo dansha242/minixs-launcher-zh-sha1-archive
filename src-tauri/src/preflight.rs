@@ -1,5 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -9,9 +8,6 @@ use crate::config::{
     resolve_title_executable, validate_game_dir_path, validate_game_dir_structure, victory_home_dir,
 };
 use crate::hardware::HardwareInfo;
-
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const FSR_FILES: [&str; 2] = [
     "amd_fidelityfx_loader_dx12.dll",
@@ -536,16 +532,11 @@ where
     }
 
     on_status("Installing D3D12 Agility SDK 1.620...");
-    let mut cmd = tokio::process::Command::new(build_exe);
-    cmd.arg("get-d3d12")
-        .current_dir(build_dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+    let mut cmd = crate::runner::build_command(
+        build_exe,
+        &["get-d3d12".to_owned()],
+        Some(build_dir),
+    );
 
     let output = tokio::time::timeout(Duration::from_secs(120), cmd.output())
         .await
