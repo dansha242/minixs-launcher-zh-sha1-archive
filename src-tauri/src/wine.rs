@@ -122,6 +122,54 @@ pub fn installed_runners(
     out
 }
 
+/// The AppImage points `PYTHONHOME`, `LD_LIBRARY_PATH` and friends into its own mount. Programs
+/// we start must not inherit that (Proton is Python and dies on it). Returns the variables to
+/// change: `None` removes one, `Some` keeps only its entries outside the mount.
+pub fn appimage_env_fixes(
+    appdir: &str,
+    vars: impl IntoIterator<Item = (String, String)>,
+) -> Vec<(String, Option<String>)> {
+    let appdir = appdir.trim_end_matches('/');
+    if appdir.is_empty() {
+        return Vec::new();
+    }
+    let inside = format!("{appdir}/");
+    vars.into_iter()
+        .filter_map(|(key, value)| {
+            let parts: Vec<&str> = value.split(':').collect();
+            let kept: Vec<&str> = parts
+                .iter()
+                .copied()
+                .filter(|p| *p != appdir && !p.starts_with(&inside))
+                .collect();
+            if kept.len() == parts.len() {
+                return None;
+            }
+            let rest = kept.join(":");
+            Some((key, (!rest.trim_matches(':').is_empty()).then_some(rest)))
+        })
+        .collect()
+}
+
+/// Undoes the AppImage environment on a command about to start a host program. Variables the
+/// command already sets explicitly (the user's runner settings) are left alone.
+pub fn strip_appimage_env(cmd: &mut std::process::Command) {
+    let Ok(appdir) = std::env::var("APPDIR") else {
+        return;
+    };
+    let vars = std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)));
+    let explicit: Vec<std::ffi::OsString> = cmd.get_envs().map(|(k, _)| k.to_owned()).collect();
+    for (key, value) in appimage_env_fixes(&appdir, vars) {
+        if explicit.iter().any(|k| k.to_str() == Some(key.as_str())) {
+            continue;
+        }
+        match value {
+            Some(v) => cmd.env(key, v),
+            None => cmd.env_remove(key),
+        };
+    }
+}
+
 fn effective_prefix_with_env(
     cfg: &LinuxRunnerConfig,
     wineprefix_env: Option<&str>,
@@ -379,6 +427,28 @@ mod tests {
         assert_eq!(found[1].label, "GE-Proton-test");
         assert_eq!(found[1].kind, RunnerKind::Proton);
         assert!(found.iter().all(|r| r.label != "not-a-proton" && r.kind != RunnerKind::Umu));
+    }
+
+    #[test]
+    fn appimage_paths_are_removed_from_child_env() {
+        let var = |k: &str, v: &str| (k.to_owned(), v.to_owned());
+        let fixes = appimage_env_fixes(
+            "/tmp/.mount_X",
+            [
+                var("PYTHONHOME", "/tmp/.mount_X/usr/"),
+                var("LD_LIBRARY_PATH", "/tmp/.mount_X/usr/lib:/opt/lib:"),
+                var("HOME", "/home/a"),
+                var("OTHER", "/tmp/.mount_XY/lib"),
+            ],
+        );
+        assert_eq!(
+            fixes,
+            vec![
+                ("PYTHONHOME".to_owned(), None),
+                ("LD_LIBRARY_PATH".to_owned(), Some("/opt/lib:".to_owned())),
+            ]
+        );
+        assert!(appimage_env_fixes("", [var("A", "/x")]).is_empty());
     }
 
     #[test]

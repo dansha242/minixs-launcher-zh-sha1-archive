@@ -160,7 +160,10 @@ fn open_in_file_manager(path: &Path, select: bool) {
         } else {
             path
         };
-        let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+        let mut cmd = std::process::Command::new("xdg-open");
+        cmd.arg(dir);
+        crate::wine::strip_appimage_env(&mut cmd);
+        let _ = cmd.spawn();
     }
 }
 

@@ -1682,6 +1682,9 @@ pub fn build_command(exe_path: &Path, args: &[String], working_dir: Option<&Path
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
+    #[cfg(not(windows))]
+    crate::wine::strip_appimage_env(cmd.as_std_mut());
+
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
@@ -3054,6 +3057,7 @@ async fn stop_process_tree(pid: u32) {
                     if let Some(ws) = wineserver {
                         let mut cmd = Command::new(ws);
                         cmd.arg("-k");
+                        crate::wine::strip_appimage_env(cmd.as_std_mut());
                         for (k, v) in &resolved.env {
                             if k == "WINEPREFIX" {
                                 cmd.env(k, v);

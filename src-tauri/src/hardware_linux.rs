@@ -263,7 +263,9 @@ pub fn pick_primary(cards: &[DrmCard]) -> usize {
 
 #[cfg(target_os = "linux")]
 fn run_vulkaninfo_summary_with_timeout(timeout: Duration) -> Vec<VkDevice> {
-    let Ok(mut child) = Command::new("vulkaninfo")
+    let mut cmd = Command::new("vulkaninfo");
+    crate::wine::strip_appimage_env(&mut cmd);
+    let Ok(mut child) = cmd
         .arg("--summary")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
