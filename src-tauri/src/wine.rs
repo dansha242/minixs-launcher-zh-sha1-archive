@@ -170,6 +170,11 @@ pub fn strip_appimage_env(cmd: &mut std::process::Command) {
     }
 }
 
+/// Proton installs DXVK and vkd3d-proton into the prefix, but only tells Wine to use them on the
+/// verbs that also set the prefix up. We start programs with `runinprefix`, so say it ourselves;
+/// without it Wine's own Direct3D loads and no D3D12 device can be made.
+const PROTON_D3D_OVERRIDES: &str = "d3d8,d3d9,d3d10core,d3d11,d3d12,d3d12core,dxgi=n";
+
 fn effective_prefix_with_env(
     cfg: &LinuxRunnerConfig,
     wineprefix_env: Option<&str>,
@@ -295,6 +300,7 @@ pub fn resolve_runner(
         let prefix_str = prefix_path.to_string_lossy().into_owned();
         if kind == RunnerKind::Proton {
             env.push(("STEAM_COMPAT_DATA_PATH".to_owned(), prefix_str));
+            env.push(("WINEDLLOVERRIDES".to_owned(), PROTON_D3D_OVERRIDES.to_owned()));
             if let Some(home) = std::env::var_os("HOME") {
                 let steam_dir = PathBuf::from(home).join(".steam").join("steam");
                 if steam_dir.is_dir() {
@@ -496,6 +502,10 @@ mod tests {
             .env
             .contains(&("STEAM_COMPAT_DATA_PATH".to_owned(), "/p".to_owned())));
         assert!(!resolved.env.iter().any(|(k, _)| k == "WINEPREFIX"));
+        assert!(resolved
+            .env
+            .iter()
+            .any(|(k, v)| k == "WINEDLLOVERRIDES" && v.contains("d3d12,d3d12core,dxgi=n")));
     }
 
     #[test]
