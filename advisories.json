@@ -1,24 +1,21 @@
 {
-    "recommended_minivi_tag":  "v2.0.2",
-    "global_banner":  {
-                          "badge":  "LIVE · v2.0.2",
-                          "color":  "emerald",
-                          "severity":  "info",
-                          "placement":  "top",
-                          "size":  "normal",
-                          "title":  "MiniXS v2.0.2 is LIVE — Help Push MiniXS onto the Main PortWatch Board!",
-                          "message":  "MiniXS is 100% Playable with 0.3 crashes/h on PortWatch Lab and just needs more community reports (zero extra flags) to unlock the main leaderboard! Running v2.0.2? Open the PortWatch Lab tab to submit a report. NVIDIA users: apply Shader Heap (nv-profile) for MiniXS.exe if you see 0x887A0005.",
-                          "cta_label":  "Open PortWatch Lab",
-                          "cta_url":  "https://portwatch-vi.xyz/lab/",
-                          "secondary_tab":  "lab"
-                      },
-    "recalled_builds":  {
-                            "v2.0.0":  "RT-Off overexposure and black texture bugs on v2.0.0 — please update to MiniXS v2.0.2 (0% shader cache rebuild!)."
-                        },
-    "recalled_shas":  {
-
-                      },
-    "launcher_warnings":  {
-
-                          }
+  "recommended_minivi_tag": "v2.0.2",
+  "global_banner": {
+    "badge": "NEW · PLAYABILITY.MINIXS.DEV",
+    "color": "blue",
+    "severity": "info",
+    "placement": "inline",
+    "size": "normal",
+    "title": "MiniXS Playability Website is LIVE!",
+    "message": "Browse real per-GPU and per-release Playability %, RT On vs RT Off splits, and server-scrubbed run logs from official MiniXS-Launcher sessions — no login needed. Your telemetry runs automatically keep it updated!",
+    "cta_label": "Open playability.minixs.dev",
+    "cta_url": "https://playability.minixs.dev",
+    "secondary_tab": "lab",
+    "secondary_label": "PortWatch / Lab Runs"
+  },
+  "recalled_builds": {
+    "v2.0.0": "RT-Off overexposure and black texture bugs on v2.0.0 — please update to MiniXS v2.0.2 (0% shader cache rebuild!)."
+  },
+  "recalled_shas": {},
+  "launcher_warnings": {}
 }
