@@ -1,6 +1,6 @@
 pub mod config;
 pub mod doctor;
-pub mod fsr_linux;
+pub mod linux_deps;
 pub mod hardware;
 pub mod hardware_linux;
 pub mod lab_runs;
@@ -143,12 +143,9 @@ pub struct BootstrapState {
     pub relaunched_after_update: bool,
 }
 
+/// Before the game starts under Wine or Proton: a prefix, AMD FSR and the shader compiler.
 #[cfg(not(windows))]
-async fn ensure_linux_fsr(app: &AppHandle, build_exe: &Path) -> Result<(), String> {
-    let home = victory_home_dir();
-    if fsr_linux::is_installed(&home, build_exe.parent()) {
-        return Ok(());
-    }
+async fn ensure_linux_deps(app: &AppHandle, build_exe: &Path) -> Result<(), String> {
     let report = |phase: ProcessPhase, message: &str| {
         let _ = app.emit(
             "process-status",
@@ -160,9 +157,33 @@ async fn ensure_linux_fsr(app: &AppHandle, build_exe: &Path) -> Result<(), Strin
             },
         );
     };
-    let result = fsr_linux::install(&home, |msg| report(ProcessPhase::HelperRunning, msg)).await;
+    let status = |message: &str| report(ProcessPhase::HelperRunning, message);
+
+    let result = async {
+        let runner = crate::wine::active_runner();
+        if crate::wine::is_proton(&runner) && crate::wine::resolve_local_appdata(&runner).is_none() {
+            status("Creating the Proton prefix (first start only)");
+            tokio::task::spawn_blocking(move || {
+                crate::wine::create_missing_proton_prefix(&runner, &crate::wine::which_on_path)
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+        }
+        // Resolved only now: it lives inside the prefix.
+        let home = victory_home_dir();
+        if !linux_deps::is_installed(&home, build_exe.parent()) {
+            linux_deps::install_fsr(&home, status).await.map_err(|e| {
+                format!("AMD FSR is required on Linux (the 3D world is black without it). {e}")
+            })?;
+        }
+        if let Some(dir) = linux_deps::missing_compiler_dir(build_exe) {
+            linux_deps::install_compiler(dir, status).await?;
+        }
+        Ok(())
+    }
+    .await;
     report(ProcessPhase::Idle, "");
-    result.map_err(|e| format!("AMD FSR is required on Linux (the 3D world is black without it). {e}"))
+    result
 }
 
 fn open_in_file_manager(path: &Path, select: bool) {
@@ -1352,7 +1373,7 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
     }
 
     #[cfg(not(windows))]
-    ensure_linux_fsr(&app, &build_exe).await?;
+    ensure_linux_deps(&app, &build_exe).await?;
 
     // Ensure v2.0 builds always have D3D12 Agility SDK 1.620+ right before launching (instant copy
     // from shared cache / sibling build folder, or auto-run `MiniVI.exe get-d3d12` + cache it).
@@ -1622,7 +1643,7 @@ async fn run_helper(
 
     #[cfg(not(windows))]
     if action == "get-fsr" {
-        return ensure_linux_fsr(&app, &build_exe).await;
+        return ensure_linux_deps(&app, &build_exe).await;
     }
 
     if action == "nv-profile" || action == "nv-profile-1024" || action == "nv-profile-remove" {

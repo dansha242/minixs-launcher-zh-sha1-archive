@@ -103,8 +103,9 @@ export function LinuxRunnerSection({ runner, onPickPrefix, onSave }: LinuxRunner
           <div className="flat-row-main">
             <span className="flat-row-title">Wine prefix</span>
             <span className="flat-row-sub">
-              For Proton and umu this is the compat-data folder. Blank uses{" "}
-              <span className="mono">$WINEPREFIX</span>, then <span className="mono">~/.wine</span>.
+              For Proton and umu this is the compat-data folder. Blank: Proton gets a new one made
+              for it; the others use <span className="mono">$WINEPREFIX</span>, then{" "}
+              <span className="mono">~/.wine</span>.
             </span>
           </div>
           <div style={{ display: "flex", gap: 6 }}>

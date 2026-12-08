@@ -179,6 +179,51 @@ pub fn strip_appimage_env(cmd: &mut std::process::Command) {
 const PROTON_D3D_OVERRIDES: &str =
     "d3d8,d3d9,d3d10core,d3d11,d3d12,d3d12core,dxgi=n;d3dcompiler_47=n,b";
 
+/// Whether the settings select Proton, by kind or by the name of the command.
+pub fn is_proton(cfg: &LinuxRunnerConfig) -> bool {
+    match cfg.kind {
+        RunnerKind::Proton => true,
+        RunnerKind::Auto => cfg.command.as_deref().is_some_and(|c| {
+            infer_kind_from_binary(Path::new(c.trim()), RunnerKind::Auto) == RunnerKind::Proton
+        }),
+        _ => false,
+    }
+}
+
+/// Has Proton create its prefix, so files can be put in it before the game's first start.
+/// Does nothing for other runners or an existing prefix.
+pub fn create_missing_proton_prefix(
+    cfg: &LinuxRunnerConfig,
+    find: &dyn Fn(&str) -> Option<PathBuf>,
+) -> Result<(), String> {
+    let resolved = resolve_runner(cfg, find)?;
+    let Some(prefix) = effective_prefix(cfg) else {
+        return Ok(());
+    };
+    if resolved.kind != RunnerKind::Proton || wine_root(&prefix).is_some() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(&prefix)
+        .map_err(|e| format!("Could not create {}: {e}", prefix.display()))?;
+    let mut cmd = std::process::Command::new(&resolved.program);
+    cmd.args(["getcompatpath", "/"])
+        .envs(resolved.env.iter().map(|(k, v)| (k, v)));
+    strip_appimage_env(&mut cmd);
+    let output = cmd
+        .output()
+        .map_err(|e| format!("Could not start Proton: {e}"))?;
+    if wine_root(&prefix).is_some() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let lines: Vec<&str> = stderr.lines().collect();
+    Err(format!(
+        "Proton could not create a prefix in {}: {}",
+        prefix.display(),
+        lines[lines.len().saturating_sub(5)..].join(" | ")
+    ))
+}
+
 fn effective_prefix_with_env(
     cfg: &LinuxRunnerConfig,
     wineprefix_env: Option<&str>,
@@ -191,6 +236,10 @@ fn effective_prefix_with_env(
         .filter(|s| !s.is_empty())
     {
         return Some(PathBuf::from(p));
+    }
+    if is_proton(cfg) {
+        // Proton keeps its prefix in a folder of its own; `~/.wine` is not one.
+        return Some(crate::config::launcher_data_dir().join("proton-prefix"));
     }
     if let Some(p) = wineprefix_env.map(str::trim).filter(|s| !s.is_empty()) {
         return Some(PathBuf::from(p));
@@ -305,14 +354,19 @@ pub fn resolve_runner(
         if kind == RunnerKind::Proton {
             env.push(("STEAM_COMPAT_DATA_PATH".to_owned(), prefix_str));
             env.push(("WINEDLLOVERRIDES".to_owned(), PROTON_D3D_OVERRIDES.to_owned()));
+            // Proton reads this unconditionally when it creates a prefix.
             if let Some(home) = std::env::var_os("HOME") {
-                let steam_dir = PathBuf::from(home).join(".steam").join("steam");
-                if steam_dir.is_dir() {
-                    env.push((
-                        "STEAM_COMPAT_CLIENT_INSTALL_PATH".to_owned(),
-                        steam_dir.to_string_lossy().into_owned(),
-                    ));
-                }
+                let home = PathBuf::from(home);
+                let linked = home.join(".steam").join("steam");
+                let steam_dir = if linked.is_dir() {
+                    linked
+                } else {
+                    home.join(".local").join("share").join("Steam")
+                };
+                env.push((
+                    "STEAM_COMPAT_CLIENT_INSTALL_PATH".to_owned(),
+                    steam_dir.to_string_lossy().into_owned(),
+                ));
             }
         } else {
             env.push(("WINEPREFIX".to_owned(), prefix_str));

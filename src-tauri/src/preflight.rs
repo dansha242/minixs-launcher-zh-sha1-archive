@@ -652,6 +652,19 @@ pub fn build_linux_runner_preflight_item(
     let valid_prefix = crate::wine::wine_root(&prefix_path)
         .and_then(|root| crate::wine::prefix_local_appdata(&root))
         .is_some();
+    if !valid_prefix && resolved.kind == crate::wine::RunnerKind::Proton {
+        return PreflightItem {
+            id: "linux_runner".to_owned(),
+            label: "Wine runner & prefix".to_owned(),
+            status: CheckStatus::Ok,
+            summary: format!("{} · new prefix", resolved.program.display()),
+            detail: format!(
+                "Proton will create the prefix in {} when you first press Play.",
+                prefix_path.display()
+            ),
+            helper_action: None,
+        };
+    }
     if !valid_prefix {
         return PreflightItem {
             id: "linux_runner".to_owned(),
@@ -2174,6 +2187,22 @@ mod tests {
             "got: {}",
             item.detail
         );
+    }
+
+    #[test]
+    fn runner_row_ok_for_proton_without_a_prefix_yet() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = crate::wine::LinuxRunnerConfig {
+            kind: crate::wine::RunnerKind::Proton,
+            command: None,
+            prefix: Some(dir.path().to_string_lossy().into_owned()),
+            env: Vec::new(),
+        };
+        let item = build_linux_runner_preflight_item(&cfg, &|bin| {
+            (bin == "proton").then(|| PathBuf::from("/opt/proton/proton"))
+        });
+        assert_eq!(item.status, CheckStatus::Ok);
+        assert!(item.detail.contains("will create"), "got: {}", item.detail);
     }
 
     #[test]
