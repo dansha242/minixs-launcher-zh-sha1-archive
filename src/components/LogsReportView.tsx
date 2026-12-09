@@ -384,6 +384,18 @@ export function LogsReportView({
           >
             <span>Live Session</span>
           </button>
+          {onRunDoctor && victoryLogs.length > 0 && (
+            <button
+              type="button"
+              className={`logs-recent-chip ${doctorHistoryOpen ? "active" : ""}`}
+              onClick={() => setDoctorHistoryOpen((v) => !v)}
+              title="Expand all session logs with saved Doctor diagnoses"
+            >
+              {doctorHistoryOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+              <Stethoscope size={11} />
+              <span>All Logs &amp; Doctor ({victoryLogs.length})</span>
+            </button>
+          )}
           {victoryLogs.slice(0, 6).map((f) => {
             const isActive = selectedLogPath === f.path;
             const shortName = f.name
@@ -451,18 +463,6 @@ export function LogsReportView({
               </div>
             );
           })}
-          {onRunDoctor && victoryLogs.length > 0 && (
-            <button
-              type="button"
-              className="logs-recent-chip"
-              onClick={() => setDoctorHistoryOpen((v) => !v)}
-              title="Expand all session logs with saved Doctor diagnoses"
-              style={{ marginLeft: "auto" }}
-            >
-              {doctorHistoryOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
-              <span>All Logs &amp; Doctor ({victoryLogs.length})</span>
-            </button>
-          )}
         </div>
       )}
 

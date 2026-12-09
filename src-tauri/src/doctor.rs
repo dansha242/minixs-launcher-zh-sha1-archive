@@ -218,7 +218,7 @@ pub fn write_doctor_sidecar(
 }
 
 pub fn sanitize_doctor_report(report: &DoctorReport, ctx: &SanitizeContext) -> DoctorReport {
-    let clean = |s: &str| sanitize_text(s, ctx).text;
+    let clean = |s: &str| sanitize_text(s, ctx);
     let file_only = Path::new(&report.log_file)
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
