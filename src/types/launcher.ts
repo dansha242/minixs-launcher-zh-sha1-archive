@@ -135,7 +135,23 @@ export interface InstalledBuild {
   installed_at: string;
 }
 
+export type RunnerKind = "auto" | "wine" | "umu" | "proton" | "custom";
+
+export interface InstalledRunner {
+  label: string;
+  kind: RunnerKind;
+  command: string;
+}
+
+export interface LinuxRunnerConfig {
+  kind: RunnerKind;
+  command: string | null;
+  prefix: string | null;
+  env: [string, string][];
+}
+
 export interface LauncherConfig {
+  linux_runner: LinuxRunnerConfig;
   title_dir: string | null;
   title_exe: string | null;
   active_build_id: string | null;
@@ -434,6 +450,7 @@ export interface BootstrapState {
   save_folders: SaveFolderInfo[];
   pipeline_sync_status?: PipelineSyncStatus;
   launcher_version: string;
+  platform: "windows" | "linux" | string;
   initial_tab: NavTab | null;
   relaunched_after_update: boolean;
 }

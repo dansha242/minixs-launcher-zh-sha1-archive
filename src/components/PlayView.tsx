@@ -89,6 +89,7 @@ interface PlayViewProps {
   onGrantPresentMonEtw: () => void;
   onApplyNvShaderHeap: () => void;
   onApplySafeNvProfile: () => void;
+  isWindows: boolean;
   labRunReady: LabRunReadyEvent | null;
   onOpenLabRunReady: (runId: string) => void;
   onDismissLabRunReady: () => void;
@@ -261,6 +262,7 @@ export function PlayView({
   modsState = null,
   modsBusy = false,
   onDisableWinmmProxy,
+  isWindows,
 }: PlayViewProps) {
   const [paneMode, setPaneMode] = useState<"releases" | "source">("releases");
   const releasesPaneRef = useRef<HTMLElement | null>(null);
@@ -1081,6 +1083,8 @@ export function PlayView({
               </button>
               {processStatus.phase === "running" && (
                 <>
+                  {isWindows && (
+                  <>
                   <button
                     type="button"
                     className="btn"
@@ -1119,6 +1123,8 @@ export function PlayView({
                         {togglingPresentMon ? "Starting..." : "Start PresentMon (F9)"}
                       </span>
                     </button>
+                  )}
+                  </>
                   )}
                 </>
               )}
@@ -1354,7 +1360,7 @@ export function PlayView({
                       <span>Auto Stream Budget (DXGI Smart Memory)</span>
                     )}
                     ).
-                    {hardware.gpu.vendor === "nvidia" && !isSafeNv1024Applied && (
+                    {isWindows && hardware.gpu.vendor === "nvidia" && !isSafeNv1024Applied && (
                       <>
                         {" "}
                         Recommended on 16 GB RAM NVIDIA rigs: apply{" "}
@@ -1363,7 +1369,7 @@ export function PlayView({
                     )}
                   </span>
                 </div>
-                {hardware.gpu.vendor === "nvidia" && activeBuild && (
+                {isWindows && hardware.gpu.vendor === "nvidia" && activeBuild && (
                   isSafeNv1024Applied ? (
                     <span className="lab-badge ok" style={{ flexShrink: 0 }}>
                       &#x2713; 1024 MB heap applied
@@ -1557,7 +1563,7 @@ export function PlayView({
           </div>
         )}
 
-      {processStatus.phase === "running" && (
+      {isWindows && processStatus.phase === "running" && (
         <div className="pm-live-strip" role="status">
           {presentMonRecording.active ? (
             <>
@@ -1871,6 +1877,7 @@ export function PlayView({
                     />
                   )}
                 </button>
+                {isWindows && (
                 <button
                   type="button"
                   className={paneMode === "source" ? "active" : ""}
@@ -1878,6 +1885,7 @@ export function PlayView({
                 >
                   Source
                 </button>
+                )}
               </div>
             </div>
 
@@ -2215,9 +2223,12 @@ export function PlayView({
                           No published v* releases yet on Androtim/MiniXS
                         </span>
                         <span className="flat-row-sub">
-                          Switch to Source to compile MiniXS.exe locally, or pick a local executable above.
+                          {isWindows
+                            ? "Switch to Source to compile MiniXS.exe locally, or pick a local executable above."
+                            : "Pick a local executable above."}
                         </span>
                       </div>
+                      {isWindows && (
                       <button
                         type="button"
                         className="btn"
@@ -2225,6 +2236,7 @@ export function PlayView({
                       >
                         Build Source
                       </button>
+                      )}
                     </div>
                   </div>
                 )

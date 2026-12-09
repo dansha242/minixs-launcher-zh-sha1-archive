@@ -955,6 +955,11 @@ body,
   color: #fca5a5;
 }
 
+/* Wine and Proton write routine notices to stderr, so red would read as failure on Linux. */
+:root[data-platform="linux"] .console-line.stderr {
+  color: #d0d5dd;
+}
+
 .console-line.launcher {
   color: #93c5fd;
 }

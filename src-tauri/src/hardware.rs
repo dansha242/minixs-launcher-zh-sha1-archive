@@ -956,7 +956,12 @@ pub fn detect_hardware() -> HardwareInfo {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub fn detect_hardware() -> HardwareInfo {
+    crate::hardware_linux::detect()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn detect_hardware() -> HardwareInfo {
     let gpu = make_gpu_info("Generic GPU".to_owned(), 0, 0, 8192, 0);
     HardwareInfo {

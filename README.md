@@ -36,6 +36,36 @@ npm run build
 npx tauri build
 ```
 
+## Linux
+
+Linux support is a **beta**, tested on one machine (CachyOS, AMD RX 6600).
+
+The launcher runs natively on x86_64 Linux and starts `MiniXS.exe` through Wine, umu-run or Proton. It does not install any of them.
+
+**With Proton** (easiest): install Proton Experimental through Steam. Without `umu-run`, the launcher uses it by itself; to choose a version, open **Settings → Linux runner**, pick it under *Installed Wine & Proton*, leave the prefix blank and save. The launcher creates the prefix when you first press Play.
+
+**With Wine or umu-run:** set up a prefix that already works first (for plain Wine that includes DXVK and vkd3d-proton), then pick it in the same place.
+
+Build dependencies (Debian/Ubuntu names; use your distribution's equivalents), plus Rust stable and Node 22:
+
+```bash
+sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev patchelf build-essential pkg-config libssl-dev
+npm ci
+npx tauri build   # AppImage and deb in src-tauri/target/release/bundle/
+```
+
+Restart the launcher after changing the runner or prefix, so saves, logs and mods are read from the right place.
+
+The first time you press Play the launcher downloads two things the game needs and cannot fetch under Wine: AMD FSR (from AMD's repository; without it the 3D world is black) and Microsoft's `d3dcompiler_47.dll` (from Mozilla's repository; placed next to `MiniXS.exe`). Both are checked against pinned checksums.
+
+If the picture looks soft with FSR, add `LARP_UPSCALER_SCALE=0.6667` under the runner's environment to render at a higher resolution.
+
+Known issue: on an AMD RX 6600 with stock Proton Experimental, the player character's face can be badly distorted (mouth stuck open, teeth through the skin). Other characters looked normal. A custom Wine runner with a patched Mesa driver and vkd3d-proton did not show it; which of those parts makes the difference has not been tested.
+
+Not available on Linux: PresentMon capture, the F9/F12 launcher hotkeys, the NVIDIA shader heap fix, launcher self-update (download new releases manually) and building MiniXS from source.
+
+To test without the game, pick `scripts/mock-victory.sh` as the local executable.
+
 ## Safe Testing
 
 Select `scripts\mock-victory.bat` via **Local Exe** to test launching, live log streaming, shader warmup, simulated crashes (`MOCK_VICTORY_FAIL=1`), and `.zip` report bundling safely.

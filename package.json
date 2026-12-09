@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.2.13",
   "license": "GPL-3.0-or-later",
-  "description": "Beginner-friendly Windows desktop launcher for MiniXS",
+  "description": "Beginner-friendly Windows and Linux desktop launcher for MiniXS",
   "type": "module",
   "scripts": {
     "dev": "vite",

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { ArrowRight, ChevronDown, ChevronRight, FolderOpen, Puzzle, RefreshCw, Save, Trash2, X } from "lucide-react";
 
 import type {
@@ -77,6 +77,8 @@ interface SettingsViewProps {
   onRunFullOfflinePreload: () => void;
   fullPreloadDisabled: boolean;
   onApplySafeNvProfile?: () => void;
+  isWindows: boolean;
+  linuxRunnerSection: ReactNode;
 }
 
 const QUICK_OVERRIDES: {
@@ -184,6 +186,8 @@ function seriesSResToV2Preset(seriesSRes: string): string {
 }
 
 export function SettingsView({
+  isWindows,
+  linuxRunnerSection,
   hardware,
   recommendation,
   activeBuildVersion,
@@ -752,7 +756,7 @@ export function SettingsView({
                   <span>Auto Stream Budget (DXGI Smart Memory)</span>
                 )}
                 .
-                {hardware.gpu.vendor === "nvidia" && !isSafeNv1024Applied && (
+                {isWindows && hardware.gpu.vendor === "nvidia" && !isSafeNv1024Applied && (
                   <>
                     {" "}
                     On NVIDIA GPUs, also apply <span className="mono">nv-profile --mb 1024</span> once
@@ -761,7 +765,7 @@ export function SettingsView({
                 )}
               </span>
             </div>
-            {hardware.gpu.vendor === "nvidia" && onApplySafeNvProfile && (
+            {isWindows && hardware.gpu.vendor === "nvidia" && onApplySafeNvProfile && (
               isSafeNv1024Applied ? (
                 <span className="lab-badge ok" style={{ flexShrink: 0 }}>
                   &#x2713; 1024 MB heap applied
@@ -877,6 +881,8 @@ export function SettingsView({
           )}
         </div>
       )}
+
+      {linuxRunnerSection}
 
       {/* Graphics */}
       <section className="section-block">
@@ -1460,6 +1466,7 @@ export function SettingsView({
       <section className="section-block">
         <h2 className="section-heading">Diagnostics &amp; Testing</h2>
         <div className="flat-list">
+          {isWindows && (
           <div className="flat-row" style={{ alignItems: "flex-start" }}>
             <div className="flat-row-main">
               <span className="flat-row-title">Auto-Start PresentMon Once In-World (Silent ETW)</span>
@@ -1519,6 +1526,7 @@ export function SettingsView({
               <span className="switch-track"><span className="switch-thumb" /></span>
             </label>
           </div>
+          )}
 
           <div className="flat-row">
             <div className="flat-row-main">

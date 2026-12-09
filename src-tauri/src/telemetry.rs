@@ -1421,11 +1421,9 @@ pub struct SharePerfLogResult {
 /// the post-run prompt, Lab Runs, or Logs tab all map to the exact same key).
 pub fn canonical_perf_log_key(log_path: Option<&str>, fallback_key: Option<&str>) -> String {
     if let Some(p) = log_path.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Some(name) = Path::new(p).file_name().and_then(|n| n.to_str()) {
-            let trimmed = name.trim();
-            if !trimmed.is_empty() {
-                return trimmed.to_ascii_lowercase();
-            }
+        let trimmed = crate::sanitizer::path_leaf(p).trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_ascii_lowercase();
         }
         return p.to_ascii_lowercase();
     }

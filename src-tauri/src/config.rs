@@ -257,6 +257,9 @@ pub struct LauncherConfig {
     /// `None` defaults to `true` when `telemetry_opt_in == Some(true)`, and `false` otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub share_pipeline_hashes: Option<bool>,
+    /// Linux Wine/umu/Proton runner configuration (ignored on Windows).
+    #[serde(default)]
+    pub linux_runner: crate::wine::LinuxRunnerConfig,
 }
 
 /// Records a Play launch on `minivi_version` and automatically marks `last_warmed_minivi_version`
@@ -331,6 +334,7 @@ impl Default for LauncherConfig {
             pre_lab_profile_id: None,
             pre_lab_settings: None,
             share_pipeline_hashes: None,
+            linux_runner: crate::wine::LinuxRunnerConfig::default(),
         }
     }
 }
@@ -1048,31 +1052,66 @@ pub fn record_warmed_build_sha(cfg: &mut LauncherConfig, build_sha: &str) -> boo
     true
 }
 
-/// Returns `%LOCALAPPDATA%\minivi-launcher` (or temp fallback).
+pub fn linux_launcher_data_dir(xdg_data_home: Option<&str>, home: Option<&str>) -> PathBuf {
+    if let Some(xdg) = xdg_data_home.map(str::trim).filter(|s| !s.is_empty()) {
+        return PathBuf::from(xdg).join("minixs-launcher");
+    }
+    if let Some(h) = home.map(str::trim).filter(|s| !s.is_empty()) {
+        return PathBuf::from(h)
+            .join(".local")
+            .join("share")
+            .join("minixs-launcher");
+    }
+    std::env::temp_dir().join("minixs-launcher")
+}
+
+pub fn linux_victory_home(runner: &crate::wine::LinuxRunnerConfig) -> Option<PathBuf> {
+    crate::wine::resolve_local_appdata(runner).map(|p| p.join("victory"))
+}
+
+/// Returns `%LOCALAPPDATA%\minivi-launcher` (Windows) or `$XDG_DATA_HOME/minixs-launcher` (Linux).
 pub fn launcher_data_dir() -> PathBuf {
     if let Ok(override_dir) = std::env::var("MINIVI_LAUNCHER_HOME") {
         if !override_dir.trim().is_empty() {
             return PathBuf::from(override_dir);
         }
     }
-    std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("minivi-launcher")
+    #[cfg(not(windows))]
+    {
+        let xdg = std::env::var("XDG_DATA_HOME").ok();
+        let home = std::env::var("HOME").ok();
+        linux_launcher_data_dir(xdg.as_deref(), home.as_deref())
+    }
+    #[cfg(windows)]
+    {
+        std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join("minivi-launcher")
+    }
 }
 
 /// Returns the canonical shared MiniVI cache/saves/SDK/logs directory:
-/// `%LOCALAPPDATA%\victory` (respecting `VICTORY_HOME`), per Androtim/MiniXS PR #286.
+/// `%LOCALAPPDATA%\victory` on Windows, or `<prefix>/drive_c/users/<user>/AppData/Local/victory`
+/// on Linux (respecting `VICTORY_HOME`), per Androtim/MiniXS PR #286.
 pub fn victory_home_dir() -> PathBuf {
     if let Ok(home) = std::env::var("VICTORY_HOME") {
         if !home.trim().is_empty() {
             return PathBuf::from(home);
         }
     }
-    std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("victory")
+    #[cfg(not(windows))]
+    {
+        linux_victory_home(&crate::wine::active_runner())
+            .unwrap_or_else(|| launcher_data_dir().join("no-prefix").join("victory"))
+    }
+    #[cfg(windows)]
+    {
+        std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join("victory")
+    }
 }
 
 /// Returns the MiniXS v2.0+ runtime home directory:
@@ -1083,6 +1122,10 @@ pub fn larp_home_dir() -> PathBuf {
         if !home.trim().is_empty() {
             return PathBuf::from(home);
         }
+    }
+    #[cfg(not(windows))]
+    if let Some(local) = crate::wine::resolve_local_appdata(&crate::wine::active_runner()) {
+        return local.join("larp");
     }
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
@@ -2119,6 +2162,7 @@ pub fn load_config_from(path: &Path) -> LauncherConfig {
         });
         cfg.active_profile_id = "default".to_owned();
     }
+    crate::wine::set_active_runner(cfg.linux_runner.clone());
     cfg
 }
 
@@ -2129,6 +2173,7 @@ pub fn save_config_to(path: &Path, cfg: &LauncherConfig) -> Result<()> {
     }
     let json = serde_json::to_string_pretty(cfg)?;
     std::fs::write(path, json).with_context(|| format!("writing {}", path.display()))?;
+    crate::wine::set_active_runner(cfg.linux_runner.clone());
     Ok(())
 }
 
@@ -3443,6 +3488,66 @@ mod tests {
             loaded_custom.telemetry_endpoint_url.as_deref(),
             Some("https://staging.minixs.dev")
         );
+    }
+
+    #[test]
+    fn config_without_linux_runner_loads_default_and_roundtrips() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.json");
+
+        let mut val = serde_json::to_value(LauncherConfig::default()).unwrap();
+        val.as_object_mut().unwrap().remove("linux_runner");
+        std::fs::write(&cfg_path, serde_json::to_string_pretty(&val).unwrap()).unwrap();
+
+        let loaded = load_config_from(&cfg_path);
+        assert_eq!(loaded.linux_runner, crate::wine::LinuxRunnerConfig::default());
+
+        let mut custom = loaded;
+        custom.linux_runner = crate::wine::LinuxRunnerConfig {
+            kind: crate::wine::RunnerKind::Proton,
+            command: Some("/opt/proton/proton".to_owned()),
+            prefix: Some("/home/user/pfx".to_owned()),
+            env: vec![("DXVK_HUD".to_owned(), "fps".to_owned())],
+        };
+        save_config_to(&cfg_path, &custom).unwrap();
+        let roundtripped = load_config_from(&cfg_path);
+        assert_eq!(roundtripped.linux_runner, custom.linux_runner);
+    }
+
+    #[test]
+    fn linux_data_dir_prefers_xdg() {
+        assert_eq!(
+            linux_launcher_data_dir(Some("/x"), Some("/h")),
+            PathBuf::from("/x/minixs-launcher")
+        );
+        assert_eq!(
+            linux_launcher_data_dir(None, Some("/h")),
+            PathBuf::from("/h/.local/share/minixs-launcher")
+        );
+        assert_eq!(
+            linux_launcher_data_dir(Some("  "), Some("/h")),
+            PathBuf::from("/h/.local/share/minixs-launcher")
+        );
+    }
+
+    #[test]
+    fn linux_victory_home_inside_prefix() {
+        let pfx = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(pfx.path().join("pfx/drive_c/users/steamuser/AppData/Local"))
+            .unwrap();
+        let runner = crate::wine::LinuxRunnerConfig {
+            prefix: Some(pfx.path().to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let home = linux_victory_home(&runner).unwrap();
+        assert!(home.ends_with("AppData/Local/victory"), "got: {home:?}");
+
+        let empty = tempfile::tempdir().unwrap();
+        let empty_runner = crate::wine::LinuxRunnerConfig {
+            prefix: Some(empty.path().to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        assert_eq!(linux_victory_home(&empty_runner), None);
     }
 
     #[test]

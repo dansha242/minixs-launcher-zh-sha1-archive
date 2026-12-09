@@ -15,6 +15,8 @@ import type {
   LabRunRecord,
   LauncherAdvisories,
   LauncherConfig,
+  InstalledRunner,
+  LinuxRunnerConfig,
   LauncherUpdateInfo,
   LauncherUpdateProgress,
   LaunchSettings,
@@ -107,6 +109,9 @@ export const api = {
   refreshPreflight: () => invoke<PreflightReport>("refresh_preflight"),
   getToolchainStatus: () => invoke<BuildToolchainStatus>("get_toolchain_status"),
   setTitleDir: (dir: string) => invoke<ConfigAndPreflight>("set_title_dir", { dir }),
+  listLinuxRunners: () => invoke<InstalledRunner[]>("list_linux_runners"),
+  setLinuxRunner: (linuxRunner: LinuxRunnerConfig) =>
+    invoke<ConfigAndPreflight>("set_linux_runner", { linuxRunner }),
   setTitleExe: (exePath: string) => invoke<ConfigAndPreflight>("set_title_exe", { exePath }),
   saveLaunchSettings: (settings: LaunchSettings) =>
     invoke<LauncherConfig>("save_launch_settings", { settings }),

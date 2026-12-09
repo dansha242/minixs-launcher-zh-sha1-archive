@@ -1,4 +1,3 @@
-use std::path::Path;
 use std::sync::OnceLock;
 
 use regex::Regex;
@@ -75,6 +74,28 @@ fn my_games_subfolder_re() -> &'static Regex {
     })
 }
 
+/// Last component of a Windows or Unix path, on any host.
+pub(crate) fn path_leaf(path: &str) -> &str {
+    path.rsplit(['\\', '/']).next().unwrap_or(path)
+}
+
+/// Redacts a configured directory in every spelling a log may use: as configured, with forward
+/// slashes, and as Wine prints a host path (`Z:\home\...`).
+fn redact_dir(haystack: &str, dir: &str, replacement: &str) -> String {
+    let mut out = haystack.to_owned();
+    if dir.starts_with('/') {
+        let wine = crate::wine::to_wine_path(dir);
+        out = replace_case_insensitive(&out, &wine, replacement);
+        out = replace_case_insensitive(&out, &wine.replace('\\', "/"), replacement);
+    }
+    out = replace_case_insensitive(&out, dir, replacement);
+    let fwd = dir.replace('\\', "/");
+    if fwd != dir {
+        out = replace_case_insensitive(&out, &fwd, replacement);
+    }
+    out
+}
+
 fn replace_case_insensitive(haystack: &str, needle: &str, replacement: &str) -> String {
     if needle.is_empty() {
         return haystack.to_owned();
@@ -99,13 +120,10 @@ pub fn sanitize_text(input: &str, ctx: &SanitizeContext) -> String {
     // 1. Replace configured title directory (both slash styles) first while paths are intact.
     if let Some(title_dir) = ctx.title_dir.as_deref().filter(|s| !s.trim().is_empty()) {
         let trimmed = title_dir.trim().trim_end_matches(['\\', '/']);
-        out = replace_case_insensitive(&out, trimmed, "<TITLE_DIR>");
-        let fwd = trimmed.replace('\\', "/");
-        if fwd != trimmed {
-            out = replace_case_insensitive(&out, &fwd, "<TITLE_DIR>");
-        }
+        out = redact_dir(&out, trimmed, "<TITLE_DIR>");
         // Also strip the leaf folder name if it looks like a user-named title folder
-        if let Some(leaf) = Path::new(trimmed).file_name().and_then(|s| s.to_str()) {
+        let leaf = path_leaf(trimmed);
+        {
             let lower = leaf.to_ascii_lowercase();
             if leaf.len() >= 4 && !GENERIC_FOLDER_NAMES.contains(&lower.as_str()) {
                 out = replace_case_insensitive(&out, leaf, "<TITLE_DIR>");
@@ -115,15 +133,10 @@ pub fn sanitize_text(input: &str, ctx: &SanitizeContext) -> String {
 
     // 2. Replace active build folder path (keep filename if present).
     if let Some(build_exe) = ctx.build_exe.as_deref().filter(|s| !s.trim().is_empty()) {
-        if let Some(parent) = Path::new(build_exe).parent() {
-            let parent_str = parent.to_string_lossy();
-            let trimmed = parent_str.trim_end_matches(['\\', '/']);
+        if let Some((parent, _)) = build_exe.rsplit_once(['\\', '/']) {
+            let trimmed = parent.trim_end_matches(['\\', '/']);
             if !trimmed.is_empty() {
-                out = replace_case_insensitive(&out, trimmed, "<BUILD_DIR>");
-                let fwd = trimmed.replace('\\', "/");
-                if fwd != trimmed {
-                    out = replace_case_insensitive(&out, &fwd, "<BUILD_DIR>");
-                }
+                out = redact_dir(&out, trimmed, "<BUILD_DIR>");
             }
         }
     }
@@ -135,11 +148,7 @@ pub fn sanitize_text(input: &str, ctx: &SanitizeContext) -> String {
     ] {
         if let Some(dir) = dir_opt.filter(|s| !s.trim().is_empty()) {
             let trimmed = dir.trim().trim_end_matches(['\\', '/']);
-            out = replace_case_insensitive(&out, trimmed, token);
-            let fwd = trimmed.replace('\\', "/");
-            if fwd != trimmed {
-                out = replace_case_insensitive(&out, &fwd, token);
-            }
+            out = redact_dir(&out, trimmed, token);
         }
     }
 
@@ -259,7 +268,8 @@ pub fn sanitize_performance_log(
         if fwd != exe {
             out = replace_case_insensitive(&out, &fwd, "<TITLE_DIR>/<TITLE_EXE>");
         }
-        if let Some(name) = Path::new(exe).file_name().and_then(|n| n.to_str()) {
+        let name = path_leaf(exe);
+        {
             let lower = name.to_ascii_lowercase();
             if name.len() >= 5
                 && lower != "minivi.exe"
@@ -742,6 +752,19 @@ mod tests {
         assert!(!clean.contains("WORKSTATION-99"));
         assert!(clean.contains(r"<USER>\AppData\Local\victory\logs\run.log"));
         assert!(clean.contains("<PC>"));
+    }
+
+    #[test]
+    fn strips_host_dirs_printed_as_wine_paths() {
+        let ctx = SanitizeContext {
+            title_dir: Some("/mnt/ssd/dumps/SampleRetailTitleFolder".to_owned()),
+            build_exe: Some("/mnt/ssd/PrivateTools/MiniXS.exe".to_owned()),
+            username: Some("Tester".to_owned()),
+            ..Default::default()
+        };
+        let raw = r"play Z:\mnt\ssd\dumps\SampleRetailTitleFolder from Z:\mnt\ssd\PrivateTools\MiniXS.exe";
+        let clean = sanitize_text(raw, &ctx);
+        assert_eq!(clean, r"play <TITLE_DIR> from <BUILD_DIR>\MiniXS.exe");
     }
 
     #[test]

@@ -2,7 +2,7 @@
 name = "minivi-launcher"
 version = "0.2.13"
 license = "GPL-3.0-or-later"
-description = "Beginner-friendly Windows desktop launcher for MiniXS"
+description = "Beginner-friendly Windows and Linux desktop launcher for MiniXS"
 authors = ["MiniXS Contributors"]
 edition = "2021"
 
@@ -47,6 +47,9 @@ windows = { version = "0.58", features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_Foundation",
 ] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [features]
 # Enabled automatically by `tauri build` or via `cargo build --release --features custom-protocol`

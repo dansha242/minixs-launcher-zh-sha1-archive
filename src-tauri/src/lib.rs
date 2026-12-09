@@ -1,6 +1,8 @@
 pub mod config;
 pub mod doctor;
+pub mod linux_deps;
 pub mod hardware;
+pub mod hardware_linux;
 pub mod lab_runs;
 pub mod logs;
 pub mod mods;
@@ -13,6 +15,7 @@ pub mod sanitizer;
 pub mod screenshots;
 pub mod telemetry;
 pub mod updater;
+pub mod wine;
 mod window_state;
 
 use std::path::{Path, PathBuf};
@@ -135,8 +138,83 @@ pub struct BootstrapState {
     pub save_folders: Vec<SaveFolderInfo>,
     pub pipeline_sync_status: crate::pipelines::PipelineSyncStatus,
     pub launcher_version: String,
+    pub platform: String,
     pub initial_tab: Option<String>,
     pub relaunched_after_update: bool,
+}
+
+/// Before the game starts under Wine or Proton: a prefix, AMD FSR and the shader compiler.
+#[cfg(not(windows))]
+async fn ensure_linux_deps(app: &AppHandle, build_exe: &Path) -> Result<(), String> {
+    let report = |phase: ProcessPhase, message: &str| {
+        let _ = app.emit(
+            "process-status",
+            ProcessStatusPayload {
+                phase,
+                task_label: message.to_owned(),
+                exit_code: None,
+                message: message.to_owned(),
+            },
+        );
+    };
+    let reported = std::sync::atomic::AtomicBool::new(false);
+    let status = |message: &str| {
+        reported.store(true, std::sync::atomic::Ordering::Relaxed);
+        report(ProcessPhase::HelperRunning, message);
+    };
+
+    let result = async {
+        let runner = crate::wine::active_runner();
+        if crate::wine::is_proton(&runner) && crate::wine::resolve_local_appdata(&runner).is_none() {
+            status("Creating the Proton prefix (first start only)");
+            tokio::task::spawn_blocking(move || {
+                crate::wine::create_missing_proton_prefix(&runner, &crate::wine::which_on_path)
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+        }
+        // Resolved only now: it lives inside the prefix.
+        let home = victory_home_dir();
+        if !linux_deps::is_installed(&home, build_exe.parent()) {
+            linux_deps::install_fsr(&home, &status).await.map_err(|e| {
+                format!("AMD FSR is required on Linux (the 3D world is black without it). {e}")
+            })?;
+        }
+        if let Some(dir) = linux_deps::missing_compiler_dir(build_exe) {
+            linux_deps::install_compiler(dir, &status).await?;
+        }
+        Ok(())
+    }
+    .await;
+    if reported.load(std::sync::atomic::Ordering::Relaxed) {
+        report(ProcessPhase::Idle, "");
+    }
+    result
+}
+
+fn open_in_file_manager(path: &Path, select: bool) {
+    #[cfg(windows)]
+    {
+        if select {
+            let _ = std::process::Command::new("explorer.exe")
+                .arg(format!("/select,{}", path.display()))
+                .spawn();
+        } else {
+            let _ = std::process::Command::new("explorer.exe").arg(path).spawn();
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let dir = if select {
+            path.parent().unwrap_or(path)
+        } else {
+            path
+        };
+        let mut cmd = std::process::Command::new("xdg-open");
+        cmd.arg(dir);
+        crate::wine::strip_appimage_env(&mut cmd);
+        let _ = cmd.spawn();
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -206,6 +284,7 @@ fn active_build_is_v2(cfg: &LauncherConfig) -> bool {
 
 fn preflight_for_cfg(cfg: &LauncherConfig, hw: &HardwareInfo) -> PreflightReport {
     let active = cfg.active_build();
+    #[cfg(windows)]
     if let Some(build) = active {
         let exe_path = Path::new(&build.exe_path);
         if build_requires_agility_sdk_620(Some(&build.version), Some(exe_path)) {
@@ -336,6 +415,7 @@ async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapStat
         save_folders,
         pipeline_sync_status: crate::pipelines::read_current_sync_status(),
         launcher_version: env!("CARGO_PKG_VERSION").to_owned(),
+        platform: std::env::consts::OS.to_owned(),
         initial_tab,
         relaunched_after_update,
     })
@@ -434,10 +514,7 @@ async fn open_saves_folder(state: State<'_, AppState>) -> Result<(), String> {
     let runtime_home = victory_home_dir();
     let dir = resolve_data_dir(&runtime_home, &cfg.launch_settings);
     let _ = std::fs::create_dir_all(&dir);
-    #[cfg(windows)]
-    {
-        let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
-    }
+    open_in_file_manager(&dir, false);
     Ok(())
 }
 
@@ -482,12 +559,7 @@ async fn open_cache_folder(
             target.display()
         ));
     }
-    #[cfg(windows)]
-    {
-        let _ = std::process::Command::new("explorer.exe")
-            .arg(&target)
-            .spawn();
-    }
+    open_in_file_manager(&target, false);
     Ok(target.to_string_lossy().into_owned())
 }
 
@@ -578,10 +650,7 @@ async fn open_mods_folder() -> Result<String, String> {
     let dir = crate::mods::global_mods_dir();
     std::fs::create_dir_all(&dir)
         .map_err(|e| format!("Could not create mods folder {}: {e}", dir.display()))?;
-    #[cfg(windows)]
-    {
-        let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
-    }
+    open_in_file_manager(&dir, false);
     Ok(dir.to_string_lossy().into_owned())
 }
 
@@ -754,6 +823,27 @@ async fn set_title_exe(
     if let Some(parent) = path.parent() {
         cfg.title_dir = Some(parent.to_string_lossy().into_owned());
     }
+    save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+    let preflight = preflight_for_cfg(&cfg, &state.hardware);
+    Ok(ConfigAndPreflight {
+        config: cfg.clone(),
+        preflight,
+    })
+}
+
+#[tauri::command]
+async fn list_linux_runners() -> Vec<crate::wine::InstalledRunner> {
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    crate::wine::installed_runners(&home, &crate::wine::which_on_path)
+}
+
+#[tauri::command]
+async fn set_linux_runner(
+    linux_runner: crate::wine::LinuxRunnerConfig,
+    state: State<'_, AppState>,
+) -> Result<ConfigAndPreflight, String> {
+    let mut cfg = state.config.lock().await;
+    cfg.linux_runner = linux_runner;
     save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
     let preflight = preflight_for_cfg(&cfg, &state.hardware);
     Ok(ConfigAndPreflight {
@@ -1283,6 +1373,9 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
         return Err("The selected MiniXS build is missing on disk.".to_owned());
     }
 
+    #[cfg(not(windows))]
+    ensure_linux_deps(&app, &build_exe).await?;
+
     // Ensure v2.0 builds always have D3D12 Agility SDK 1.620+ right before launching (instant copy
     // from shared cache / sibling build folder, or auto-run `MiniVI.exe get-d3d12` + cache it).
     let agility_prov = ensure_v2_agility_sdk_provisioned(
@@ -1545,6 +1638,14 @@ async fn run_helper(
         .filter(|n| n.to_ascii_lowercase().ends_with(".exe"))
         .unwrap_or("MiniXS.exe")
         .to_owned();
+
+    #[cfg(not(windows))]
+    if matches!(action.as_str(), "preload" | "full-preload" | "get-fsr") {
+        ensure_linux_deps(&app, &build_exe).await?;
+        if action == "get-fsr" {
+            return Ok(());
+        }
+    }
 
     let runtime_home = victory_home_dir();
     let extra_env = build_play_env(&runtime_home, &cfg.launch_settings);
@@ -2019,12 +2120,7 @@ async fn export_report_bundle(state: State<'_, AppState>) -> Result<ReportBundle
     };
     let result = export_report_zip(&input, None).map_err(|e| format!("{e:#}"))?;
 
-    #[cfg(windows)]
-    {
-        let _ = std::process::Command::new("explorer.exe")
-            .arg(format!("/select,{}", result.zip_path))
-            .spawn();
-    }
+    open_in_file_manager(Path::new(&result.zip_path), true);
 
     Ok(result)
 }
@@ -2039,10 +2135,7 @@ async fn open_victory_logs_folder() -> Result<(), String> {
         let _ = std::fs::create_dir_all(&victory_logs);
         victory_logs
     };
-    #[cfg(windows)]
-    {
-        let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
-    }
+    open_in_file_manager(&dir, false);
     Ok(())
 }
 
@@ -2105,10 +2198,7 @@ async fn copy_screenshot_to_clipboard(path: String) -> Result<(), String> {
 async fn open_screenshots_folder() -> Result<(), String> {
     let dir = screenshots_dir(&victory_home_dir());
     let _ = std::fs::create_dir_all(&dir);
-    #[cfg(windows)]
-    {
-        let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
-    }
+    open_in_file_manager(&dir, false);
     Ok(())
 }
 
@@ -3264,21 +3354,12 @@ async fn reveal_presentmon_csv(csv_path: Option<String>) -> Result<(), String> {
         .map(PathBuf::from)
         .filter(|p| p.is_file());
 
-    #[cfg(windows)]
-    {
-        if let Some(file_path) = target {
-            let _ = std::process::Command::new("explorer.exe")
-                .arg(format!("/select,{}", file_path.display()))
-                .spawn();
-        } else {
-            let dir = victory_home_dir().join("lab_runs");
-            let _ = std::fs::create_dir_all(&dir);
-            let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = target;
+    if let Some(file_path) = target {
+        open_in_file_manager(&file_path, true);
+    } else {
+        let dir = victory_home_dir().join("lab_runs");
+        let _ = std::fs::create_dir_all(&dir);
+        open_in_file_manager(&dir, false);
     }
     Ok(())
 }
@@ -3719,6 +3800,8 @@ pub fn run() {
             get_toolchain_status,
             set_title_dir,
             set_title_exe,
+            set_linux_runner,
+            list_linux_runners,
             save_launch_settings,
             select_profile,
             create_profile,

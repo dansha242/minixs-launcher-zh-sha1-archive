@@ -768,7 +768,8 @@ mod tests {
 
     #[test]
     fn atomic_write_refuses_parent_traversal() {
-        let bad = PathBuf::from(r"C:\tmp\..\outside.txt");
+        // Built from components so the `..` is a real parent step on Windows and Linux alike.
+        let bad = std::env::temp_dir().join("sub").join("..").join("outside.txt");
         assert!(write_file_atomic(&bad, "0123456789abcdef0123456789abcdef\n").is_err());
     }
 }
