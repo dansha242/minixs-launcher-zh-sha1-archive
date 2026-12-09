@@ -76,7 +76,8 @@ MiniXS Launcher is an open-source companion desktop app for [`Androtim/MiniXS`](
 
 Built with [Tauri v2](https://tauri.app/), [React](https://react.dev/), [Rust](https://www.rust-lang.org/), and optional [Intel PresentMon](https://github.com/GameTechDev/PresentMon) integration for [PortWatch Lab](https://portwatch-vi.xyz/) benchmarking.
 
-Special thanks to **Kelvaroq** (**Antoine & the Kelvaroq team**) for inspiring the crowdsourced shader/pipeline hash catalogue feature introduced in `v0.2.12`, and to **Arthur (`@arthurvanl`)** for building native Linux (Beta) Wine & Proton support.
+Special thanks to **[Kelvaroq](https://kelvaroq.eu)** for inspiring the crowdsourced shader/pipeline hash catalogue feature introduced in `v0.2.12`, and to **Arthur (`@arthurvanl`)** for building native Linux (Beta) Wine & Proton support.
+
 ## Non-Commercial & Rights-Holder Notice
 
 MiniXS Launcher (`Androtim/MiniXS-Launcher`) is a strictly non-commercial, open-source companion launcher (no donations, ads, or paid access) containing zero proprietary game files, binaries, assets, or decryption keys. If any rights holder has concerns or requests removal of any material, please contact minivi.landmine288@passmail.com and we will comply promptly and without dispute.

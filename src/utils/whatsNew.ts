@@ -190,5 +190,6 @@ export const FALLBACK_LAUNCHER_HIGHLIGHTS: string[] = [
   "Linux Support (Beta — Wine & Proton) by @arthurvanl: native x86_64 Linux builds (AppImage & .deb) with installed Wine/Proton picker, automatic Proton prefix & shader compiler setup, Linux GPU/VRAM detection, and cross-platform path privacy redaction.",
   "Fixed Saves tab for MiniXS v2.0/v2.1 (7952987A\\saves) & LarpCity migration: Open Saves Folder, Backup, Restore, and Import now target 7952987A\\saves with raised recursion depth (12 levels) for deep XGameSave trees, smart zero-double-nesting normalization, and 1-click LarpCity / legacy v1 save migration.",
   "Added AMD / Intel XeSS Frame Generation host-upscaler hint in Settings: clearly warns when XeSS FG needs a PC host upscaler (LARP_FSR_PATH or dittosr\\amd_fidelityfx_dx12.dll + Upscaler: FSR) so it doesn't sit at 0 generated frames.",
-  "Credits: huge thanks to Kelvaroq (Antoine & the Kelvaroq team) for inspiring the crowdsourced shader/pipeline hash catalogue feature introduced in v0.2.12!",
+  "Play tab UX polish: MiniXS hero & Play bar now lead above the fold, Updates Available has a higher-contrast blue/teal bar with inline actions, the Status pill sits right above Play (clickable on errors + dismissible), What's New sits next to the build version selector, and Setup | Saved Builds sit compactly above full-width Updates & Builds.",
+  "Credits: huge thanks to Kelvaroq (https://kelvaroq.eu) for inspiring the crowdsourced shader/pipeline hash catalogue feature introduced in v0.2.12!",
 ];
