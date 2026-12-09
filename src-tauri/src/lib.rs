@@ -308,7 +308,8 @@ async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapStat
     let save_folders =
         discover_save_folders(&runtime_home, cfg_out.launch_settings.data_dir.as_deref());
     let relaunched_after_update = std::env::args().any(|a| a == "--updated");
-    let recommendation = recommend_settings_for_version(&state.hardware, preflight.is_v2_build);
+    let is_v2_build = preflight.is_v2_build;
+    let recommendation = recommend_settings_for_version(&state.hardware, is_v2_build);
     Ok(BootstrapState {
         hardware: state.hardware.clone(),
         recommendation,
@@ -321,10 +322,10 @@ async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapStat
         session_logs,
         victory_logs,
         victory_home_path: runtime_home.to_string_lossy().into_owned(),
-        default_cache_dir: default_cache_dir_for_version(&runtime_home, preflight.is_v2_build)
+        default_cache_dir: default_cache_dir_for_version(&runtime_home, is_v2_build)
             .to_string_lossy()
             .into_owned(),
-        legacy_cache_dir: existing_legacy_victory_cache_dir(&runtime_home, preflight.is_v2_build)
+        legacy_cache_dir: existing_legacy_victory_cache_dir(&runtime_home, is_v2_build)
             .map(|p| p.to_string_lossy().into_owned()),
         default_data_dir: default_data_dir(&runtime_home)
             .to_string_lossy()
@@ -493,7 +494,12 @@ async fn clear_cache_folder(
 ) -> Result<ClearCacheResult, String> {
     {
         let r = state.runner.lock().await;
-        if r.status.running {
+        if matches!(
+            r.status.phase,
+            crate::runner::ProcessPhase::Running
+                | crate::runner::ProcessPhase::Preloading
+                | crate::runner::ProcessPhase::HelperRunning
+        ) {
             return Err("Stop MiniXS before clearing the shader & pipeline cache.".to_owned());
         }
     }
