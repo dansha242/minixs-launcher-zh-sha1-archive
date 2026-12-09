@@ -187,7 +187,8 @@ export function parseWhatsNewBullets(
 }
 
 export const FALLBACK_LAUNCHER_HIGHLIGHTS: string[] = [
-  "Fixed MiniXS Doctor false-positive crash popups when pressing Stop or closing MiniXS cleanly: Stop now reports 'stopped by user' (no MXS-501 popup), Windows user-close exit codes (0xC000013A / 0x40010004) are never treated as crashes, and 60s+ user-stopped sessions still contribute unseen pipeline hashes when opted in.",
-  "Improved XeSS Frame Gen compatibility & Doctor diagnosis: recognizes unsupported --fg-type 'xess' on older builds as MXS-302 with clear upgrade guidance and guards selecting XeSS in Settings on builds older than v2.1.1-rc.4.",
-  "Doctor crash modal now auto-expands 'Matched log lines' when 1–3 lines matched so you see the exact error immediately without clicking.",
+  "Linux Support (Beta — Wine & Proton) by @arthurvanl: native x86_64 Linux builds (AppImage & .deb) with installed Wine/Proton picker, automatic Proton prefix & shader compiler setup, Linux GPU/VRAM detection, and cross-platform path privacy redaction.",
+  "Fixed Saves tab for MiniXS v2.0/v2.1 (7952987A\\saves) & LarpCity migration: Open Saves Folder, Backup, Restore, and Import now target 7952987A\\saves with raised recursion depth (12 levels) for deep XGameSave trees, smart zero-double-nesting normalization, and 1-click LarpCity / legacy v1 save migration.",
+  "Added AMD / Intel XeSS Frame Generation host-upscaler hint in Settings: clearly warns when XeSS FG needs a PC host upscaler (LARP_FSR_PATH or dittosr\\amd_fidelityfx_dx12.dll + Upscaler: FSR) so it doesn't sit at 0 generated frames.",
+  "Credits: huge thanks to Kelvaroq (Antoine & the Kelvaroq team) for inspiring the crowdsourced shader/pipeline hash catalogue feature introduced in v0.2.12!",
 ];

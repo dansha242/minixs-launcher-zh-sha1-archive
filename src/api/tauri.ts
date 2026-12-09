@@ -41,6 +41,7 @@ import type {
   ReportPreview,
   SaveBackupInfo,
   SaveFolderInfo,
+  SaveMigrationSource,
   ScreenshotInfo,
   SendReportResult,
   SharePerfLogRequest,
@@ -61,6 +62,8 @@ import type {
 export const api = {
   getBootstrapState: () => invoke<BootstrapState>("get_bootstrap_state"),
   listSaveFolders: () => invoke<SaveFolderInfo[]>("list_save_folders"),
+  listMigratableSaveSources: () =>
+    invoke<SaveMigrationSource[]>("list_migratable_save_sources"),
   listSaveBackups: () => invoke<SaveBackupInfo[]>("list_save_backups"),
   createSaveBackup: (label?: string | null) =>
     invoke<SaveBackupInfo>("create_save_backup", { label: label ?? null }),

@@ -1909,6 +1909,7 @@ export default function App() {
               defaultDataDir={state.default_data_dir}
               xessFgInstalled={Boolean(state.preflight.xess_fg_installed)}
               xessFgExpectedDir={state.preflight.xess_fg_expected_dir ?? null}
+              pcHostUpscalerInstalled={Boolean(state.preflight.pc_host_upscaler_installed)}
               onOpenCacheFolder={(legacy = false) => {
                 api
                   .openCacheFolder(legacy)
@@ -2239,6 +2240,7 @@ export default function App() {
               settings={state.config.launch_settings}
               defaultDataDir={state.default_data_dir}
               saveFolders={state.save_folders}
+              migratableSaveSources={state.migratable_save_sources ?? []}
               saveBackups={saveBackups}
               saveBackupBusy={saveBackupBusy}
               isBusyRunning={
@@ -2273,12 +2275,21 @@ export default function App() {
                 showToast("Saves folder updated.");
               }}
               onRefreshSaveFolders={async () => {
-                const [save_folders, list] = await Promise.all([
+                const [save_folders, migratable_save_sources, list] = await Promise.all([
                   api.listSaveFolders().catch(() => null),
+                  api.listMigratableSaveSources().catch(() => null),
                   api.listSaveBackups().catch(() => null),
                 ]);
-                if (save_folders) {
-                  setState((prev) => (prev ? { ...prev, save_folders } : prev));
+                if (save_folders || migratable_save_sources) {
+                  setState((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          ...(save_folders ? { save_folders } : {}),
+                          ...(migratable_save_sources ? { migratable_save_sources } : {}),
+                        }
+                      : prev
+                  );
                 }
                 if (list) setSaveBackups(list);
                 showToast("Save folders and backups refreshed.");
@@ -2314,24 +2325,35 @@ export default function App() {
                   setSaveBackupBusy(false);
                 }
               }}
-              onImportSaveFolder={async () => {
-                const picked = await api.pickFolder(
-                  "Select Local Save Folder to Import (00000000-0000-0000-0000-00007952987a)"
-                );
+              onImportSaveFolder={async (explicitSourcePath) => {
+                const picked =
+                  explicitSourcePath ??
+                  (await api.pickFolder(
+                    "Select Local Save Folder to Import (data, 7952987A, 7952987A\\saves, or XUID)"
+                  ));
                 if (!picked) return;
                 setSaveBackupBusy(true);
                 try {
                   const copied = await api.importSaveFolder(picked);
-                  const [list, save_folders] = await Promise.all([
+                  const [list, save_folders, migratable_save_sources] = await Promise.all([
                     api.listSaveBackups().catch(() => null),
                     api.listSaveFolders().catch(() => null),
+                    api.listMigratableSaveSources().catch(() => null),
                   ]);
                   if (list) setSaveBackups(list);
-                  if (save_folders) {
-                    setState((prev) => (prev ? { ...prev, save_folders } : prev));
+                  if (save_folders || migratable_save_sources) {
+                    setState((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            ...(save_folders ? { save_folders } : {}),
+                            ...(migratable_save_sources ? { migratable_save_sources } : {}),
+                          }
+                        : prev
+                    );
                   }
                   showToast(
-                    `Imported ${copied} save file(s) (previous saves backed up automatically).`
+                    `Imported ${copied} save file(s) into 7952987A\\saves (previous saves backed up automatically).`
                   );
                 } catch (e) {
                   showToast(`Save import failed: ${e}`, "error");

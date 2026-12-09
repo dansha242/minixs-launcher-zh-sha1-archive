@@ -33,6 +33,7 @@ interface SettingsViewProps {
   defaultDataDir: string;
   xessFgInstalled?: boolean;
   xessFgExpectedDir?: string | null;
+  pcHostUpscalerInstalled?: boolean;
   onOpenCacheFolder?: (legacy?: boolean) => void;
   onClearCacheFolder?: (legacy?: boolean) => Promise<void>;
   autoUpdateLauncher: boolean;
@@ -208,6 +209,7 @@ export function SettingsView({
   defaultDataDir,
   xessFgInstalled = false,
   xessFgExpectedDir = null,
+  pcHostUpscalerInstalled = false,
   onOpenCacheFolder,
   onClearCacheFolder,
   autoUpdateLauncher,
@@ -1073,6 +1075,20 @@ export function SettingsView({
                     (or set <span className="mono">LARP_XESS_PATH</span> in Custom Env Vars).
                   </span>
                 ))}
+              {settings.frame_gen_type === "xess" &&
+                versionSupportsXessFg(activeBuildVersion) &&
+                hardware.gpu.vendor !== "nvidia" &&
+                (!pcHostUpscalerInstalled ||
+                  (settings.frame_gen !== "off" && settings.upscaler === "off")) && (
+                  <span
+                    className="flat-row-sub"
+                    style={{ marginTop: 4, color: "var(--warn)" }}
+                  >
+                    {settings.frame_gen !== "off" && settings.upscaler === "off"
+                      ? "AMD / Intel XeSS FG note: XeSS FG stays at 0 generated frames (without inputs) when Upscaler is Off — enable Upscaler: FSR (with a PC host upscaler) so MiniXS can capture depth & motion vectors."
+                      : "AMD / Intel XeSS FG note: XeSS FG loads cleanly but generates 0 frames (without inputs) unless a PC host upscaler is present — set LARP_FSR_PATH (PC amd_fidelityfx_loader_dx12.dll + amd_fidelityfx_upscaler_dx12.dll) or place amd_fidelityfx_dx12.dll in <MiniXS.exe folder>\\dittosr\\ and enable Upscaler: FSR."}
+                  </span>
+                )}
             </div>
             <div style={{ display: "flex", gap: 8, flexShrink: 0 }}>
               <select

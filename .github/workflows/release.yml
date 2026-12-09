@@ -196,13 +196,18 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
-          name: MiniVI Launcher ${{ inputs.tag || github.ref_name }}
+          name: MiniXS Launcher ${{ inputs.tag || github.ref_name }}
           generate_release_notes: true
           body: |
-            ### MiniVI Launcher for Windows
+            ### MiniXS Launcher for Windows & Linux (Beta)
 
+            **Windows:**
             - **Portable (No Install):** Download `MiniVI-Launcher-portable.exe` and double-click.
             - **Installer:** Download `MiniVI-Launcher-setup.exe` for Start Menu shortcuts.
+
+            **Linux (Beta — Wine / Proton):**
+            - **AppImage:** Download `MiniXS-Launcher-linux-x86_64.AppImage`, `chmod +x`, and run.
+            - **Debian / Ubuntu:** Download `MiniXS-Launcher-linux-amd64.deb` and install with `apt`.
           files: |
             release-assets/MiniVI-Launcher-portable.exe
             release-assets/MiniVI-Launcher-setup.exe

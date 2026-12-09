@@ -31,7 +31,8 @@ use crate::config::{
     build_play_env, build_portwatch_lab_isolated_settings, clear_cache_contents_safely,
     config_file_path, create_save_backup as create_save_backup_files, default_cache_dir,
     default_cache_dir_for_version, default_data_dir,
-    delete_save_backup as delete_save_backup_files, discover_save_folders, effective_env_prefix,
+    delete_save_backup as delete_save_backup_files, detect_migratable_save_sources,
+    discover_save_folders, effective_env_prefix,
     effective_frame_gen_type, ensure_builtin_profiles, existing_legacy_victory_cache_dir,
     import_save_folder as import_save_folder_files, is_builtin_profile_id, is_minivi_v2_version,
     list_save_backups as list_save_backup_entries, load_config_from, migrate_config_rt_modes,
@@ -40,8 +41,9 @@ use crate::config::{
     restore_save_backup as restore_save_backup_files, sanitize_extra_vars, save_config_to,
     select_profile_in_config, should_auto_run_v1_shader_warmup, sync_victory_menu_file,
     update_custom_profile_in_config, validate_game_dir_path, validate_game_dir_structure,
-    validate_game_exe_path, version_supports_hw_rt, victory_home_dir, InstalledBuild,
-    LaunchProfile, LaunchSettings, LauncherConfig, SaveBackupInfo, SaveFolderInfo,
+    validate_game_exe_path, version_supports_hw_rt, victory_home_dir, v2_saves_slot_dir,
+    InstalledBuild, LaunchProfile, LaunchSettings, LauncherConfig, SaveBackupInfo,
+    SaveFolderInfo, SaveMigrationSource,
 };
 use crate::hardware::{
     apply_v2_default_rt_on_build_switch, classify_preset_slug, classify_rt_mode, detect_hardware,
@@ -136,6 +138,7 @@ pub struct BootstrapState {
     pub legacy_cache_dir: Option<String>,
     pub default_data_dir: String,
     pub save_folders: Vec<SaveFolderInfo>,
+    pub migratable_save_sources: Vec<SaveMigrationSource>,
     pub pipeline_sync_status: crate::pipelines::PipelineSyncStatus,
     pub launcher_version: String,
     pub platform: String,
@@ -336,6 +339,27 @@ fn preflight_for_cfg(cfg: &LauncherConfig, hw: &HardwareInfo) -> PreflightReport
             }
         }
     }
+    // Also respect a user-configured `LARP_FSR_PATH` override in Custom Env Vars for XeSS FG.
+    if !report.pc_host_upscaler_installed {
+        let custom_fsr = cfg.launch_settings.extra_vars.iter().find_map(|ev| {
+            (ev.enabled && ev.key.trim().eq_ignore_ascii_case("LARP_FSR_PATH"))
+                .then(|| ev.value.trim())
+                .filter(|v| !v.is_empty())
+        });
+        if let Some(custom_dir) = custom_fsr {
+            let build_dir = active
+                .map(|b| PathBuf::from(&b.exe_path))
+                .and_then(|p| p.parent().map(Path::to_path_buf));
+            if crate::preflight::find_pc_host_upscaler_for_xess(
+                build_dir.as_deref(),
+                Some(custom_dir),
+            )
+            .is_some()
+            {
+                report.pc_host_upscaler_installed = true;
+            }
+        }
+    }
     report
 }
 
@@ -389,6 +413,8 @@ async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapStat
     }
     let save_folders =
         discover_save_folders(&runtime_home, cfg_out.launch_settings.data_dir.as_deref());
+    let active_data_dir = resolve_data_dir(&runtime_home, &cfg_out.launch_settings);
+    let migratable_save_sources = detect_migratable_save_sources(&runtime_home, &active_data_dir);
     let relaunched_after_update = std::env::args().any(|a| a == "--updated");
     let is_v2_build = preflight.is_v2_build;
     let recommendation = recommend_settings_for_version(&state.hardware, is_v2_build);
@@ -413,6 +439,7 @@ async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapStat
             .to_string_lossy()
             .into_owned(),
         save_folders,
+        migratable_save_sources,
         pipeline_sync_status: crate::pipelines::read_current_sync_status(),
         launcher_version: env!("CARGO_PKG_VERSION").to_owned(),
         platform: std::env::consts::OS.to_owned(),
@@ -429,6 +456,16 @@ async fn list_save_folders(state: State<'_, AppState>) -> Result<Vec<SaveFolderI
         &runtime_home,
         cfg.launch_settings.data_dir.as_deref(),
     ))
+}
+
+#[tauri::command]
+async fn list_migratable_save_sources(
+    state: State<'_, AppState>,
+) -> Result<Vec<SaveMigrationSource>, String> {
+    let cfg = state.config.lock().await.clone();
+    let runtime_home = victory_home_dir();
+    let active_data = resolve_data_dir(&runtime_home, &cfg.launch_settings);
+    Ok(detect_migratable_save_sources(&runtime_home, &active_data))
 }
 
 #[tauri::command]
@@ -512,7 +549,7 @@ async fn delete_save_backup(backup_id: String) -> Result<Vec<SaveBackupInfo>, St
 async fn open_saves_folder(state: State<'_, AppState>) -> Result<(), String> {
     let cfg = state.config.lock().await.clone();
     let runtime_home = victory_home_dir();
-    let dir = resolve_data_dir(&runtime_home, &cfg.launch_settings);
+    let dir = v2_saves_slot_dir(&resolve_data_dir(&runtime_home, &cfg.launch_settings));
     let _ = std::fs::create_dir_all(&dir);
     open_in_file_manager(&dir, false);
     Ok(())
@@ -3772,6 +3809,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_bootstrap_state,
             list_save_folders,
+            list_migratable_save_sources,
             list_save_backups,
             create_save_backup,
             restore_save_backup,

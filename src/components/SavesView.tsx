@@ -1,11 +1,17 @@
 import { FolderOpen, RefreshCw, RotateCcw, Save, Trash2, Upload } from "lucide-react";
 
-import type { LaunchSettings, SaveBackupInfo, SaveFolderInfo } from "../types/launcher";
+import type {
+  LaunchSettings,
+  SaveBackupInfo,
+  SaveFolderInfo,
+  SaveMigrationSource,
+} from "../types/launcher";
 
 interface SavesViewProps {
   settings: LaunchSettings;
   defaultDataDir: string;
   saveFolders: SaveFolderInfo[];
+  migratableSaveSources?: SaveMigrationSource[];
   saveBackups: SaveBackupInfo[];
   saveBackupBusy: boolean;
   isBusyRunning: boolean;
@@ -14,7 +20,7 @@ interface SavesViewProps {
   onRefreshSaveFolders: () => void;
   onCreateSaveBackup: () => void;
   onRestoreSaveBackup: (backupId: string) => void;
-  onImportSaveFolder: () => void;
+  onImportSaveFolder: (explicitSourcePath?: string) => void;
   onDeleteSaveBackup: (backupId: string) => void;
   onOpenSavesFolder: () => void;
 }
@@ -37,6 +43,7 @@ export function SavesView({
   settings,
   defaultDataDir,
   saveFolders,
+  migratableSaveSources = [],
   saveBackups,
   saveBackupBusy,
   isBusyRunning,
@@ -67,9 +74,8 @@ export function SavesView({
             <span>Saves</span>
           </h1>
           <p className="view-sub">
-            Open your active save folder, switch local save profiles, or take 1-click timestamped
-            backups of your <span className="mono">00000000-0000-0000-0000-00007952987a</span>{" "}
-            save storage.
+            Open your active MiniXS v2.0/v2.1 save folder (<span className="mono">7952987A\saves</span>),
+            switch local save profiles, migrate LarpCity / v1 saves, or take 1-click timestamped backups.
           </p>
         </div>
 
@@ -97,8 +103,8 @@ export function SavesView({
             type="button"
             className="btn"
             disabled={saveBackupBusy || isBusyRunning}
-            onClick={onImportSaveFolder}
-            title="Import one of your own local save folders into the active save directory (auto-backs up current saves first)"
+            onClick={() => onImportSaveFolder()}
+            title="Import one of your own local save folders (data, 7952987A, 7952987A\saves, or XUID folder) into the active save directory (auto-backs up current saves first)"
           >
             <Upload size={14} />
             <span>Import Folder...</span>
@@ -178,6 +184,36 @@ export function SavesView({
           </div>
         </div>
       </section>
+
+      {/* Optional 1-Click Migration Banner (LarpCity or Legacy MiniVI v1 Saves) */}
+      {migratableSaveSources.length > 0 && (
+        <section className="section-block">
+          <h2 className="section-heading">Migrate Existing Saves</h2>
+          <div className="flat-list">
+            {migratableSaveSources.map((src) => (
+              <div key={src.path} className="flat-row" style={{ alignItems: "center" }}>
+                <div className="flat-row-main">
+                  <span className="flat-row-title">{src.label}</span>
+                  <span className="flat-row-sub mono">
+                    {src.path} · {src.file_count} file{src.file_count === 1 ? "" : "s"}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ flexShrink: 0 }}
+                  disabled={saveBackupBusy || isBusyRunning}
+                  onClick={() => onImportSaveFolder(src.path)}
+                  title={`Import into ${activePath}\\7952987A\\saves (auto-backs up current saves first)`}
+                >
+                  <Upload size={13} />
+                  <span>{src.kind === "larpcity" ? "Import LarpCity Saves" : "Migrate v1 Saves"}</span>
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Local Save Backups */}
       <section className="section-block">

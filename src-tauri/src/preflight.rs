@@ -14,6 +14,10 @@ const FSR_FILES: [&str; 2] = [
     "amd_fidelityfx_framegeneration_dx12.dll",
 ];
 const XESS_FILES: [&str; 2] = ["libxess_fg.dll", "libxell.dll"];
+pub const PC_FSR_UPSCALER_FILES: [&str; 2] = [
+    "amd_fidelityfx_loader_dx12.dll",
+    "amd_fidelityfx_upscaler_dx12.dll",
+];
 const PROXY_MOD_DLLS: [&str; 7] = [
     "winmm.dll",
     "version.dll",
@@ -56,6 +60,8 @@ pub struct PreflightReport {
     pub xess_fg_installed: bool,
     #[serde(default)]
     pub xess_fg_expected_dir: Option<String>,
+    #[serde(default)]
+    pub pc_host_upscaler_installed: bool,
     pub items: Vec<PreflightItem>,
     pub mod_proxy_dlls: Vec<String>,
 }
@@ -241,6 +247,44 @@ pub fn find_xess_fg_dir(build_dir: Option<&Path>, custom_xess_path: Option<&str>
     candidates
         .into_iter()
         .find(|d| XESS_FILES.iter().all(|f| d.join(f).is_file()))
+}
+
+/// Locates a PC host upscaler required by Intel XeSS FG on non-NVIDIA (AMD/Intel) GPUs so
+/// MiniXS can capture depth & motion vectors:
+/// 1. `LARP_FSR_PATH` (from custom env vars or process env) containing PC
+///    `amd_fidelityfx_loader_dx12.dll` + `amd_fidelityfx_upscaler_dx12.dll` (or `amd_fidelityfx_dx12.dll`).
+/// 2. `<build_dir>\dittosr\amd_fidelityfx_dx12.dll` (or the PC loader+upscaler DLL pair inside `dittosr\`).
+pub fn find_pc_host_upscaler_for_xess(
+    build_dir: Option<&Path>,
+    custom_fsr_path: Option<&str>,
+) -> Option<PathBuf> {
+    let dir_has_pc_upscaler = |dir: &Path| -> bool {
+        PC_FSR_UPSCALER_FILES.iter().all(|f| dir.join(f).is_file())
+            || dir.join("amd_fidelityfx_dx12.dll").is_file()
+    };
+
+    if let Some(custom) = custom_fsr_path.map(str::trim).filter(|s| !s.is_empty()) {
+        let p = PathBuf::from(custom);
+        if dir_has_pc_upscaler(&p) {
+            return Some(p);
+        }
+    }
+    if let Ok(env_dir) = std::env::var("LARP_FSR_PATH") {
+        let trimmed = env_dir.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            if dir_has_pc_upscaler(&p) {
+                return Some(p);
+            }
+        }
+    }
+    if let Some(bd) = build_dir {
+        let dittosr = bd.join("dittosr");
+        if dir_has_pc_upscaler(&dittosr) {
+            return Some(dittosr);
+        }
+    }
+    None
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1382,6 +1426,8 @@ pub fn run_preflight_full_inner(
         })
         .unwrap_or_default();
 
+    let pc_host_upscaler_installed = find_pc_host_upscaler_for_xess(build_dir, None).is_some();
+
     PreflightReport {
         ready_to_play: title_dir_valid && build_valid && agility_ok_for_v2 && linux_runner_ok,
         title_dir_valid,
@@ -1390,6 +1436,7 @@ pub fn run_preflight_full_inner(
         is_v2_build: needs_agility_620,
         xess_fg_installed,
         xess_fg_expected_dir,
+        pc_host_upscaler_installed,
         items,
         mod_proxy_dlls,
     }
@@ -2221,5 +2268,32 @@ mod tests {
         assert_eq!(item.status, CheckStatus::Ok);
         assert!(item.summary.contains("/usr/bin/wine"));
         assert!(item.summary.contains(&dir.path().to_string_lossy().to_string()));
+    }
+
+    #[test]
+    fn detects_pc_host_upscaler_for_amd_intel_xess_fg() {
+        let temp = tempfile::tempdir().unwrap();
+        let build_dir = temp.path().join("build");
+        std::fs::create_dir_all(&build_dir).unwrap();
+
+        assert!(find_pc_host_upscaler_for_xess(Some(&build_dir), None).is_none());
+
+        let dittosr = build_dir.join("dittosr");
+        std::fs::create_dir_all(&dittosr).unwrap();
+        std::fs::write(dittosr.join("amd_fidelityfx_dx12.dll"), b"MZ").unwrap();
+        assert_eq!(
+            find_pc_host_upscaler_for_xess(Some(&build_dir), None),
+            Some(dittosr)
+        );
+
+        let fsr_dir = temp.path().join("pc_fsr");
+        std::fs::create_dir_all(&fsr_dir).unwrap();
+        std::fs::write(fsr_dir.join("amd_fidelityfx_loader_dx12.dll"), b"MZ").unwrap();
+        assert!(find_pc_host_upscaler_for_xess(None, Some(fsr_dir.to_str().unwrap())).is_none());
+        std::fs::write(fsr_dir.join("amd_fidelityfx_upscaler_dx12.dll"), b"MZ").unwrap();
+        assert_eq!(
+            find_pc_host_upscaler_for_xess(None, Some(fsr_dir.to_str().unwrap())),
+            Some(fsr_dir)
+        );
     }
 }

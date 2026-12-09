@@ -145,8 +145,33 @@ pub struct SaveFolderInfo {
     pub is_default: bool,
 }
 
-/// Canonical per-title local save storage directory name inside `VICTORY_DATA_DIR` / `LARP_DATA_DIR`.
-pub const DEFAULT_SAVE_STORAGE_SUBDIR: &str = "00000000-0000-0000-0000-00007952987a";
+/// Canonical MiniXS v2.0/v2.1 per-title local save storage directory inside `LARP_DATA_DIR` / `VICTORY_DATA_DIR`.
+pub const DEFAULT_SAVE_STORAGE_SUBDIR: &str = "7952987A/saves";
+
+/// Legacy MiniVI v1 local save storage directory name (still detected for migration & old backup restore).
+pub const LEGACY_V1_SAVE_STORAGE_SUBDIR: &str = "00000000-0000-0000-0000-00007952987a";
+
+/// Maximum directory nesting depth when scanning/copying local XGameSave trees
+/// (`7952987A/saves/<xuid>/<scid>/<container>/<blob>` can easily be 5–6+ levels deep).
+pub const SAVE_COPY_MAX_DEPTH: u8 = 12;
+
+/// Returns `<active_data_dir>/7952987A/saves` using native path separators.
+pub fn v2_saves_slot_dir(active_data_dir: &Path) -> PathBuf {
+    active_data_dir.join("7952987A").join("saves")
+}
+
+/// Returns legacy `<active_data_dir>/00000000-0000-0000-0000-00007952987a`.
+pub fn legacy_v1_saves_slot_dir(active_data_dir: &Path) -> PathBuf {
+    active_data_dir.join(LEGACY_V1_SAVE_STORAGE_SUBDIR)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SaveMigrationSource {
+    pub kind: String, // "larpcity" | "legacy_v1"
+    pub label: String,
+    pub path: String,
+    pub file_count: usize,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SaveBackupInfo {
@@ -1714,7 +1739,7 @@ pub fn discover_save_folders(
             .unwrap_or_else(|| path.to_string_lossy().into_owned());
         let exists = path.is_dir();
         let (modified_epoch_secs, file_count) = if exists {
-            inspect_folder_activity(&path, 5)
+            inspect_folder_activity(&path, SAVE_COPY_MAX_DEPTH)
         } else {
             (0, 0)
         };
@@ -1923,7 +1948,8 @@ pub fn list_save_backups(runtime_home: &Path) -> Vec<SaveBackupInfo> {
         if !is_safe_backup_id(&id) {
             continue;
         }
-        let (file_count, total_bytes, created_epoch_secs) = dir_stats_recursive(&path, 6);
+        let (file_count, total_bytes, created_epoch_secs) =
+            dir_stats_recursive(&path, SAVE_COPY_MAX_DEPTH);
         out.push(SaveBackupInfo {
             label: format_backup_label(&id),
             id,
@@ -1941,21 +1967,157 @@ pub fn list_save_backups(runtime_home: &Path) -> Vec<SaveBackupInfo> {
     out
 }
 
-/// Resolves the user's active local save storage folder (`<active_data_dir>/00000000-...` if
-/// present with files, otherwise `<active_data_dir>` if non-empty).
-fn resolve_existing_save_source(active_data_dir: &Path) -> Option<PathBuf> {
-    let canonical_sub = active_data_dir.join(DEFAULT_SAVE_STORAGE_SUBDIR);
-    if canonical_sub.is_dir() && dir_stats_recursive(&canonical_sub, 6).0 > 0 {
-        return Some(canonical_sub);
+fn find_child_dir_ci(parent: &Path, target_name: &str) -> Option<PathBuf> {
+    let direct = parent.join(target_name);
+    if direct.is_dir() {
+        return Some(direct);
     }
-    if active_data_dir.is_dir() && dir_stats_recursive(active_data_dir, 6).0 > 0 {
+    let entries = std::fs::read_dir(parent).ok()?;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir()
+            && p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case(target_name))
+        {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn looks_like_xuid_dir_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    trimmed.len() == 16 && trimmed.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Normalizes whichever level of a save tree the user picked (`data`, `7952987A`,
+/// `7952987A/saves`, an XUID folder like `0009000000000001`, or legacy `00000000-...`) into
+/// `(effective_src_dir, effective_dst_dir)` so imported saves ALWAYS land cleanly in
+/// `<active_data_dir>/7952987A/saves/` without double-nesting (`saves/saves/...`).
+pub fn normalize_import_save_source(
+    source_dir: &Path,
+    target_saves_slot: &Path,
+) -> (PathBuf, PathBuf) {
+    // 1. User picked `data` (or a folder containing `7952987A/saves`)
+    if let Some(title_dir) = find_child_dir_ci(source_dir, "7952987A") {
+        if let Some(saves_dir) = find_child_dir_ci(&title_dir, "saves") {
+            return (saves_dir, target_saves_slot.to_path_buf());
+        }
+        return (title_dir, target_saves_slot.to_path_buf());
+    }
+
+    // 2. User picked `7952987A` (folder containing `saves` directly)
+    let leaf = source_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    if let Some(saves_dir) = find_child_dir_ci(source_dir, "saves") {
+        if leaf.eq_ignore_ascii_case("7952987A") || !leaf.eq_ignore_ascii_case("saves") {
+            return (saves_dir, target_saves_slot.to_path_buf());
+        }
+    }
+
+    // 3. User picked `7952987A/saves` directly -> copy contents straight into `target_saves_slot`
+    if leaf.eq_ignore_ascii_case("saves") {
+        return (source_dir.to_path_buf(), target_saves_slot.to_path_buf());
+    }
+
+    // 4. User picked an XUID directory directly (e.g. `0009000000000001`) -> preserve XUID folder
+    if looks_like_xuid_dir_name(leaf) {
+        return (
+            source_dir.to_path_buf(),
+            target_saves_slot.join(leaf),
+        );
+    }
+
+    // 5. User picked a parent containing legacy MiniVI v1 `00000000-0000-0000-0000-00007952987a`
+    if let Some(legacy) = find_child_dir_ci(source_dir, LEGACY_V1_SAVE_STORAGE_SUBDIR) {
+        return (legacy, target_saves_slot.to_path_buf());
+    }
+
+    // 6. Fallback: copy directory contents directly into `7952987A/saves`
+    (source_dir.to_path_buf(), target_saves_slot.to_path_buf())
+}
+
+/// Detects optional 1-click save migration sources:
+/// - LarpCity saves at `%LOCALAPPDATA%\larp\data\7952987A\saves` (if present, non-empty, and
+///   different from the active save directory).
+/// - Legacy MiniVI v1 saves at `<active_data_dir>\00000000-0000-0000-0000-00007952987a` (if
+///   present and non-empty while `<active_data_dir>\7952987A\saves` is still empty).
+pub fn detect_migratable_save_sources(
+    runtime_home: &Path,
+    active_data_dir: &Path,
+) -> Vec<SaveMigrationSource> {
+    let mut out = Vec::new();
+    let active_v2_saves = v2_saves_slot_dir(active_data_dir);
+    let active_v2_key = normalized_path_key(&active_v2_saves);
+
+    // 1. LarpCity `%LOCALAPPDATA%\larp\data\7952987A\saves`
+    if let Some(larp_home) = larp_home_for_runtime_home(runtime_home) {
+        let larp_data = larp_home.join("data");
+        if let Some(larp_title) = find_child_dir_ci(&larp_data, "7952987A") {
+            if let Some(larp_saves) = find_child_dir_ci(&larp_title, "saves") {
+                if normalized_path_key(&larp_saves) != active_v2_key {
+                    let (files, _, _) = dir_stats_recursive(&larp_saves, SAVE_COPY_MAX_DEPTH);
+                    if files > 0 {
+                        out.push(SaveMigrationSource {
+                            kind: "larpcity".to_owned(),
+                            label: "LarpCity Saves (larp\\data\\7952987A\\saves)".to_owned(),
+                            path: larp_saves.to_string_lossy().into_owned(),
+                            file_count: files,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Legacy MiniVI v1 `<active_data_dir>\00000000-0000-0000-0000-00007952987a`
+    let v2_files = if active_v2_saves.is_dir() {
+        dir_stats_recursive(&active_v2_saves, SAVE_COPY_MAX_DEPTH).0
+    } else {
+        0
+    };
+    if v2_files == 0 {
+        let legacy_slot = legacy_v1_saves_slot_dir(active_data_dir);
+        if legacy_slot.is_dir() {
+            let (files, _, _) = dir_stats_recursive(&legacy_slot, SAVE_COPY_MAX_DEPTH);
+            if files > 0 {
+                out.push(SaveMigrationSource {
+                    kind: "legacy_v1".to_owned(),
+                    label: "Legacy MiniVI v1 Saves (00000000-0000-0000-0000-00007952987a)".to_owned(),
+                    path: legacy_slot.to_string_lossy().into_owned(),
+                    file_count: files,
+                });
+            }
+        }
+    }
+
+    out
+}
+
+/// Resolves the user's active local save storage folder (`<active_data_dir>/7952987A/saves` first,
+/// falling back to legacy `<active_data_dir>/00000000-...`, then `<active_data_dir>` if non-empty).
+fn resolve_existing_save_source(active_data_dir: &Path) -> Option<PathBuf> {
+    let v2_sub = v2_saves_slot_dir(active_data_dir);
+    if v2_sub.is_dir() && dir_stats_recursive(&v2_sub, SAVE_COPY_MAX_DEPTH).0 > 0 {
+        return Some(v2_sub);
+    }
+    let legacy_sub = legacy_v1_saves_slot_dir(active_data_dir);
+    if legacy_sub.is_dir() && dir_stats_recursive(&legacy_sub, SAVE_COPY_MAX_DEPTH).0 > 0 {
+        return Some(legacy_sub);
+    }
+    if active_data_dir.is_dir()
+        && dir_stats_recursive(active_data_dir, SAVE_COPY_MAX_DEPTH).0 > 0
+    {
         return Some(active_data_dir.to_path_buf());
     }
     None
 }
 
 /// Copies the user's own local save files from `active_data_dir` into a timestamped folder under
-/// `<runtime_home>/save-backups/<timestamp>-<slug>/00000000-0000-0000-0000-00007952987a/`.
+/// `<runtime_home>/save-backups/<timestamp>-<slug>/7952987A/saves/`.
 pub fn create_save_backup(
     runtime_home: &Path,
     active_data_dir: &Path,
@@ -1982,14 +2144,15 @@ pub fn create_save_backup(
         suffix += 1;
     }
 
-    let dst_slot = backup_root.join(DEFAULT_SAVE_STORAGE_SUBDIR);
-    let copied = copy_dir_recursive_no_symlinks(&src, &dst_slot, 6)?;
+    let dst_slot = v2_saves_slot_dir(&backup_root);
+    let copied = copy_dir_recursive_no_symlinks(&src, &dst_slot, SAVE_COPY_MAX_DEPTH)?;
     if copied == 0 {
         let _ = std::fs::remove_dir_all(&backup_root);
         anyhow::bail!("No local save files were copied from {}.", src.display());
     }
 
-    let (file_count, total_bytes, created_epoch_secs) = dir_stats_recursive(&backup_root, 6);
+    let (file_count, total_bytes, created_epoch_secs) =
+        dir_stats_recursive(&backup_root, SAVE_COPY_MAX_DEPTH);
     Ok(SaveBackupInfo {
         label: format_backup_label(&id),
         id,
@@ -2000,8 +2163,9 @@ pub fn create_save_backup(
     })
 }
 
-/// Restores a previously created local save backup into `<active_data_dir>/00000000-...`,
-/// automatically creating a `pre-restore` safety backup of current saves first if non-empty.
+/// Restores a previously created local save backup (supporting both v2 `7952987A/saves` and
+/// legacy v1 `00000000-...` backups) into `<active_data_dir>/7952987A/saves`, automatically
+/// creating a `pre-restore` safety backup of current saves first if non-empty.
 pub fn restore_save_backup(
     runtime_home: &Path,
     active_data_dir: &Path,
@@ -2015,14 +2179,17 @@ pub fn restore_save_backup(
         anyhow::bail!("Save backup '{backup_id}' was not found.");
     }
     let backup_src = {
-        let sub = backup_root.join(DEFAULT_SAVE_STORAGE_SUBDIR);
-        if sub.is_dir() {
-            sub
+        let v2_sub = v2_saves_slot_dir(&backup_root);
+        let legacy_sub = legacy_v1_saves_slot_dir(&backup_root);
+        if v2_sub.is_dir() {
+            v2_sub
+        } else if legacy_sub.is_dir() {
+            legacy_sub
         } else {
             backup_root.clone()
         }
     };
-    if dir_stats_recursive(&backup_src, 6).0 == 0 {
+    if dir_stats_recursive(&backup_src, SAVE_COPY_MAX_DEPTH).0 == 0 {
         anyhow::bail!("Save backup '{backup_id}' contains no files.");
     }
 
@@ -2032,19 +2199,19 @@ pub fn restore_save_backup(
         None
     };
 
-    let target_slot = active_data_dir.join(DEFAULT_SAVE_STORAGE_SUBDIR);
+    let target_slot = v2_saves_slot_dir(active_data_dir);
     if target_slot.is_dir() {
         std::fs::remove_dir_all(&target_slot)
             .with_context(|| format!("clearing {}", target_slot.display()))?;
     }
-    copy_dir_recursive_no_symlinks(&backup_src, &target_slot, 6)?;
+    copy_dir_recursive_no_symlinks(&backup_src, &target_slot, SAVE_COPY_MAX_DEPTH)?;
     Ok(safety_backup)
 }
 
-/// Imports a user-selected local save folder into `<active_data_dir>/00000000-...`.
-/// Accepts either the `00000000-0000-0000-0000-00007952987a` folder itself, a parent folder
-/// containing it, or a local folder of save files. Automatically creates a `pre-import` safety
-/// backup of current saves first if non-empty.
+/// Imports a user-selected local save folder into `<active_data_dir>/7952987A/saves`.
+/// Smartly normalizes whichever level the user picks (`data`, `7952987A`, `7952987A/saves`,
+/// an XUID folder like `0009000000000001`, or legacy `00000000-...`) without double-nesting.
+/// Automatically creates a `pre-import` safety backup of current saves first if non-empty.
 pub fn import_save_folder(
     runtime_home: &Path,
     active_data_dir: &Path,
@@ -2056,7 +2223,7 @@ pub fn import_save_folder(
     }
     if has_microsoft_game_config(source_dir) {
         anyhow::bail!(
-            "That looks like your Xbox/GDK game install folder, not a save folder. Select a local save folder (such as {DEFAULT_SAVE_STORAGE_SUBDIR}) instead."
+            "That looks like your Xbox/GDK game install folder, not a save folder. Select a local save folder (such as 7952987A\\saves) instead."
         );
     }
     if let Some(tdir) = title_dir {
@@ -2065,28 +2232,24 @@ pub fn import_save_folder(
         }
     }
 
-    let effective_src = {
-        let nested = source_dir.join(DEFAULT_SAVE_STORAGE_SUBDIR);
-        if nested.is_dir() {
-            nested
-        } else {
-            source_dir.to_path_buf()
-        }
-    };
+    let target_saves_slot = v2_saves_slot_dir(active_data_dir);
+    let (effective_src, target_slot) = normalize_import_save_source(source_dir, &target_saves_slot);
 
-    let target_slot = active_data_dir.join(DEFAULT_SAVE_STORAGE_SUBDIR);
     let src_key = normalized_path_key(&effective_src);
     let dst_key = normalized_path_key(&target_slot);
+    let slot_root_key = normalized_path_key(&target_saves_slot);
     if src_key == dst_key
         || src_key.starts_with(&format!("{dst_key}\\"))
         || dst_key.starts_with(&format!("{src_key}\\"))
+        || src_key == slot_root_key
+        || src_key.starts_with(&format!("{slot_root_key}\\"))
     {
         anyhow::bail!(
-            "Selected folder is already your active save storage directory — pick a different local folder to import."
+            "Selected folder is already inside your active save storage directory — pick a different local folder to import."
         );
     }
 
-    if dir_stats_recursive(&effective_src, 6).0 == 0 {
+    if dir_stats_recursive(&effective_src, SAVE_COPY_MAX_DEPTH).0 == 0 {
         anyhow::bail!(
             "Selected folder ({}) contains no save files to import.",
             effective_src.display()
@@ -2103,7 +2266,7 @@ pub fn import_save_folder(
         std::fs::remove_dir_all(&target_slot)
             .with_context(|| format!("clearing {}", target_slot.display()))?;
     }
-    let copied = copy_dir_recursive_no_symlinks(&effective_src, &target_slot, 6)?;
+    let copied = copy_dir_recursive_no_symlinks(&effective_src, &target_slot, SAVE_COPY_MAX_DEPTH)?;
     Ok((copied, safety_backup))
 }
 
@@ -3938,6 +4101,70 @@ mod tests {
         // 5. Deleting backup removes only that folder
         delete_save_backup(&home, &b1.id).unwrap();
         assert!(!Path::new(&b1.path).exists());
+    }
+
+    #[test]
+    fn v2_deep_xgamesave_tree_backup_restore_and_normalized_import_have_zero_double_nesting() {
+        let dir = tempfile::tempdir().unwrap();
+        let victory_home = dir.path().join("victory");
+        let active_data = victory_home.join("data");
+        let larp_data = dir.path().join("larp").join("data");
+
+        // Build realistic 6-level LarpCity / MiniXS v2.1 XGameSave tree:
+        // larp/data/7952987A/saves/0009000000000001/<scid>/<container>/sub/save.blob
+        let larp_saves = v2_saves_slot_dir(&larp_data);
+        let deep_blob_dir = larp_saves
+            .join("0009000000000001")
+            .join("00000000-0000-0000-0000-00007952987a")
+            .join("container_slot_0")
+            .join("nested_meta");
+        std::fs::create_dir_all(&deep_blob_dir).unwrap();
+        std::fs::write(deep_blob_dir.join("blob.bin"), b"deep-xgamesave-v2").unwrap();
+
+        // 1. LarpCity migration source is detected automatically
+        let sources = detect_migratable_save_sources(&victory_home, &active_data);
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].kind, "larpcity");
+        assert_eq!(sources[0].file_count, 1);
+
+        // 2. Test importing from ALL 4 picker levels (data, 7952987A, 7952987A/saves, 0009000000000001)
+        let expected_blob = v2_saves_slot_dir(&active_data)
+            .join("0009000000000001")
+            .join("00000000-0000-0000-0000-00007952987a")
+            .join("container_slot_0")
+            .join("nested_meta")
+            .join("blob.bin");
+        let picker_levels = [
+            larp_data.clone(),
+            larp_data.join("7952987A"),
+            larp_saves.clone(),
+            larp_saves.join("0009000000000001"),
+        ];
+        for src in picker_levels {
+            if active_data.exists() {
+                std::fs::remove_dir_all(&active_data).unwrap();
+            }
+            let (copied, _) = import_save_folder(&victory_home, &active_data, &src, None).unwrap();
+            assert_eq!(copied, 1);
+            assert_eq!(
+                std::fs::read(&expected_blob).unwrap(),
+                b"deep-xgamesave-v2",
+                "imported from {} should land cleanly without double-nesting",
+                src.display()
+            );
+            assert!(
+                !v2_saves_slot_dir(&active_data).join("saves").exists(),
+                "must never double-nest saves/saves when importing from {}",
+                src.display()
+            );
+        }
+
+        // 3. Backup & Restore roundtrip on the 6-level deep v2 tree
+        let b = create_save_backup(&victory_home, &active_data, Some("v2-deep")).unwrap();
+        assert_eq!(b.file_count, 1);
+        std::fs::write(&expected_blob, b"modified-after-backup").unwrap();
+        restore_save_backup(&victory_home, &active_data, &b.id).unwrap();
+        assert_eq!(std::fs::read(&expected_blob).unwrap(), b"deep-xgamesave-v2");
     }
 
     #[test]

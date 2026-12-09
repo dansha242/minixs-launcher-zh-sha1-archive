@@ -86,6 +86,13 @@ export interface SaveBackupInfo {
   total_bytes: number;
 }
 
+export interface SaveMigrationSource {
+  kind: "larpcity" | "legacy_v1" | string;
+  label: string;
+  path: string;
+  file_count: number;
+}
+
 export interface ModEntry {
   id: string;
   file_name: string;
@@ -208,6 +215,7 @@ export interface PreflightReport {
   is_v2_build?: boolean;
   xess_fg_installed?: boolean;
   xess_fg_expected_dir?: string | null;
+  pc_host_upscaler_installed?: boolean;
   items: PreflightItem[];
   mod_proxy_dlls: string[];
 }
@@ -448,6 +456,7 @@ export interface BootstrapState {
   legacy_cache_dir?: string | null;
   default_data_dir: string;
   save_folders: SaveFolderInfo[];
+  migratable_save_sources?: SaveMigrationSource[];
   pipeline_sync_status?: PipelineSyncStatus;
   launcher_version: string;
   platform: "windows" | "linux" | string;
