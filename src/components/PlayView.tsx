@@ -275,6 +275,7 @@ export function PlayView({
   const [versionPickerOpen, setVersionPickerOpen] = useState(false);
   const [dismissedV2Notice, setDismissedV2Notice] = useState(false);
   const [dismissedTesterPill, setDismissedTesterPill] = useState(false);
+  const [dismissedStatusKey, setDismissedStatusKey] = useState<string | null>(null);
   const [dismissedColdNoticeFor, setDismissedColdNoticeFor] = useState<string | null>(null);
   const [dontShowColdForVersion, setDontShowColdForVersion] = useState(false);
   const [dismissedCommitWarn, setDismissedCommitWarn] = useState(false);
@@ -415,6 +416,9 @@ export function PlayView({
 
   const latestCommit = commits[0] ?? null;
   const st = statusMeta(processStatus, preflight.ready_to_play);
+  const statusKey = `${processStatus.phase}:${processStatus.exit_code ?? ""}:${st.label}`;
+  const isErrorStatus = processStatus.phase === "exited_with_error";
+  const showStatusPill = dismissedStatusKey !== statusKey;
 
   const handleSwitchToRecommended = () => {
     if (!recommendedRelease) return;
@@ -511,6 +515,271 @@ export function PlayView({
       ) ?? null
     : null;
 
+  const remoteTopAdvisory =
+    advisories?.global_banner?.placement === "top" &&
+    (advisories.global_banner.title?.trim() || advisories.global_banner.message?.trim())
+      ? advisories.global_banner
+      : null;
+  const remoteTopColor: BannerColor = remoteTopAdvisory
+    ? resolveBannerColor(remoteTopAdvisory.color, remoteTopAdvisory.severity, "purple")
+    : "purple";
+  const isEmergencyTopAdvisory =
+    remoteTopAdvisory != null && (remoteTopColor === "red" || remoteTopColor === "amber");
+
+  const renderPortWatchOrTopCard = () => {
+    if (dismissedV2Notice) return null;
+    const remoteTop = remoteTopAdvisory;
+    const bannerColor: BannerColor = remoteTop
+      ? resolveBannerColor(remoteTop.color, remoteTop.severity, "purple")
+      : "purple";
+    const bannerSize: BannerSize = remoteTop
+      ? resolveBannerSize(remoteTop.size, remoteTop.severity, "normal")
+      : "normal";
+    const isAlertVisual = bannerColor === "red" || bannerColor === "amber";
+
+    const heroBadge =
+      remoteTop?.badge?.trim() ||
+      (remoteTop
+        ? bannerColor === "red"
+          ? "MINIXS · CRITICAL ADVISORY"
+          : "MINIXS · ANNOUNCEMENT"
+        : "PORTWATCH LAB · HELP BENCHMARK MINIXS");
+    const heroHeadline = remoteTop
+      ? remoteTop.title?.trim() || remoteTop.message.trim()
+      : "MiniXS v2.0.0 is live! Help us climb the PortWatch leaderboard.";
+    const heroSubtitle = remoteTop
+      ? remoteTop.title?.trim()
+        ? remoteTop.message?.trim() || null
+        : null
+      : "Run a 1+ minute Lab Run and submit your results for MiniXS on PortWatch Lab so players can see real FPS, RAM & VRAM numbers on your GPU.";
+
+    const rawCtaUrl = remoteTop ? remoteTop.cta_url?.trim() || "" : PORTWATCH_LAB_URL;
+    const heroCtaUrl =
+      rawCtaUrl.startsWith("https://") || rawCtaUrl.startsWith("http://") ? rawCtaUrl : null;
+    const heroCtaLabel = remoteTop
+      ? remoteTop.cta_label?.trim() || (heroCtaUrl ? "Learn More" : null)
+      : "Open PortWatch Lab";
+
+    const heroSecondaryTab: NavTab | null = remoteTop
+      ? resolveNavTab(remoteTop.secondary_tab)
+      : "lab";
+    const heroSecondaryLabel = heroSecondaryTab
+      ? remoteTop?.secondary_label?.trim() || defaultSecondaryTabLabel(heroSecondaryTab)
+      : null;
+
+    const badgeIcon = isAlertVisual ? (
+      <AlertTriangle size={bannerSize === "hero" ? 14 : 13} strokeWidth={2.2} />
+    ) : remoteTop ? (
+      <Sparkles size={13} strokeWidth={2.1} />
+    ) : (
+      <FlaskConical size={13} strokeWidth={2.1} />
+    );
+
+    const actionsEl = (heroCtaUrl || heroSecondaryTab) && (
+      <div className="v2-hero-actions">
+        {heroCtaUrl && heroCtaLabel && (
+          <button
+            type="button"
+            className="btn btn-primary v2-hero-cta-primary"
+            onClick={() => onOpenExternalUrl(heroCtaUrl)}
+          >
+            <ExternalLink size={bannerSize === "compact" ? 12 : 14} strokeWidth={2} />
+            <span>{heroCtaLabel}</span>
+          </button>
+        )}
+        {heroSecondaryTab && heroSecondaryLabel && (
+          <button
+            type="button"
+            className="btn v2-hero-cta-secondary"
+            onClick={() => onNavigate(heroSecondaryTab)}
+          >
+            <FlaskConical size={bannerSize === "compact" ? 12 : 13} strokeWidth={1.9} />
+            <span>{heroSecondaryLabel}</span>
+          </button>
+        )}
+      </div>
+    );
+
+    return (
+      <section
+        className={`v2-hero-card banner-color-${bannerColor} banner-size-${bannerSize}`}
+        role={bannerColor === "red" ? "alert" : "region"}
+        aria-label={heroHeadline}
+      >
+        <button
+          type="button"
+          className="icon-btn v2-hero-dismiss"
+          onClick={() => setDismissedV2Notice(true)}
+          title="Dismiss banner"
+          aria-label="Dismiss announcement banner"
+        >
+          <X size={bannerSize === "compact" ? 13 : 15} />
+        </button>
+        <div className="v2-hero-body">
+          {bannerSize === "compact" ? (
+            <>
+              <div className="v2-hero-compact-copy">
+                <span className="v2-hero-badge mono">
+                  {badgeIcon}
+                  <span>{heroBadge}</span>
+                </span>
+                <strong className="v2-hero-headline">{heroHeadline}</strong>
+                {heroSubtitle && <span className="v2-hero-subtitle">{heroSubtitle}</span>}
+              </div>
+              {actionsEl}
+            </>
+          ) : (
+            <>
+              <span className="v2-hero-badge mono">
+                {badgeIcon}
+                <span>{heroBadge}</span>
+              </span>
+              <h2
+                className="v2-hero-headline"
+                style={
+                  bannerSize === "hero" && isAlertVisual
+                    ? { display: "inline-flex", alignItems: "center", gap: 9 }
+                    : undefined
+                }
+              >
+                {bannerSize === "hero" && isAlertVisual && (
+                  <AlertTriangle
+                    size={22}
+                    strokeWidth={2.3}
+                    style={{
+                      color: bannerColor === "red" ? "#f87171" : "#fbbf24",
+                      flexShrink: 0,
+                    }}
+                  />
+                )}
+                <span>{heroHeadline}</span>
+              </h2>
+              {heroSubtitle && <p className="v2-hero-subtitle">{heroSubtitle}</p>}
+              {actionsEl}
+            </>
+          )}
+        </div>
+      </section>
+    );
+  };
+
+  const renderInlineGlobalAdvisoryCard = () => {
+    if (!advisories?.global_banner?.message || advisories.global_banner.placement === "top") {
+      return null;
+    }
+    const gb = advisories.global_banner;
+    const inlineColor = resolveBannerColor(gb.color, gb.severity, "blue");
+    const inlineSize = resolveBannerSize(gb.size, gb.severity, "normal");
+    const rawUrl = gb.cta_url?.trim() || "";
+    const ctaUrl = rawUrl.startsWith("https://") || rawUrl.startsWith("http://") ? rawUrl : null;
+    const ctaLabel = gb.cta_label?.trim() || (ctaUrl ? "Learn More" : null);
+    const secTab = resolveNavTab(gb.secondary_tab);
+    const secLabel = secTab ? gb.secondary_label?.trim() || defaultSecondaryTabLabel(secTab) : null;
+
+    return (
+      <section
+        className={`v2-hero-card banner-color-${inlineColor} banner-size-${inlineSize}`}
+        role={inlineColor === "red" ? "alert" : "status"}
+      >
+        <div className="v2-hero-body" style={{ paddingRight: 0 }}>
+          {inlineSize === "compact" ? (
+            <>
+              <div className="v2-hero-compact-copy">
+                {gb.badge?.trim() && <span className="v2-hero-badge mono">{gb.badge.trim()}</span>}
+                {gb.title?.trim() && <strong className="v2-hero-headline">{gb.title.trim()}</strong>}
+                <span className="v2-hero-subtitle">{gb.message}</span>
+              </div>
+              {(ctaUrl || secTab) && (
+                <div className="v2-hero-actions">
+                  {ctaUrl && ctaLabel && (
+                    <button
+                      type="button"
+                      className="btn btn-primary v2-hero-cta-primary"
+                      onClick={() => onOpenExternalUrl(ctaUrl)}
+                    >
+                      <ExternalLink size={12} strokeWidth={2} />
+                      <span>{ctaLabel}</span>
+                    </button>
+                  )}
+                  {secTab && secLabel && (
+                    <button
+                      type="button"
+                      className="btn v2-hero-cta-secondary"
+                      onClick={() => onNavigate(secTab)}
+                    >
+                      <span>{secLabel}</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              {gb.badge?.trim() && (
+                <span className="v2-hero-badge mono">
+                  {(inlineColor === "red" || inlineColor === "amber") && (
+                    <AlertTriangle size={13} strokeWidth={2.2} />
+                  )}
+                  <span>{gb.badge.trim()}</span>
+                </span>
+              )}
+              {gb.title?.trim() && (
+                <h3
+                  className="v2-hero-headline"
+                  style={
+                    inlineSize === "hero" && (inlineColor === "red" || inlineColor === "amber")
+                      ? { display: "inline-flex", alignItems: "center", gap: 8 }
+                      : undefined
+                  }
+                >
+                  {inlineSize === "hero" && (inlineColor === "red" || inlineColor === "amber") && (
+                    <AlertTriangle
+                      size={20}
+                      strokeWidth={2.3}
+                      style={{
+                        color: inlineColor === "red" ? "#f87171" : "#fbbf24",
+                        flexShrink: 0,
+                      }}
+                    />
+                  )}
+                  <span>{gb.title.trim()}</span>
+                </h3>
+              )}
+              <p className="v2-hero-subtitle">{gb.message}</p>
+              {(ctaUrl || secTab) && (
+                <div className="v2-hero-actions">
+                  {ctaUrl && ctaLabel && (
+                    <button
+                      type="button"
+                      className="btn btn-primary v2-hero-cta-primary"
+                      onClick={() => onOpenExternalUrl(ctaUrl)}
+                    >
+                      <ExternalLink size={14} strokeWidth={2} />
+                      <span>{ctaLabel}</span>
+                    </button>
+                  )}
+                  {secTab && secLabel && (
+                    <button
+                      type="button"
+                      className="btn v2-hero-cta-secondary"
+                      onClick={() => onNavigate(secTab)}
+                    >
+                      <span>{secLabel}</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </section>
+    );
+  };
+
+  const hasStackedAnnouncements =
+    (!isEmergencyTopAdvisory && !dismissedV2Notice) ||
+    Boolean(advisories?.global_banner?.message && advisories.global_banner.placement !== "top");
+
   return (
     <>
       {gpuLacksMeshShaders && (
@@ -566,19 +835,8 @@ export function PlayView({
             aria-label="Updates available"
             style={{ display: "flex", flexDirection: "column", gap: 12 }}
           >
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-              <span
-                className="mono"
-                style={{
-                  fontSize: 10.5,
-                  fontWeight: 700,
-                  letterSpacing: "0.06em",
-                  textTransform: "uppercase",
-                  color: "var(--accent)",
-                }}
-              >
-                Updates Available
-              </span>
+            <div className="update-banner-eyebrow-row">
+              <span className="update-banner-eyebrow mono">Updates Available</span>
             </div>
 
             {miniViUpdateRelease && activeBuild && (
@@ -666,7 +924,7 @@ export function PlayView({
             )}
 
             {miniViUpdateRelease && activeBuild && launcherUpdate?.update_available && (
-              <div style={{ height: 1, background: "var(--border)" }} />
+              <div className="update-banner-divider" />
             )}
 
             {launcherUpdate?.update_available && (
@@ -840,149 +1098,10 @@ export function PlayView({
         </div>
       )}
 
-      {/* Top Hero Banner — remotely overridable via advisories.json (`placement: "top"`, `size`, `color`) */}
-      {!dismissedV2Notice && (() => {
-        const remoteTop =
-          advisories?.global_banner?.placement === "top" &&
-          (advisories.global_banner.title?.trim() || advisories.global_banner.message?.trim())
-            ? advisories.global_banner
-            : null;
-
-        const bannerColor: BannerColor = remoteTop
-          ? resolveBannerColor(remoteTop.color, remoteTop.severity, "purple")
-          : "purple";
-        const bannerSize: BannerSize = remoteTop
-          ? resolveBannerSize(remoteTop.size, remoteTop.severity, "normal")
-          : "normal";
-        const isAlertVisual = bannerColor === "red" || bannerColor === "amber";
-
-        const heroBadge =
-          remoteTop?.badge?.trim() ||
-          (remoteTop
-            ? bannerColor === "red"
-              ? "MINIXS · CRITICAL ADVISORY"
-              : "MINIXS · ANNOUNCEMENT"
-            : "PORTWATCH LAB · HELP BENCHMARK MINIXS");
-        const heroHeadline = remoteTop
-          ? remoteTop.title?.trim() || remoteTop.message.trim()
-          : "MiniXS v2.0.0 is live! Help us climb the PortWatch leaderboard.";
-        const heroSubtitle = remoteTop
-          ? remoteTop.title?.trim()
-            ? remoteTop.message?.trim() || null
-            : null
-          : "Run a 1+ minute Lab Run and submit your results for MiniXS on PortWatch Lab so players can see real FPS, RAM & VRAM numbers on your GPU.";
-
-        const rawCtaUrl = remoteTop ? remoteTop.cta_url?.trim() || "" : PORTWATCH_LAB_URL;
-        const heroCtaUrl =
-          rawCtaUrl.startsWith("https://") || rawCtaUrl.startsWith("http://") ? rawCtaUrl : null;
-        const heroCtaLabel = remoteTop
-          ? remoteTop.cta_label?.trim() || (heroCtaUrl ? "Learn More" : null)
-          : "Open PortWatch Lab";
-
-        const heroSecondaryTab: NavTab | null = remoteTop
-          ? resolveNavTab(remoteTop.secondary_tab)
-          : "lab";
-        const heroSecondaryLabel = heroSecondaryTab
-          ? (remoteTop?.secondary_label?.trim() || defaultSecondaryTabLabel(heroSecondaryTab))
-          : null;
-
-        const badgeIcon = isAlertVisual ? (
-          <AlertTriangle size={bannerSize === "hero" ? 14 : 13} strokeWidth={2.2} />
-        ) : remoteTop ? (
-          <Sparkles size={13} strokeWidth={2.1} />
-        ) : (
-          <FlaskConical size={13} strokeWidth={2.1} />
-        );
-
-        const actionsEl = (heroCtaUrl || heroSecondaryTab) && (
-          <div className="v2-hero-actions">
-            {heroCtaUrl && heroCtaLabel && (
-              <button
-                type="button"
-                className="btn btn-primary v2-hero-cta-primary"
-                onClick={() => onOpenExternalUrl(heroCtaUrl)}
-              >
-                <ExternalLink size={bannerSize === "compact" ? 12 : 14} strokeWidth={2} />
-                <span>{heroCtaLabel}</span>
-              </button>
-            )}
-            {heroSecondaryTab && heroSecondaryLabel && (
-              <button
-                type="button"
-                className="btn v2-hero-cta-secondary"
-                onClick={() => onNavigate(heroSecondaryTab)}
-              >
-                <FlaskConical size={bannerSize === "compact" ? 12 : 13} strokeWidth={1.9} />
-                <span>{heroSecondaryLabel}</span>
-              </button>
-            )}
-          </div>
-        );
-
-        return (
-          <div className="v2-dev-notice-wrap">
-            <section
-              className={`v2-hero-card banner-color-${bannerColor} banner-size-${bannerSize}`}
-              role={bannerColor === "red" ? "alert" : "region"}
-              aria-label={heroHeadline}
-            >
-              <button
-                type="button"
-                className="icon-btn v2-hero-dismiss"
-                onClick={() => setDismissedV2Notice(true)}
-                title="Dismiss banner"
-                aria-label="Dismiss top hero banner"
-              >
-                <X size={bannerSize === "compact" ? 13 : 15} />
-              </button>
-              <div className="v2-hero-body">
-                {bannerSize === "compact" ? (
-                  <>
-                    <div className="v2-hero-compact-copy">
-                      <span className="v2-hero-badge mono">
-                        {badgeIcon}
-                        <span>{heroBadge}</span>
-                      </span>
-                      <strong className="v2-hero-headline">{heroHeadline}</strong>
-                      {heroSubtitle && <span className="v2-hero-subtitle">{heroSubtitle}</span>}
-                    </div>
-                    {actionsEl}
-                  </>
-                ) : (
-                  <>
-                    <span className="v2-hero-badge mono">
-                      {badgeIcon}
-                      <span>{heroBadge}</span>
-                    </span>
-                    <h2
-                      className="v2-hero-headline"
-                      style={
-                        bannerSize === "hero" && isAlertVisual
-                          ? { display: "inline-flex", alignItems: "center", gap: 9 }
-                          : undefined
-                      }
-                    >
-                      {bannerSize === "hero" && isAlertVisual && (
-                        <AlertTriangle
-                          size={22}
-                          strokeWidth={2.3}
-                          style={{
-                            color: bannerColor === "red" ? "#f87171" : "#fbbf24",
-                            flexShrink: 0,
-                          }}
-                        />
-                      )}
-                      <span>{heroHeadline}</span>
-                    </h2>
-                    {heroSubtitle && <p className="v2-hero-subtitle">{heroSubtitle}</p>}
-                    {actionsEl}
-                  </>
-                )}
-              </div>
-            </section>
-          </div>
-        );
-      })()}
+      {/* Only emergency red/amber remote top advisories appear above the Play hero */}
+      {isEmergencyTopAdvisory && !dismissedV2Notice && (
+        <div className="v2-dev-notice-wrap">{renderPortWatchOrTopCard()}</div>
+      )}
 
       {/* Editorial Full-Bleed Launcher Cover */}
       <section className="play-cover">
@@ -1004,47 +1123,31 @@ export function PlayView({
           />
         </svg>
 
-        <div className="cover-top">
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <span className="cover-tag">
-              <span className={`dot ${st.dot}`} />
-              <span>{st.label}</span>
+        {suppressPrereleaseWarning && isActiveTestPrerelease && !dismissedTesterPill && (
+          <div className="cover-top">
+            <span className="lab-badge accent" style={{ gap: 5 }}>
+              <span>Tester Preview Build</span>
+              <button
+                type="button"
+                onClick={() => setDismissedTesterPill(true)}
+                title="Dismiss pill"
+                aria-label="Dismiss Tester Preview Build pill"
+                style={{
+                  background: "none",
+                  border: "none",
+                  color: "inherit",
+                  padding: 0,
+                  cursor: "pointer",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  opacity: 0.8,
+                }}
+              >
+                <X size={10} />
+              </button>
             </span>
-            {suppressPrereleaseWarning && isActiveTestPrerelease && !dismissedTesterPill && (
-              <span className="lab-badge accent" style={{ gap: 5 }}>
-                <span>Tester Preview Build</span>
-                <button
-                  type="button"
-                  onClick={() => setDismissedTesterPill(true)}
-                  title="Dismiss pill"
-                  aria-label="Dismiss Tester Preview Build pill"
-                  style={{
-                    background: "none",
-                    border: "none",
-                    color: "inherit",
-                    padding: 0,
-                    cursor: "pointer",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    opacity: 0.8,
-                  }}
-                >
-                  <X size={10} />
-                </button>
-              </span>
-            )}
           </div>
-          <button
-            type="button"
-            className="whats-new-top-btn"
-            onClick={() => onOpenWhatsNew()}
-            title="Plain-English highlights for the Launcher and latest MiniXS build"
-          >
-            <Sparkles size={12} strokeWidth={1.75} />
-            <span>What&apos;s New</span>
-            {hasUnreadWhatsNew && <span className="whats-new-dot" aria-label="Unread updates" />}
-          </button>
-        </div>
+        )}
 
         <div className="cover-hero">
           <div>
@@ -1074,6 +1177,44 @@ export function PlayView({
 
       {/* Docked Launch Bar */}
       <section className="launch-dock">
+        {showStatusPill && (
+          <div className="launch-status-row" role="status">
+            <span className="launch-status-prefix">Status:</span>
+            <div
+              className={`launch-status-pill ${
+                isErrorStatus ? "is-err" : st.dot ? `is-${st.dot}` : "is-ok"
+              }`}
+            >
+              {isErrorStatus ? (
+                <button
+                  type="button"
+                  className="launch-status-main clickable"
+                  onClick={() => onNavigate("logs")}
+                  title="Click to inspect Console & Logs and MiniXS Doctor summary"
+                >
+                  <span className={`dot ${st.dot}`} />
+                  <span>{st.label}</span>
+                  <span className="launch-status-link-hint">Open Logs &rarr;</span>
+                </button>
+              ) : (
+                <span className="launch-status-main">
+                  <span className={`dot ${st.dot}`} />
+                  <span>{st.label}</span>
+                </span>
+              )}
+              <button
+                type="button"
+                className="launch-status-dismiss"
+                onClick={() => setDismissedStatusKey(statusKey)}
+                title="Dismiss status"
+                aria-label="Dismiss status notification"
+              >
+                <X size={11} />
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className="launch-dock-controls">
           {isBusy ? (
             <>
@@ -1167,42 +1308,54 @@ export function PlayView({
             </button>
           )}
 
-          <select
-            aria-label="Active build"
-            className="select mono"
-            style={{ minWidth: 190 }}
-            value={config.active_build_id ?? ""}
-            onChange={(e) => {
-              if (e.target.value === "__download_another__") {
-                setPaneMode("releases");
-                setVersionPickerOpen(true);
-                window.requestAnimationFrame(() => {
-                  releasesPaneRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-                });
-                return;
+          <div className="build-version-group">
+            <select
+              aria-label="Active build"
+              className="select mono build-version-select"
+              value={config.active_build_id ?? ""}
+              onChange={(e) => {
+                if (e.target.value === "__download_another__") {
+                  setPaneMode("releases");
+                  setVersionPickerOpen(true);
+                  window.requestAnimationFrame(() => {
+                    releasesPaneRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+                  });
+                  return;
+                }
+                if (e.target.value) {
+                  onSelectBuild(e.target.value);
+                }
+              }}
+              disabled={isBusy}
+              title={
+                isBusy
+                  ? "Stop the running game or task before switching MiniXS builds"
+                  : "Switch installed MiniXS build or choose '+ Download another build...'"
               }
-              if (e.target.value) {
-                onSelectBuild(e.target.value);
-              }
-            }}
-            disabled={isBusy}
-            title={
-              isBusy
-                ? "Stop the running game or task before switching MiniXS builds"
-                : "Switch installed MiniXS build or choose '+ Download another build...'"
-            }
-          >
-            {config.builds.length === 0 ? (
-              <option value="">No build selected</option>
-            ) : (
-              config.builds.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.source === "github" ? b.version : b.name}
-                </option>
-              ))
-            )}
-            <option value="__download_another__">+ Download another build...</option>
-          </select>
+            >
+              {config.builds.length === 0 ? (
+                <option value="">No build selected</option>
+              ) : (
+                config.builds.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.source === "github" ? b.version : b.name}
+                  </option>
+                ))
+              )}
+              <option value="__download_another__">+ Download another build...</option>
+            </select>
+            <span className="build-version-divider" aria-hidden="true" />
+            <button
+              type="button"
+              className="build-whats-new-btn"
+              onClick={() => onOpenWhatsNew()}
+              title="Plain-English highlights for the Launcher and latest MiniXS build"
+            >
+              <Sparkles size={12} strokeWidth={1.75} />
+              <span>What&apos;s New</span>
+              {hasUnreadWhatsNew && <span className="whats-new-dot" aria-label="Unread updates" />}
+            </button>
+          </div>
 
           <select
             aria-label="Launch profile"
@@ -1272,7 +1425,7 @@ export function PlayView({
               Finish Setup
             </button>
           )}
-          {processStatus.phase === "exited_with_error" && (
+          {isErrorStatus && !showStatusPill && (
             <button type="button" className="btn" onClick={() => onNavigate("logs")}>
               Inspect Crash Log
             </button>
@@ -1649,117 +1802,13 @@ export function PlayView({
         </div>
       )}
 
-      {advisories?.global_banner?.message && advisories.global_banner.placement !== "top" && (() => {
-        const gb = advisories.global_banner;
-        const inlineColor = resolveBannerColor(gb.color, gb.severity, "blue");
-        const inlineSize = resolveBannerSize(gb.size, gb.severity, "normal");
-        const rawUrl = gb.cta_url?.trim() || "";
-        const ctaUrl = rawUrl.startsWith("https://") || rawUrl.startsWith("http://") ? rawUrl : null;
-        const ctaLabel = gb.cta_label?.trim() || (ctaUrl ? "Learn More" : null);
-        const secTab = resolveNavTab(gb.secondary_tab);
-        const secLabel = secTab ? (gb.secondary_label?.trim() || defaultSecondaryTabLabel(secTab)) : null;
-
-        return (
-          <div style={{ padding: "10px 24px 0" }}>
-            <section
-              className={`v2-hero-card banner-color-${inlineColor} banner-size-${inlineSize}`}
-              role={inlineColor === "red" ? "alert" : "status"}
-            >
-              <div className="v2-hero-body" style={{ paddingRight: 0 }}>
-                {inlineSize === "compact" ? (
-                  <>
-                    <div className="v2-hero-compact-copy">
-                      {gb.badge?.trim() && <span className="v2-hero-badge mono">{gb.badge.trim()}</span>}
-                      {gb.title?.trim() && <strong className="v2-hero-headline">{gb.title.trim()}</strong>}
-                      <span className="v2-hero-subtitle">{gb.message}</span>
-                    </div>
-                    {(ctaUrl || secTab) && (
-                      <div className="v2-hero-actions">
-                        {ctaUrl && ctaLabel && (
-                          <button
-                            type="button"
-                            className="btn btn-primary v2-hero-cta-primary"
-                            onClick={() => onOpenExternalUrl(ctaUrl)}
-                          >
-                            <ExternalLink size={12} strokeWidth={2} />
-                            <span>{ctaLabel}</span>
-                          </button>
-                        )}
-                        {secTab && secLabel && (
-                          <button
-                            type="button"
-                            className="btn v2-hero-cta-secondary"
-                            onClick={() => onNavigate(secTab)}
-                          >
-                            <span>{secLabel}</span>
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </>
-                ) : (
-                  <>
-                    {gb.badge?.trim() && (
-                      <span className="v2-hero-badge mono">
-                        {(inlineColor === "red" || inlineColor === "amber") && (
-                          <AlertTriangle size={13} strokeWidth={2.2} />
-                        )}
-                        <span>{gb.badge.trim()}</span>
-                      </span>
-                    )}
-                    {gb.title?.trim() && (
-                      <h3
-                        className="v2-hero-headline"
-                        style={
-                          inlineSize === "hero" && (inlineColor === "red" || inlineColor === "amber")
-                            ? { display: "inline-flex", alignItems: "center", gap: 8 }
-                            : undefined
-                        }
-                      >
-                        {inlineSize === "hero" && (inlineColor === "red" || inlineColor === "amber") && (
-                          <AlertTriangle
-                            size={20}
-                            strokeWidth={2.3}
-                            style={{
-                              color: inlineColor === "red" ? "#f87171" : "#fbbf24",
-                              flexShrink: 0,
-                            }}
-                          />
-                        )}
-                        <span>{gb.title.trim()}</span>
-                      </h3>
-                    )}
-                    <p className="v2-hero-subtitle">{gb.message}</p>
-                    {(ctaUrl || secTab) && (
-                      <div className="v2-hero-actions">
-                        {ctaUrl && ctaLabel && (
-                          <button
-                            type="button"
-                            className="btn btn-primary v2-hero-cta-primary"
-                            onClick={() => onOpenExternalUrl(ctaUrl)}
-                          >
-                            <ExternalLink size={14} strokeWidth={2} />
-                            <span>{ctaLabel}</span>
-                          </button>
-                        )}
-                        {secTab && secLabel && (
-                          <button
-                            type="button"
-                            className="btn v2-hero-cta-secondary"
-                            onClick={() => onNavigate(secTab)}
-                          >
-                            <span>{secLabel}</span>
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </>
-                )}
-              </div>
-            </section>
-          </div>
-        );
-      })()}
+      {/* Unified Community & Announcement Cards Stack (below Play hero & launch controls) */}
+      {hasStackedAnnouncements && (
+        <div className="play-announcements-stack">
+          {!isEmergencyTopAdvisory && renderPortWatchOrTopCard()}
+          {renderInlineGlobalAdvisoryCard()}
+        </div>
+      )}
 
       {launcherSelfWarning && (
         <div style={{ padding: "10px 24px 0" }}>
@@ -1855,10 +1904,172 @@ export function PlayView({
         </div>
       )}
 
-      {/* Split Lower Workspace: Releases/Source (Left) + Preflight & Local Builds (Right) */}
-      <div className="play-split">
-        {/* Left Pane: Unified Updates (MiniXS Builds + Launcher Updater) & Source Builder */}
-        <section className="play-pane" ref={releasesPaneRef}>
+      {/* Lower Workspace: Compact Setup | Saved Builds Strip Above Full-Width Updates & Builds */}
+      <div className="play-lower">
+        {/* Compact 2-Column Environment Strip: Setup (Left) | Saved Builds (Right) */}
+        <div className={`play-env-strip${config.builds.length === 0 ? " single" : ""}`}>
+          <section className="play-env-cell">
+            <div className="pane-head">
+              <h2 className="pane-title">Setup</h2>
+              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                {preflight.ready_to_play && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    onClick={() => setPreflightExpanded((v) => !v)}
+                  >
+                    {preflightExpanded ? "Hide" : "Details"}
+                  </button>
+                )}
+                <button type="button" className="btn btn-ghost" onClick={() => onNavigate("setup")}>
+                  Manage
+                </button>
+              </div>
+            </div>
+
+            {preflight.ready_to_play && !preflightExpanded ? (
+              <div className="preflight-compact-ok">
+                <span className="dot ok" />
+                <span>All required components ready</span>
+              </div>
+            ) : (
+              <div className="flat-list">
+                {(preflight.ready_to_play ? preflight.items : preflightIssues).map((item) => {
+                  const dot =
+                    item.status === "ok"
+                      ? "ok"
+                      : item.status === "missing" || item.status === "corrupt"
+                      ? "err"
+                      : item.status === "warning"
+                      ? "warn"
+                      : "";
+                  return (
+                    <div key={item.id} className="flat-row">
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                        <span className={`dot ${dot}`} />
+                        <span className="flat-row-title">{item.label}</span>
+                      </div>
+                      <span
+                        style={{
+                          fontSize: 12,
+                          color:
+                            item.status === "missing" || item.status === "corrupt"
+                              ? "var(--err)"
+                              : "var(--text-secondary)",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {item.status === "ok"
+                          ? "Ready"
+                          : item.status === "optional"
+                          ? "Optional"
+                          : item.status === "warning"
+                          ? "Recommended"
+                          : item.status === "corrupt"
+                          ? "Corrupt"
+                          : "Missing"}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {!preflight.title_dir_valid && (
+              <div className="play-missing-game-note">
+                <p>
+                  Select the root folder containing your Xbox/GDK game files (with{" "}
+                  <span className="mono">MicrosoftGame.config</span> and intact{" "}
+                  <span className="mono">data\</span> subfolder) &mdash; NOT{" "}
+                  <span className="mono">MiniXS.exe</span> or this launcher. MiniXS builds are
+                  downloaded and managed automatically on the Play screen.
+                </p>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ height: 26, padding: "0 10px", fontSize: 11.5 }}
+                  onClick={() => onNavigate("setup")}
+                >
+                  Select Game Folder
+                </button>
+              </div>
+            )}
+          </section>
+
+          {config.builds.length > 0 && (
+            <section className="play-env-cell">
+              <div className="pane-head">
+                <h2 className="pane-title">Saved Builds</h2>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  onClick={() => setBuildsExpanded((v) => !v)}
+                >
+                  {buildsExpanded ? "Hide" : "Manage"}
+                </button>
+              </div>
+
+              {!buildsExpanded ? (
+                <div className="preflight-compact-ok">
+                  <span>
+                    {config.builds.length}{" "}
+                    {config.builds.length === 1 ? "build" : "builds"} on disk
+                  </span>
+                </div>
+              ) : (
+                <div className="flat-list">
+                  {config.builds.map((b) => {
+                    const isActive = b.id === config.active_build_id;
+                    const cleanTitle =
+                      b.source === "github" ? b.version : b.name || b.version;
+                    return (
+                      <div key={b.id} className="flat-row build-row">
+                        <div className="flat-row-main">
+                          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                            <span className="flat-row-title mono">{cleanTitle}</span>
+                            {isActive && <span className="muted-pill">Active</span>}
+                          </div>
+                          <span className="flat-row-sub mono">
+                            {b.sha256.slice(0, 8)}
+                            {b.source !== "github" ? ` · ${b.source}` : ""}
+                          </span>
+                        </div>
+                        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                          {!isActive && (
+                            <button
+                              type="button"
+                              className="btn"
+                              onClick={() => onSelectBuild(b.id)}
+                              disabled={isBusy}
+                            >
+                              Use
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            onClick={() => onRemoveBuild(b.id)}
+                            disabled={isBusy}
+                            title={
+                              b.source === "github"
+                                ? "Delete downloaded build from disk"
+                                : "Remove from list (keeps local file)"
+                            }
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
+        </div>
+
+        {/* Full-Width Updates & Builds Pane */}
+        <section className="play-pane play-updates-pane" ref={releasesPaneRef}>
           <div className="pane-head">
             <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
               <h2 className="pane-title">Updates &amp; Builds</h2>
@@ -2342,168 +2553,6 @@ export function PlayView({
                 {latestCommit && <span>HEAD {latestCommit.short_sha}</span>}
               </div>
             </>
-          )}
-        </section>
-
-        {/* Right Pane: Compact Environment Summary (Setup & Saved Builds) */}
-        <section className="play-pane">
-          <div className="play-section-group">
-            <div className="pane-head">
-              <h2 className="pane-title">Setup</h2>
-              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                {preflight.ready_to_play && (
-                  <button
-                    type="button"
-                    className="btn btn-ghost"
-                    onClick={() => setPreflightExpanded((v) => !v)}
-                  >
-                    {preflightExpanded ? "Hide" : "Details"}
-                  </button>
-                )}
-                <button type="button" className="btn btn-ghost" onClick={() => onNavigate("setup")}>
-                  Manage
-                </button>
-              </div>
-            </div>
-
-            {preflight.ready_to_play && !preflightExpanded ? (
-              <div className="preflight-compact-ok">
-                <span className="dot ok" />
-                <span>All required components ready</span>
-              </div>
-            ) : (
-              <div className="flat-list">
-                {(preflight.ready_to_play ? preflight.items : preflightIssues).map((item) => {
-                  const dot =
-                    item.status === "ok"
-                      ? "ok"
-                      : item.status === "missing" || item.status === "corrupt"
-                      ? "err"
-                      : item.status === "warning"
-                      ? "warn"
-                      : "";
-                  return (
-                    <div key={item.id} className="flat-row">
-                      <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-                        <span className={`dot ${dot}`} />
-                        <span className="flat-row-title">{item.label}</span>
-                      </div>
-                      <span
-                        style={{
-                          fontSize: 12,
-                          color:
-                            item.status === "missing" || item.status === "corrupt"
-                              ? "var(--err)"
-                              : "var(--text-secondary)",
-                          whiteSpace: "nowrap",
-                        }}
-                      >
-                        {item.status === "ok"
-                          ? "Ready"
-                          : item.status === "optional"
-                          ? "Optional"
-                          : item.status === "warning"
-                          ? "Recommended"
-                          : item.status === "corrupt"
-                          ? "Corrupt"
-                          : "Missing"}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {!preflight.title_dir_valid && (
-              <div className="play-missing-game-note">
-                <p>
-                  Select the root folder containing your Xbox/GDK game files (with{" "}
-                  <span className="mono">MicrosoftGame.config</span> and intact{" "}
-                  <span className="mono">data\</span> subfolder) &mdash; NOT{" "}
-                  <span className="mono">MiniXS.exe</span> or this launcher. MiniXS builds are
-                  downloaded and managed automatically on the Play screen.
-                </p>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  style={{ height: 26, padding: "0 10px", fontSize: 11.5 }}
-                  onClick={() => onNavigate("setup")}
-                >
-                  Select Game Folder
-                </button>
-              </div>
-            )}
-          </div>
-
-          {config.builds.length > 0 && (
-            <div className="play-section-group">
-              <div className="pane-head">
-                <h2 className="pane-title">Saved Builds</h2>
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  onClick={() => setBuildsExpanded((v) => !v)}
-                >
-                  {buildsExpanded ? "Hide" : "Manage"}
-                </button>
-              </div>
-
-              {!buildsExpanded ? (
-                <div className="preflight-compact-ok">
-                  <span>
-                    {config.builds.length}{" "}
-                    {config.builds.length === 1 ? "build" : "builds"} on disk
-                  </span>
-                </div>
-              ) : (
-                <div className="flat-list">
-                  {config.builds.map((b) => {
-                    const isActive = b.id === config.active_build_id;
-                    const cleanTitle =
-                      b.source === "github" ? b.version : b.name || b.version;
-                    return (
-                      <div key={b.id} className="flat-row build-row">
-                        <div className="flat-row-main">
-                          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                            <span className="flat-row-title mono">{cleanTitle}</span>
-                            {isActive && <span className="muted-pill">Active</span>}
-                          </div>
-                          <span className="flat-row-sub mono">
-                            {b.sha256.slice(0, 8)}
-                            {b.source !== "github" ? ` · ${b.source}` : ""}
-                          </span>
-                        </div>
-                        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                          {!isActive && (
-                            <button
-                              type="button"
-                              className="btn"
-                              onClick={() => onSelectBuild(b.id)}
-                              disabled={isBusy}
-                            >
-                              Use
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            className="icon-btn"
-                            onClick={() => onRemoveBuild(b.id)}
-                            disabled={isBusy}
-                            title={
-                              b.source === "github"
-                                ? "Delete downloaded build from disk"
-                                : "Remove from list (keeps local file)"
-                            }
-                          >
-                            <Trash2 size={13} />
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
           )}
         </section>
       </div>
