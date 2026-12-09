@@ -3,6 +3,7 @@ import {
   ExternalLink,
   FileText,
   FlaskConical,
+  HelpCircle,
   MessageSquarePlus,
   Moon,
   Play,
@@ -45,6 +46,7 @@ interface SidebarProps {
   onCheckSelfUpdate: () => void;
   onInstallSelfUpdate: () => void;
   onOpenExternalUrl: (url: string) => void;
+  onOpenFaq: () => void;
 }
 
 export function Sidebar({
@@ -68,6 +70,7 @@ export function Sidebar({
   onCheckSelfUpdate,
   onInstallSelfUpdate,
   onOpenExternalUrl,
+  onOpenFaq,
 }: SidebarProps) {
   const missingCount = preflight.items.filter(
     (i) => i.status === "missing" || i.status === "corrupt"
@@ -308,14 +311,35 @@ export function Sidebar({
               : "Offline"}
           </span>
         </button>
-        <button
-          type="button"
-          className="icon-btn"
-          onClick={onToggleTheme}
-          title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
-        >
-          {theme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
-        </button>
+        <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={onOpenFaq}
+            title="FAQ & Common Fixes"
+            aria-label="Open FAQ and Common Fixes"
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 4,
+              padding: "4px 6px",
+              fontSize: 11,
+              fontWeight: 600,
+              color: "var(--text-secondary)",
+            }}
+          >
+            <HelpCircle size={13} />
+            <span>FAQ</span>
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={onToggleTheme}
+            title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+          >
+            {theme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
+          </button>
+        </div>
         </div>
       </div>
     </aside>

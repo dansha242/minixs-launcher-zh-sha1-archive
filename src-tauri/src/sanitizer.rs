@@ -24,8 +24,9 @@ pub struct SanitizeContext {
 
 const GENERIC_FOLDER_NAMES: &[&str] = &[
     "game", "games", "title", "titles", "dump", "dumps", "build", "builds", "bin", "x64",
-    "release", "debug", "root", "data", "content", "victory", "minivi", "launcher", "desktop",
-    "documents", "downloads", "users", "program files", "program files (x86)", "my games",
+    "release", "debug", "root", "data", "content", "victory", "minivi", "minixs", "larp",
+    "launcher", "desktop", "documents", "downloads", "users", "program files",
+    "program files (x86)", "my games",
 ];
 
 fn win_user_path_re() -> &'static Regex {
@@ -62,7 +63,7 @@ fn email_re() -> &'static Regex {
 fn tester_key_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(?i)\bmvi_t_[A-Za-z0-9_\-]{6,}\b").expect("valid tester key regex")
+        Regex::new(r"(?i)\b(?:mxs|mvi)_t_[A-Za-z0-9_\-]{6,}\b").expect("valid tester key regex")
     })
 }
 
@@ -1098,5 +1099,19 @@ mod tests {
         let clean_perf = sanitize_performance_log(raw, &ctx, None);
         assert!(!clean_perf.contains("mvi_t_AbCdEf123456_secret99"));
         assert!(!clean_perf.contains("mvi_t_9988776655"));
+    }
+
+    #[test]
+    fn scrubs_mxs_t_and_legacy_mvi_t_tester_keys() {
+        let ctx = SanitizeContext::default();
+        let raw = "key1=mxs_t_NewKey987654 key2=mvi_t_OldKey123456";
+        let clean = sanitize_text(raw, &ctx);
+        assert!(!clean.contains("mxs_t_NewKey987654"));
+        assert!(!clean.contains("mvi_t_OldKey123456"));
+        assert_eq!(clean.matches("<TESTER_KEY>").count(), 2);
+
+        let clean_perf = sanitize_performance_log(raw, &ctx, None);
+        assert!(!clean_perf.contains("mxs_t_NewKey987654"));
+        assert!(!clean_perf.contains("mvi_t_OldKey123456"));
     }
 }

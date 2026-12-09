@@ -187,8 +187,7 @@ export function parseWhatsNewBullets(
 }
 
 export const FALLBACK_LAUNCHER_HIGHLIGHTS: string[] = [
-  "Zero-friction newcomer launch: when no MiniXS build is installed yet, the main Play button turns directly into Download MiniXS v2.1.0, and the new 1-click Auto-Tune for My PC button sets safe resolution, RT, DXGI Auto Stream Budget, and a compatible Frame Generation backend for your hardware.",
-  "Fixed silent Frame Generation off on RTX 20/30-series & AMD GPUs (thanks @arthurvanl, PR #6): selecting DLSS Frame Gen on a GPU without DLSS FG support now falls back automatically to a compatible backend instead of disabling Frame Generation.",
-  "Pre-launch safety guardrails & friendly shader notice: warns before launching 6 GB VRAM GPUs with RT or >1080p, prevents the incompatible 720p + FSR4 crash combo with 1-click safe fixes, and displays a concise background shader-compile banner on new builds.",
-  "Top-level Saves tab, unified Updates area & cleaner Graphics settings: Saves now has its own sidebar tab (Quick Backup, Open Folder, Import, Restore), MiniXS and Launcher updates live together, and manual Stream Budget overrides are tucked into Advanced Settings so MiniXS v2.1+'s DXGI Auto Stream Budget stays active by default.",
+  "Fixed 'Step 1 of 2: Translating shaders' running on every MiniXS v2.0+ launch: cache detection now scans %LOCALAPPDATA%\\larp\\cache\\pipelines\\blobs-*\\warm-manifest-v1.bin (alongside legacy %LOCALAPPDATA%\\victory\\cache), Setup turns green once warmed, and v2.0+ builds no longer auto-run legacy v1 offline shader warmup before Play.",
+  "Full MiniXS compatibility across keys, logs, and screenshots: accepts and redacts both new mxs_t_... and legacy mvi_t_... tester keys, discovers runtime logs in both %LOCALAPPDATA%\\larp\\logs and %LOCALAPPDATA%\\victory\\logs, and recognizes minixs-*.png, minivi-*.png, and larp-*.png screenshots.",
+  "Built-in FAQ & Common Fixes modal: click the new FAQ button in the sidebar footer for quick answers on first-launch shader caching, 8 GB vs 12+ GB VRAM + Auto Stream Budget, RT & Frame Gen (DLSS / AMD RDNA 4 FSR 3.1), stray d3d12.dll / DXCache fixes, Mods, and playability.minixs.dev.",
 ];

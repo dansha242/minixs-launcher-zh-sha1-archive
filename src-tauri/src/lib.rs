@@ -28,7 +28,7 @@ use crate::config::{
     create_save_backup as create_save_backup_files, default_cache_dir, default_data_dir,
     delete_save_backup as delete_save_backup_files, discover_save_folders, effective_env_prefix,
     ensure_builtin_profiles, import_save_folder as import_save_folder_files, is_builtin_profile_id,
-    is_minivi_v2_version, is_shader_cache_cold_for_build,
+    is_minivi_v2_version, should_auto_run_v1_shader_warmup,
     list_save_backups as list_save_backup_entries, load_config_from, migrate_config_rt_modes,
     normalize_perf_log_share_mode, reconcile_builtin_profiles_for_version,
     record_minivi_version_launch,
@@ -1240,14 +1240,16 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
             warmed_shas.push(sha);
         }
     }
-    let should_auto_warm = cfg.launch_settings.auto_preload_first_run
-        && !cfg.launch_settings.preload_before_launch
-        && is_shader_cache_cold_for_build(
-            &runtime_home,
-            &cfg.launch_settings,
-            Some(&build.sha256),
-            &warmed_shas,
-        );
+    // Auto-warm shaders ONLY for legacy v1 builds when the cache is cold.
+    // MiniXS v2.0+ compiles & caches GPU pipelines automatically on demand into
+    // `%LOCALAPPDATA%\larp\cache\pipelines\blobs-*` (its `shaders` command is offline-only).
+    let should_auto_warm = should_auto_run_v1_shader_warmup(
+        &runtime_home,
+        &cfg.launch_settings,
+        &build.version,
+        Some(&build.sha256),
+        &warmed_shas,
+    );
 
     let presentmon_capture = lab_run_id.as_ref().map(|run_id| {
         let target_exe_name = build_exe
@@ -1763,8 +1765,14 @@ async fn export_report_bundle(state: State<'_, AppState>) -> Result<ReportBundle
 
 #[tauri::command]
 async fn open_victory_logs_folder() -> Result<(), String> {
-    let dir = victory_home_dir().join("logs");
-    let _ = std::fs::create_dir_all(&dir);
+    let larp_logs = crate::config::larp_home_dir().join("logs");
+    let victory_logs = victory_home_dir().join("logs");
+    let dir = if larp_logs.is_dir() && !crate::logs::list_victory_logs_in(&larp_logs).is_empty() {
+        larp_logs
+    } else {
+        let _ = std::fs::create_dir_all(&victory_logs);
+        victory_logs
+    };
     #[cfg(windows)]
     {
         let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
@@ -1777,12 +1785,30 @@ async fn list_session_screenshots(
     state: State<'_, AppState>,
 ) -> Result<Vec<ScreenshotInfo>, String> {
     let since = state.runner.lock().await.last_launch_epoch_secs;
-    let dir = screenshots_dir(&victory_home_dir());
+    let victory_dir = screenshots_dir(&victory_home_dir());
+    let larp_dir = screenshots_dir(&crate::config::larp_home_dir());
     tokio::task::spawn_blocking(move || {
-        let mut shots = list_screenshots_in(&dir, since, 8, true);
+        let collect = |filter_since: Option<u64>| {
+            let mut merged = list_screenshots_in(&victory_dir, filter_since, 8, true);
+            if larp_dir != victory_dir && larp_dir.is_dir() {
+                for shot in list_screenshots_in(&larp_dir, filter_since, 8, true) {
+                    if !merged.iter().any(|s| s.path == shot.path) {
+                        merged.push(shot);
+                    }
+                }
+                merged.sort_by(|a, b| {
+                    b.modified_epoch_secs
+                        .cmp(&a.modified_epoch_secs)
+                        .then_with(|| b.name.cmp(&a.name))
+                });
+                merged.truncate(8);
+            }
+            merged
+        };
+        let mut shots = collect(since);
         if shots.is_empty() && since.is_some() {
             // Also show recent screenshots if the user hasn't taken one in the current run yet
-            shots = list_screenshots_in(&dir, None, 8, true);
+            shots = collect(None);
         }
         shots
     })

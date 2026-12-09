@@ -896,7 +896,7 @@ export function TesterFeedbackView({
                       title="Your tester token stays hidden on screen so screenshots never leak it"
                     >
                       <KeyRound size={11} />
-                      <span>mvi_t_••••••</span>
+                      <span>mxs_t_••••••</span>
                     </span>
                     {onCopyVerifyCommand && (
                       <button
@@ -1006,7 +1006,7 @@ export function TesterFeedbackView({
                     className="input mono qa-unlock-input"
                     autoComplete="off"
                     spellCheck={false}
-                    placeholder="Paste invite key (mvi_t_...)"
+                    placeholder="Paste invite key (mxs_t_... or mvi_t_...)"
                     value={keyDraft}
                     onChange={(e) => {
                       setKeyDraft(e.target.value);

@@ -17,6 +17,7 @@ import {
   findNewerStableMiniViRelease,
   pickRecommendedStableRelease,
 } from "./utils/updates";
+import { FaqModal } from "./components/FaqModal";
 import { LabRunsView } from "./components/LabRunsView";
 import { LogsReportView } from "./components/LogsReportView";
 import { ModsView } from "./components/ModsView";
@@ -75,6 +76,7 @@ export default function App() {
   const [launcherUpdate, setLauncherUpdate] = useState<LauncherUpdateInfo | null>(null);
   const [latestLauncherRelease, setLatestLauncherRelease] = useState<LauncherUpdateInfo | null>(null);
   const [whatsNewTab, setWhatsNewTab] = useState<WhatsNewTab | null>(null);
+  const [faqOpen, setFaqOpen] = useState(false);
   const [advisories, setAdvisories] = useState<LauncherAdvisories | null>(null);
   const [launcherUpdateProgress, setLauncherUpdateProgress] =
     useState<LauncherUpdateProgress | null>(null);
@@ -1611,6 +1613,7 @@ export default function App() {
           onCheckSelfUpdate={handleCheckSelfUpdate}
           onInstallSelfUpdate={handleInstallSelfUpdate}
           onOpenExternalUrl={(url) => api.openExternalUrl(url).catch(() => {})}
+          onOpenFaq={() => setFaqOpen(true)}
         />
 
         <main className="viewport">
@@ -3193,6 +3196,13 @@ export default function App() {
               setSharingPerfLog(false);
             }
           }}
+        />
+      )}
+
+      {faqOpen && (
+        <FaqModal
+          onOpenExternalUrl={(url) => api.openExternalUrl(url).catch(() => {})}
+          onClose={() => setFaqOpen(false)}
         />
       )}
 

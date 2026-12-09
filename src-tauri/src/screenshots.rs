@@ -802,6 +802,15 @@ pub fn capture_runtime_window_png(
     anyhow::bail!("Screenshot window capture is only supported on Windows.")
 }
 
+fn is_native_runtime_screenshot_name(lower: &str) -> bool {
+    (lower.starts_with("minixs-")
+        || lower.starts_with("minivi-")
+        || lower.starts_with("larp-"))
+        && !lower.starts_with("minixs-shot-")
+        && !lower.starts_with("minivi-shot-")
+        && !lower.starts_with("larp-shot-")
+}
+
 fn snapshot_native_png_names(dir: &Path) -> HashSet<String> {
     std::fs::read_dir(dir)
         .ok()
@@ -811,9 +820,7 @@ fn snapshot_native_png_names(dir: &Path) -> HashSet<String> {
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
             let lower = name.to_ascii_lowercase();
-            ((lower.starts_with("minixs-") || lower.starts_with("minivi-"))
-                && lower.ends_with(".png"))
-                .then_some(name)
+            (is_native_runtime_screenshot_name(&lower) && lower.ends_with(".png")).then_some(name)
         })
         .collect()
 }
@@ -853,9 +860,7 @@ fn find_new_native_png(
         .into_iter()
         .find(|s| {
             let lower = s.name.to_ascii_lowercase();
-            (lower.starts_with("minixs-") || lower.starts_with("minivi-"))
-                && !lower.starts_with("minixs-shot-")
-                && !lower.starts_with("minivi-shot-")
+            is_native_runtime_screenshot_name(&lower)
                 && !before_names.contains(&s.name)
                 && (!require_complete_iend || has_png_iend_trailer(Path::new(&s.path)))
         })

@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-use crate::config::victory_home_dir;
+use crate::config::{larp_home_dir, larp_home_for_runtime_home, victory_home_dir};
 
 /// Minimum draw calls per window to count as an in-world gameplay window
 /// (filters out loading screens and menus where draws < 500).
@@ -354,10 +354,14 @@ fn compute_median(samples: &mut [f64]) -> Option<f64> {
 }
 
 /// Priority bucket for runtime log names:
-/// 0 = `minixs-play-*.log` / `minivi-play-*.log` (primary), 1 = legacy `victory-play-*.log` / `victory-nvidia-play-*.log`, 2 = other `.log`.
+/// 0 = `minixs-play-*.log` / `larp-play-*.log` / `minivi-play-*.log` (primary),
+/// 1 = legacy `victory-play-*.log` / `victory-nvidia-play-*.log`, 2 = other `.log`.
 fn log_name_priority(name: &str) -> u8 {
     let lower = name.to_ascii_lowercase();
-    if lower.starts_with("minixs-play-") || lower.starts_with("minivi-play-") {
+    if lower.starts_with("minixs-play-")
+        || lower.starts_with("larp-play-")
+        || lower.starts_with("minivi-play-")
+    {
         0
     } else if lower.starts_with("victory-play-")
         || lower.starts_with("victory-nvidia-play-")
@@ -370,15 +374,38 @@ fn log_name_priority(name: &str) -> u8 {
     }
 }
 
-/// Lists log files inside `%LOCALAPPDATA%\victory` (both `logs\` and top-level),
-/// prioritizing `minivi-play-*.log` first and keeping legacy `victory-play-*.log` as fallback.
+/// Lists log files inside BOTH `%LOCALAPPDATA%\larp` (MiniXS v2.0+) and `%LOCALAPPDATA%\victory`
+/// (legacy v1), prioritizing `minixs-play-*.log` / `larp-play-*.log` / `minivi-play-*.log` first.
 pub fn list_victory_logs() -> Vec<LogFileSummary> {
-    list_runtime_logs_under(&victory_home_dir())
+    let mut all = list_runtime_logs_under(&victory_home_dir());
+    let larp_home = larp_home_dir();
+    for dir in [larp_home.join("logs"), larp_home] {
+        for item in list_victory_logs_in(&dir) {
+            if !all.iter().any(|existing: &LogFileSummary| existing.path == item.path) {
+                all.push(item);
+            }
+        }
+    }
+    all.sort_by(|a, b| {
+        log_name_priority(&a.name)
+            .cmp(&log_name_priority(&b.name))
+            .then_with(|| b.modified_epoch_secs.cmp(&a.modified_epoch_secs))
+            .then_with(|| b.name.cmp(&a.name))
+    });
+    all
 }
 
 pub fn list_runtime_logs_under(victory_home: &Path) -> Vec<LogFileSummary> {
+    let mut scan_dirs = Vec::new();
+    if let Some(sibling_larp) = larp_home_for_runtime_home(victory_home) {
+        scan_dirs.push(sibling_larp.join("logs"));
+        scan_dirs.push(sibling_larp);
+    }
+    scan_dirs.push(victory_home.join("logs"));
+    scan_dirs.push(victory_home.to_path_buf());
+
     let mut all = Vec::new();
-    for dir in [victory_home.join("logs"), victory_home.to_path_buf()] {
+    for dir in scan_dirs {
         for item in list_victory_logs_in(&dir) {
             if !all.iter().any(|existing: &LogFileSummary| existing.path == item.path) {
                 all.push(item);
@@ -484,6 +511,10 @@ pub fn find_latest_crashes_log(victory_home: &Path, data_dir: Option<&Path>) -> 
         victory_home.join("logs").join("crashes.log"),
         victory_home.join("crashes.log"),
     ];
+    if let Some(sibling_larp) = larp_home_for_runtime_home(victory_home) {
+        candidates.push(sibling_larp.join("logs").join("crashes.log"));
+        candidates.push(sibling_larp.join("crashes.log"));
+    }
 
     let effective_data = data_dir
         .map(Path::to_path_buf)
@@ -1046,5 +1077,24 @@ stack line 2
         // Non-timestamped legacy crash log stays intact
         let legacy = "EXCEPTION_ACCESS_VIOLATION at 0x0\n";
         assert_eq!(filter_crashes_log_since(legacy, 1760000000), legacy);
+    }
+
+    #[test]
+    fn discovers_logs_in_both_larp_and_victory_dirs() {
+        let root = tempfile::tempdir().unwrap();
+        let victory_logs = root.path().join("victory").join("logs");
+        let larp_logs = root.path().join("larp").join("logs");
+        std::fs::create_dir_all(&victory_logs).unwrap();
+        std::fs::create_dir_all(&larp_logs).unwrap();
+
+        std::fs::write(victory_logs.join("minivi-play-20261201-110000.log"), "v1").unwrap();
+        std::fs::write(larp_logs.join("minixs-play-20261208-120000.log"), "v2 minixs").unwrap();
+        std::fs::write(larp_logs.join("larp-play-20261208-115900.log"), "v2 larp").unwrap();
+
+        let found = list_runtime_logs_under(&root.path().join("victory"));
+        assert_eq!(found.len(), 3);
+        assert!(found.iter().any(|l| l.name == "minixs-play-20261208-120000.log"));
+        assert!(found.iter().any(|l| l.name == "larp-play-20261208-115900.log"));
+        assert!(found.iter().any(|l| l.name == "minivi-play-20261201-110000.log"));
     }
 }

@@ -315,7 +315,8 @@ pub fn sanitize_telemetry_field(raw: &str, max_len: usize) -> String {
         Regex::new(r"%[A-Za-z0-9_]+%").expect("valid telemetry env regex")
     });
     let tester_key_re = TESTER_KEY_RE.get_or_init(|| {
-        Regex::new(r"(?i)\bmvi_t_[A-Za-z0-9_\-]{6,}\b").expect("valid telemetry tester key regex")
+        Regex::new(r"(?i)\b(?:mxs|mvi)_t_[A-Za-z0-9_\-]{6,}\b")
+            .expect("valid telemetry tester key regex")
     });
 
     let step1 = path_re.replace_all(raw, "");
@@ -2170,7 +2171,7 @@ pub fn format_tester_api_error(status_code: u16, body: &str) -> String {
 
     match (status_code, detail) {
         (_, "invalid_tester_key") | (401, _) => {
-            "Invalid tester invite key. Check that you pasted the full mvi_t_... key.".to_owned()
+            "Invalid tester invite key. Check that you pasted the full mxs_t_... (or legacy mvi_t_...) key.".to_owned()
         }
         (_, "tester_key_revoked") | (403, _) => {
             "This tester invite key has been revoked. Contact the maintainer if you need a new key."
@@ -3278,7 +3279,7 @@ pub async fn verify_tester_key_remote(
             role: None,
             gpu_hint: None,
             report_count: None,
-            error: Some("Enter a tester invite key (mvi_t_...).".to_owned()),
+            error: Some("Enter a tester invite key (mxs_t_... or mvi_t_...).".to_owned()),
         });
     }
     let url = resolve_tester_endpoint_url(cfg, "tester/verify").ok_or_else(|| {

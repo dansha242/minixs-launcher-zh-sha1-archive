@@ -1070,6 +1070,35 @@ pub fn victory_home_dir() -> PathBuf {
         .join("victory")
 }
 
+/// Returns the MiniXS v2.0+ runtime home directory:
+/// `%LOCALAPPDATA%\larp` (respecting `LARP_HOME`), where MiniXS v2.0+ writes its
+/// `cache\pipelines\blobs-*\warm-manifest-v1.bin` shader/pipeline cache and `logs\`.
+pub fn larp_home_dir() -> PathBuf {
+    if let Ok(home) = std::env::var("LARP_HOME") {
+        if !home.trim().is_empty() {
+            return PathBuf::from(home);
+        }
+    }
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("larp")
+}
+
+/// Derives the sibling `larp` home directory for a given `runtime_home` (e.g.
+/// `<root>\victory` -> `<root>\larp`), allowing both real `%LOCALAPPDATA%` layouts and
+/// tempdir-based unit tests to locate MiniXS v2.0+ `larp\` paths cleanly.
+pub fn larp_home_for_runtime_home(runtime_home: &Path) -> Option<PathBuf> {
+    if runtime_home
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("larp"))
+    {
+        return Some(runtime_home.to_path_buf());
+    }
+    runtime_home.parent().map(|p| p.join("larp"))
+}
+
 /// Returns the canonical default cache directory (`%LOCALAPPDATA%\victory\cache`).
 pub fn default_cache_dir(runtime_home: &Path) -> PathBuf {
     runtime_home.join("cache")
@@ -1089,6 +1118,31 @@ pub fn resolve_cache_dir(runtime_home: &Path, settings: &LaunchSettings) -> Path
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| default_cache_dir(runtime_home))
+}
+
+/// Resolves all candidate shader/pipeline cache directories to inspect when determining cache warmth:
+/// - If `settings.cache_dir` is set, returns `[custom_cache_dir]`.
+/// - Otherwise returns MiniXS v2.0+ `%LOCALAPPDATA%\larp\cache` (primary) followed by legacy v1
+///   `%LOCALAPPDATA%\victory\cache` (fallback).
+pub fn resolve_cache_dirs(runtime_home: &Path, settings: &LaunchSettings) -> Vec<PathBuf> {
+    if let Some(custom) = settings
+        .cache_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return vec![PathBuf::from(custom)];
+    }
+    let mut dirs = Vec::new();
+    if let Some(sibling_larp) = larp_home_for_runtime_home(runtime_home) {
+        let larp_cache = sibling_larp.join("cache");
+        dirs.push(larp_cache);
+    }
+    let legacy_cache = default_cache_dir(runtime_home);
+    if !dirs.iter().any(|d| d == &legacy_cache) {
+        dirs.push(legacy_cache);
+    }
+    dirs
 }
 
 /// Minimum translated shader files required (alongside at least one compiled pipeline file) to
@@ -1123,76 +1177,138 @@ fn count_files_up_to(root: &Path, depth: u8, limit: usize) -> usize {
     count
 }
 
-/// Checks whether `<cache_dir>` already contains a MiniXS warm manifest file
-/// (`warm-manifest-v1.bin` or any `warm-manifest-*.bin` in the cache root, `pipelines/`, or
-/// `shaders/`), indicating MiniXS v2.1.0-test.7+ already warmed this cache directory.
-pub fn has_warm_manifest(cache_dir: &Path) -> bool {
-    for dir in [
-        cache_dir.to_path_buf(),
-        cache_dir.join("pipelines"),
-        cache_dir.join("shaders"),
-    ] {
-        let exact = dir.join("warm-manifest-v1.bin");
-        if exact.is_file() && std::fs::metadata(&exact).is_ok_and(|m| m.len() > 0) {
+fn dir_has_warm_manifest_file(dir: &Path) -> bool {
+    let exact = dir.join("warm-manifest-v1.bin");
+    if exact.is_file() && std::fs::metadata(&exact).is_ok_and(|m| m.len() > 0) {
+        return true;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let lower = name.to_ascii_lowercase();
+        if lower.starts_with("warm-manifest-")
+            && lower.ends_with(".bin")
+            && entry.metadata().is_ok_and(|m| m.len() > 0)
+        {
             return true;
         }
-        if let Ok(entries) = std::fs::read_dir(&dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if !path.is_file() {
-                    continue;
-                }
-                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                    continue;
-                };
-                let lower = name.to_ascii_lowercase();
-                if lower.starts_with("warm-manifest-")
-                    && lower.ends_with(".bin")
-                    && entry.metadata().is_ok_and(|m| m.len() > 0)
-                {
-                    return true;
-                }
+    }
+    false
+}
+
+/// Checks whether `<cache_dir>` already contains a MiniXS warm manifest file
+/// (`warm-manifest-v1.bin` or any `warm-manifest-*.bin` in the cache root, `pipelines/`,
+/// `pipelines/blobs-*/` [MiniXS v2.0+ layout], or `shaders/`), indicating MiniXS already
+/// warmed this cache directory.
+pub fn has_warm_manifest(cache_dir: &Path) -> bool {
+    let pipelines_dir = cache_dir.join("pipelines");
+    for dir in [
+        cache_dir.to_path_buf(),
+        pipelines_dir.clone(),
+        cache_dir.join("shaders"),
+    ] {
+        if dir_has_warm_manifest_file(&dir) {
+            return true;
+        }
+    }
+
+    // MiniXS v2.0+ stores compiled pipeline blobs and `warm-manifest-v1.bin` one level deeper
+    // under `cache/pipelines/blobs-<target>/warm-manifest-v1.bin`.
+    if let Ok(entries) = std::fs::read_dir(&pipelines_dir) {
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() || !ft.is_dir() {
+                continue;
+            }
+            let path = entry.path();
+            if dir_has_warm_manifest_file(&path) {
+                return true;
             }
         }
     }
     false
 }
 
+/// Counts cached pipeline blob files inside `<cache_dir>/pipelines/blobs-*` (MiniXS v2.0+ layout).
+pub fn count_pipeline_blob_files(cache_dir: &Path, limit: usize) -> usize {
+    let pipelines_dir = cache_dir.join("pipelines");
+    let Ok(entries) = std::fs::read_dir(&pipelines_dir) else {
+        return 0;
+    };
+    let mut total = 0usize;
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() || !ft.is_dir() {
+            continue;
+        }
+        let name = entry.file_name();
+        let lower = name.to_string_lossy().to_ascii_lowercase();
+        if !lower.starts_with("blobs-") {
+            continue;
+        }
+        total += count_files_up_to(&entry.path(), 2, limit.saturating_sub(total));
+        if total >= limit {
+            return total;
+        }
+    }
+    total
+}
+
 /// Returns `true` when the shader/pipeline cache for the active build needs one-time warmup.
 ///
-/// Treats the cache as already warm when ANY of the following hold:
-/// 1. MiniXS wrote a non-empty `warm-manifest-v1.bin` (`warm-manifest-*.bin`) in the cache dir.
-/// 2. The cache already holds `>= 1,000` translated shaders AND `> 0` compiled pipelines.
-/// 3. The active build's SHA-256 is recorded in `warmed_build_shas` and the cache is non-empty.
+/// Checks BOTH `%LOCALAPPDATA%\larp\cache` (MiniXS v2.0+ primary) and
+/// `%LOCALAPPDATA%\victory\cache` (legacy v1 fallback), or `settings.cache_dir` if customized.
 ///
-/// This prevents the 5-minute auto-warmup loop when a user skips warmup once, launches cleanly,
-/// switches `data_dir`, or runs MiniXS v2.1.0-test.7+ with an existing warm manifest.
+/// Treats the cache as already warm when ANY of the following hold:
+/// 1. MiniXS wrote a non-empty `warm-manifest-v1.bin` (`warm-manifest-*.bin`) in the cache root,
+///    `pipelines/`, `pipelines/blobs-*/`, or `shaders/`.
+/// 2. The cache already holds `>= 1,000` translated shaders AND `> 0` compiled pipelines (including
+///    files inside `pipelines/blobs-*`).
+/// 3. The active build's SHA-256 is recorded in `warmed_build_shas` and the cache is non-empty.
 pub fn is_shader_cache_cold_for_build(
     runtime_home: &Path,
     settings: &LaunchSettings,
     build_sha: Option<&str>,
     warmed_build_shas: &[String],
 ) -> bool {
-    let cache_dir = resolve_cache_dir(runtime_home, settings);
+    let cache_dirs = resolve_cache_dirs(runtime_home, settings);
 
-    // 1. Existing MiniXS warm manifest (`warm-manifest-v1.bin`) always counts as warm.
-    if has_warm_manifest(&cache_dir) {
-        return false;
+    // 1. Existing MiniXS warm manifest (`warm-manifest-v1.bin` including `pipelines/blobs-*`) always counts as warm.
+    for cache_dir in &cache_dirs {
+        if has_warm_manifest(cache_dir) {
+            return false;
+        }
     }
 
-    let shaders_dir = cache_dir.join("shaders");
-    let pipelines_dir = cache_dir.join("pipelines");
-
-    let shader_files = if shaders_dir.is_dir() {
-        count_files_up_to(&shaders_dir, 2, MIN_WARM_SHADER_FILES)
-    } else {
-        0
-    };
-    let pipeline_files = if pipelines_dir.is_dir() {
-        count_files_up_to(&pipelines_dir, 2, 10)
-    } else {
-        0
-    };
+    let mut shader_files = 0usize;
+    let mut pipeline_files = 0usize;
+    for cache_dir in &cache_dirs {
+        let shaders_dir = cache_dir.join("shaders");
+        let pipelines_dir = cache_dir.join("pipelines");
+        if shaders_dir.is_dir() && shader_files < MIN_WARM_SHADER_FILES {
+            shader_files += count_files_up_to(
+                &shaders_dir,
+                2,
+                MIN_WARM_SHADER_FILES.saturating_sub(shader_files),
+            );
+        }
+        if pipelines_dir.is_dir() && pipeline_files < 10 {
+            // Depth 3 covers `pipelines/blobs-<target>/<sub...>/<blob>` cleanly.
+            pipeline_files += count_files_up_to(&pipelines_dir, 3, 10usize.saturating_sub(pipeline_files));
+        }
+    }
 
     // Completely empty shader + pipeline cache (with no warm manifest) is always cold.
     if shader_files == 0 && pipeline_files == 0 {
@@ -1216,6 +1332,28 @@ pub fn is_shader_cache_cold_for_build(
     }
 
     true
+}
+
+/// Decides whether Play should auto-run the legacy v1 2-step `shaders <title_dir>` -> `warm --used`
+/// warmup before launching the game.
+///
+/// MiniXS v2.0+ (`is_minivi_v2_version`) compiles and caches GPU pipelines automatically on demand
+/// into `%LOCALAPPDATA%\larp\cache\pipelines\blobs-*` (and its `shaders` subcommand is an offline
+/// diagnostic tool that does not populate the disk pipeline cache), so v2.0+ builds MUST NEVER
+/// auto-run the legacy v1 2-step warmup.
+pub fn should_auto_run_v1_shader_warmup(
+    runtime_home: &Path,
+    settings: &LaunchSettings,
+    build_version: &str,
+    build_sha: Option<&str>,
+    warmed_build_shas: &[String],
+) -> bool {
+    if is_minivi_v2_version(build_version) {
+        return false;
+    }
+    settings.auto_preload_first_run
+        && !settings.preload_before_launch
+        && is_shader_cache_cold_for_build(runtime_home, settings, build_sha, warmed_build_shas)
 }
 
 /// Returns `true` when the shader cache directory (`<cache_dir>\shaders`) is missing, empty,
@@ -3669,5 +3807,61 @@ mod tests {
             );
         }
         assert!(!args.iter().any(|a| a.contains("LARP_CUSTOM_SWITCH")));
+    }
+
+    #[test]
+    fn detects_v2_larp_blobs_warm_manifest_and_skips_v1_warmup_on_v2_builds() {
+        let root = tempfile::tempdir().unwrap();
+        let victory_home = root.path().join("victory");
+        let larp_blobs = root
+            .path()
+            .join("larp")
+            .join("cache")
+            .join("pipelines")
+            .join("blobs-windows-v1-test");
+        std::fs::create_dir_all(&victory_home).unwrap();
+        std::fs::create_dir_all(&larp_blobs).unwrap();
+
+        let settings = LaunchSettings::default();
+        // Before manifest exists, empty cache is cold
+        assert!(is_shader_cache_cold_for_build(
+            &victory_home,
+            &settings,
+            Some("sha-v210"),
+            &[]
+        ));
+        // Even on an empty cache, MiniXS v2.1.x MUST NEVER auto-run the legacy v1 `shaders` warmup
+        assert!(!should_auto_run_v1_shader_warmup(
+            &victory_home,
+            &settings,
+            "v2.1.0",
+            Some("sha-v210"),
+            &[]
+        ));
+        assert!(!should_auto_run_v1_shader_warmup(
+            &victory_home,
+            &settings,
+            "v2.1.1-rc.1",
+            Some("sha-v211"),
+            &[]
+        ));
+        // Legacy v1 build with cold cache still triggers auto-warmup when auto_preload_first_run is true
+        assert!(should_auto_run_v1_shader_warmup(
+            &victory_home,
+            &settings,
+            "v2026.12.04.10",
+            Some("sha-v1"),
+            &[]
+        ));
+
+        // Writing `larp/cache/pipelines/blobs-windows-v1-test/warm-manifest-v1.bin` marks cache warm
+        std::fs::write(larp_blobs.join("warm-manifest-v1.bin"), b"warm-manifest-data").unwrap();
+        assert!(has_warm_manifest(&root.path().join("larp").join("cache")));
+        assert!(!is_shader_cache_cold_for_build(
+            &victory_home,
+            &settings,
+            Some("sha-v210"),
+            &[]
+        ));
     }
 }

@@ -1071,8 +1071,20 @@ pub fn run_preflight_full(
         }
     }
 
-    // 6. Shader cache / preload status
-    let has_cache = victory_home.join("cache").is_dir() || victory_home.join("warmed").is_dir();
+    // 6. Shader cache / preload status (checks BOTH v2.0+ `%LOCALAPPDATA%\larp\cache` including
+    //    `pipelines\blobs-*\warm-manifest-*.bin` AND legacy `%LOCALAPPDATA%\victory\cache`).
+    let larp_cache_dir = crate::config::larp_home_for_runtime_home(victory_home)
+        .map(|h| h.join("cache"));
+    let victory_cache_dir = victory_home.join("cache");
+    let larp_warm = larp_cache_dir.as_deref().is_some_and(|dir| {
+        crate::config::has_warm_manifest(dir)
+            || crate::config::count_pipeline_blob_files(dir, 1) > 0
+    });
+    let victory_warm = crate::config::has_warm_manifest(&victory_cache_dir)
+        || crate::config::count_pipeline_blob_files(&victory_cache_dir, 1) > 0
+        || victory_cache_dir.is_dir()
+        || victory_home.join("warmed").is_dir();
+    let has_cache = larp_warm || victory_warm;
     items.push(PreflightItem {
         id: "shader_preload".to_owned(),
         label: "Shader & Pipeline Cache".to_owned(),
@@ -1081,12 +1093,21 @@ pub fn run_preflight_full(
         } else {
             CheckStatus::Optional
         },
-        summary: if has_cache {
+        summary: if larp_warm {
+            "Shader & Pipeline cache warm (%LOCALAPPDATA%\\larp\\cache)".to_owned()
+        } else if victory_warm {
             "Cache present in %LOCALAPPDATA%\\victory".to_owned()
+        } else if needs_agility_620 {
+            "Compiles & caches automatically on first launch into %LOCALAPPDATA%\\larp\\cache"
+                .to_owned()
         } else {
             "No preloaded cache yet (recommended before first launch)".to_owned()
         },
-        detail: "Runs fast MiniVI.exe shaders + warm --used (~4 min) to translate shaders and warm used pipelines upfront.".to_owned(),
+        detail: if needs_agility_620 {
+            "MiniXS v2.0+ compiles and caches GPU pipelines automatically on demand in %LOCALAPPDATA%\\larp\\cache\\pipelines\\blobs-* (2–3 min of background compilation on a new build is normal).".to_owned()
+        } else {
+            "Runs fast MiniVI.exe shaders + warm --used (~4 min) to translate shaders and warm used pipelines upfront.".to_owned()
+        },
         helper_action: Some("preload".to_owned()),
     });
 
