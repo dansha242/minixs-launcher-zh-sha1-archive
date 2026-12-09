@@ -1818,4 +1818,59 @@ mod tests {
         assert_eq!(nv_1024.label, "Shader Heap Fix (1024 MB)");
         assert!(nv_1024.summary.contains("Applied (1024 MB NVIDIA profile for MiniXS.exe)"));
     }
+
+    #[test]
+    fn shader_preload_check_turns_ok_for_v2_larp_blobs_warm_manifest() {
+        let temp = tempfile::tempdir().unwrap();
+        let build_exe = temp.path().join("MiniXS.exe");
+        std::fs::write(&build_exe, b"MZfake").unwrap();
+
+        let victory_home = temp.path().join("victory");
+        std::fs::create_dir_all(&victory_home).unwrap();
+
+        let before = run_preflight_full(
+            None,
+            None,
+            Some(build_exe.to_str().unwrap()),
+            Some("v2.1.0"),
+            &sample_hw(false),
+            &victory_home,
+            "series-x",
+            None,
+            None,
+            None,
+        );
+        let before_item = before.items.iter().find(|i| i.id == "shader_preload").unwrap();
+        assert_eq!(before_item.status, CheckStatus::Optional);
+
+        // Write MiniXS v2.1+ warm manifest under sibling `larp/cache/pipelines/blobs-*`
+        let larp_blobs = temp
+            .path()
+            .join("larp")
+            .join("cache")
+            .join("pipelines")
+            .join("blobs-windows-v1-test");
+        std::fs::create_dir_all(&larp_blobs).unwrap();
+        std::fs::write(larp_blobs.join("warm-manifest-v1.bin"), b"warm-manifest").unwrap();
+
+        let after = run_preflight_full(
+            None,
+            None,
+            Some(build_exe.to_str().unwrap()),
+            Some("v2.1.0"),
+            &sample_hw(false),
+            &victory_home,
+            "series-x",
+            None,
+            None,
+            None,
+        );
+        let after_item = after.items.iter().find(|i| i.id == "shader_preload").unwrap();
+        assert_eq!(after_item.status, CheckStatus::Ok);
+        assert!(
+            after_item.summary.contains("larp\\cache"),
+            "unexpected summary: {}",
+            after_item.summary
+        );
+    }
 }

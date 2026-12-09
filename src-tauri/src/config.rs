@@ -1348,7 +1348,7 @@ pub fn should_auto_run_v1_shader_warmup(
     build_sha: Option<&str>,
     warmed_build_shas: &[String],
 ) -> bool {
-    if is_minivi_v2_version(build_version) {
+    if is_minivi_v2_version(Some(build_version)) {
         return false;
     }
     settings.auto_preload_first_run
