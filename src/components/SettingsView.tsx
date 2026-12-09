@@ -126,6 +126,31 @@ function isMiniViV2VersionTag(version: string | null): boolean {
   return false;
 }
 
+function versionSupportsXessFg(version: string | null): boolean {
+  const raw = (version ?? "").trim().toLowerCase();
+  if (!raw || raw === "local" || raw.startsWith("source") || raw === "dev") return true;
+  const match = raw.match(/^v?(\d+)\.(\d+)\.(\d+)(?:-(.+))?$/);
+  if (!match) return false;
+  const major = Number.parseInt(match[1], 10);
+  const minor = Number.parseInt(match[2], 10);
+  const patch = Number.parseInt(match[3], 10);
+  const pre = match[4] ?? "";
+  if (major >= 2000) return false; // Legacy date-based v1/early builds
+  if (major > 2) return true;
+  if (major < 2) return false;
+  if (minor > 1) return true;
+  if (minor < 1) return false;
+  if (patch > 1) return true;
+  if (patch < 1) return false;
+  // Exactly 2.1.1: stable release or rc.4+
+  if (!pre) return true;
+  const rcMatch = pre.match(/^rc\.(\d+)/);
+  if (rcMatch) {
+    return Number.parseInt(rcMatch[1], 10) >= 4;
+  }
+  return false;
+}
+
 function isV1OnlyOverrideKey(key: string): boolean {
   const upper = key.trim().toUpperCase();
   const suffix = upper.startsWith("VICTORY_")
@@ -1007,8 +1032,20 @@ export function SettingsView({
               <span className="flat-row-sub">
                 Uses ~1.5-2 GB extra VRAM. Auto picks DLSS FG (RTX 40/50) or FSR 3; XeSS (XeFG) supports 2x–4x cross-vendor on MiniXS v2.1.1-rc.4+.
               </span>
-              {settings.frame_gen_type === "xess" && (
-                xessFgInstalled ? (
+              {settings.frame_gen_type === "xess" && !versionSupportsXessFg(activeBuildVersion) && (
+                <span
+                  className="flat-row-sub"
+                  style={{ marginTop: 4, color: "var(--warn)" }}
+                >
+                  Intel XeSS Frame Generation requires MiniXS{" "}
+                  <span className="mono">v2.1.1-rc.4</span> or newer (active build:{" "}
+                  <span className="mono">{activeBuildVersion ?? "unknown"}</span>). Switch Backend
+                  to Auto / DLSS / FSR 3, or update to the latest beta build.
+                </span>
+              )}
+              {settings.frame_gen_type === "xess" &&
+                versionSupportsXessFg(activeBuildVersion) &&
+                (xessFgInstalled ? (
                   <span
                     className="flat-row-sub"
                     style={{ marginTop: 4, color: "var(--ok)" }}
@@ -1029,8 +1066,7 @@ export function SettingsView({
                     </span>{" "}
                     (or set <span className="mono">LARP_XESS_PATH</span> in Custom Env Vars).
                   </span>
-                )
-              )}
+                ))}
             </div>
             <div style={{ display: "flex", gap: 8, flexShrink: 0 }}>
               <select
@@ -1052,7 +1088,16 @@ export function SettingsView({
                 <option value="auto">Backend: Auto</option>
                 <option value="dlss">Backend: DLSS</option>
                 <option value="fsr">Backend: FSR 3</option>
-                <option value="xess">Backend: XeSS (XeFG)</option>
+                <option
+                  value="xess"
+                  disabled={
+                    !versionSupportsXessFg(activeBuildVersion) &&
+                    settings.frame_gen_type !== "xess"
+                  }
+                >
+                  Backend: XeSS (XeFG)
+                  {!versionSupportsXessFg(activeBuildVersion) ? " (v2.1.1-rc.4+)" : ""}
+                </option>
               </select>
             </div>
           </div>

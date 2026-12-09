@@ -2063,33 +2063,20 @@ fn spawn_managed_process_inner(
                     let _ = app.emit("process-log", &done_line);
                 }
             } else {
-                let (final_phase, exit_code, message) = match wait_result {
-                    Ok(st) if st.success() => (
-                        ProcessPhase::ExitedOk,
-                        st.code(),
-                        format!("{task_label} finished cleanly."),
-                    ),
-                    Ok(st) if st.code() == Some(crate::config::SILENT_RESTART_EXIT_CODE) => (
-                        ProcessPhase::ExitedOk,
-                        st.code(),
-                        format!("{task_label} exited cleanly for restart (code 75)."),
-                    ),
-                    Ok(st) => {
-                        let code = st.code().unwrap_or(-1);
-                        (
-                            ProcessPhase::ExitedWithError,
-                            Some(code),
-                            format!(
-                                "{task_label} exited with code {code}. Open Logs & Report for diagnosis."
-                            ),
-                        )
-                    }
-                    Err(e) => (
-                        ProcessPhase::ExitedWithError,
-                        Some(-1),
-                        format!("Process error: {e}"),
-                    ),
+                let killed_by_user = guard
+                    .active_play_session
+                    .as_ref()
+                    .is_some_and(|s| s.killed_by_user);
+                let (raw_code, wait_err_str) = match &wait_result {
+                    Ok(st) => (st.code(), None),
+                    Err(e) => (None, Some(e.to_string())),
                 };
+                let (final_phase, exit_code, message) = classify_process_exit(
+                    &task_label,
+                    raw_code,
+                    wait_err_str.as_deref(),
+                    killed_by_user,
+                );
 
                 if let Some(run_id) = guard.active_lab_run_id.take() {
                     finished_lab_run = Some((run_id, exit_code));
@@ -2348,6 +2335,77 @@ pub async fn skip_warmup_and_launch(app: AppHandle, runner: SharedRunner) -> Res
     .await
 }
 
+/// Classifies a completed child process exit, honoring `killed_by_user` and Windows user-close
+/// exit codes (`0xC000013A`, `0x40010004`) so pressing Stop never shows a crash error.
+pub fn classify_process_exit(
+    task_label: &str,
+    exit_code: Option<i32>,
+    wait_err: Option<&str>,
+    killed_by_user: bool,
+) -> (ProcessPhase, Option<i32>, String) {
+    if killed_by_user {
+        return (
+            ProcessPhase::ExitedOk,
+            exit_code,
+            format!("{task_label} stopped by user."),
+        );
+    }
+    if let Some(err) = wait_err {
+        return (
+            ProcessPhase::ExitedWithError,
+            Some(-1),
+            format!("Process error: {err}"),
+        );
+    }
+    match exit_code {
+        Some(0) => (
+            ProcessPhase::ExitedOk,
+            Some(0),
+            format!("{task_label} finished cleanly."),
+        ),
+        Some(code) if code == crate::config::SILENT_RESTART_EXIT_CODE => (
+            ProcessPhase::ExitedOk,
+            Some(code),
+            format!("{task_label} exited cleanly for restart (code 75)."),
+        ),
+        code if crate::doctor::is_user_termination_exit_code(code) => (
+            ProcessPhase::ExitedOk,
+            code,
+            format!("{task_label} stopped by user."),
+        ),
+        Some(code) => (
+            ProcessPhase::ExitedWithError,
+            Some(code),
+            format!("{task_label} exited with code {code}. Open Logs & Report for diagnosis."),
+        ),
+        None => (
+            ProcessPhase::ExitedWithError,
+            Some(-1),
+            format!("{task_label} exited with code -1. Open Logs & Report for diagnosis."),
+        ),
+    }
+}
+
+/// Decides `(should_save_sidecar, should_auto_popup)` after running MiniXS Doctor on an ended
+/// session. When `killed_by_user` is `true`, NEVER auto-popup, and only quietly save a sidecar
+/// if an explicit (non-fallback `MXS-501`) log signature was matched.
+pub fn decide_post_session_doctor_action(
+    killed_by_user: bool,
+    exit_code: Option<i32>,
+    report: &crate::doctor::DoctorReport,
+) -> (bool, bool) {
+    if killed_by_user {
+        let has_explicit_log_issue =
+            report.primary_code != "MXS-000" && report.primary_code != "MXS-501";
+        return (has_explicit_log_issue, false);
+    }
+    let abnormal_exit = crate::doctor::is_abnormal_exit(exit_code);
+    let has_issue = report.primary_code != "MXS-000";
+    let should_save = abnormal_exit || has_issue;
+    let should_popup = abnormal_exit || (has_issue && report.severity == "error");
+    (should_save, should_popup)
+}
+
 /// Finalizes a finished gameplay session (called by both normal managed exits and re-attached
 /// orphaned-process exits): attaches PresentMon CSVs, finalizes Lab Runs, parses `minivi-play-*.log`,
 /// sends anonymous `game_exit` telemetry (if opted in), and surfaces the post-run Share Logs flow.
@@ -2541,9 +2599,11 @@ async fn finalize_finished_play_session(
             );
         }
 
-        // Crowdsourced pipeline hash delta contribution: strictly opt-in, clean exit only,
-        // runs asynchronously with 5s timeout and 24h cooldown.
-        if !session.killed_by_user && exit_code == Some(0) {
+        // Crowdsourced pipeline hash delta contribution: strictly opt-in, runs asynchronously with
+        // 5s timeout and 24h cooldown on clean exits OR user-stopped sessions >= 60s.
+        if (!session.killed_by_user && exit_code == Some(0))
+            || (session.killed_by_user && play_duration_secs >= 60)
+        {
             let cfg_for_pipelines = latest_cfg.clone();
             tokio::spawn(async move {
                 crate::pipelines::contribute_delta_after_clean_exit(&cfg_for_pipelines).await;
@@ -2564,12 +2624,9 @@ async fn finalize_finished_play_session(
 
         // MiniXS Doctor: auto-diagnose abnormal exits or sessions with crash/error signatures,
         // persist sanitized `<log>.doctor.json`, and emit `"doctor-report-ready"` for crash popup.
+        // When `session.killed_by_user` is true, pass `None` as exit_code (so taskkill's code 1
+        // never triggers MXS-501) and NEVER auto-popup.
         {
-            let abnormal_exit = !session.killed_by_user
-                && !matches!(
-                    exit_code,
-                    Some(0) | Some(crate::config::SILENT_RESTART_EXIT_CODE)
-                );
             let file_log_text = session_log_path
                 .as_deref()
                 .and_then(|p| crate::logs::read_log_for_analysis(std::path::Path::new(p)).ok());
@@ -2631,16 +2688,22 @@ async fn finalize_finished_play_session(
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "live-session.log".to_owned());
             let active_ver = latest_cfg.active_build().map(|b| b.version.as_str());
+            let doctor_exit_code = if session.killed_by_user {
+                None
+            } else {
+                exit_code
+            };
             let report = crate::doctor::diagnose_log_content(
                 &combined_log,
                 &log_name,
-                exit_code,
+                doctor_exit_code,
                 active_ver,
                 &host_ctx,
                 &sanitize_ctx,
             );
-            let has_issue = report.primary_code != "MXS-000";
-            if abnormal_exit || has_issue {
+            let (should_save_sidecar, should_auto_popup) =
+                decide_post_session_doctor_action(session.killed_by_user, exit_code, &report);
+            if should_save_sidecar {
                 if let Some(ref lp) = session_log_path {
                     let _ = crate::doctor::write_doctor_sidecar(
                         std::path::Path::new(lp),
@@ -2648,9 +2711,9 @@ async fn finalize_finished_play_session(
                         &sanitize_ctx,
                     );
                 }
-                if abnormal_exit || report.severity == "error" {
-                    let _ = app.emit("doctor-report-ready", &report);
-                }
+            }
+            if should_auto_popup {
+                let _ = app.emit("doctor-report-ready", &report);
             }
         }
 
@@ -3130,5 +3193,62 @@ mod tests {
             "victory_gpu::host: 16 fps, 2300 draws/frame",
             t0 + std::time::Duration::from_secs(40)
         ));
+    }
+
+    #[test]
+    fn stop_button_and_user_close_produce_exited_ok_without_mxs_501_or_popup() {
+        // 1. User pressed Stop (killed_by_user = true, taskkill exit code = 1)
+        let (phase, code, msg) = classify_process_exit("MiniXS v2.1.0", Some(1), None, true);
+        assert_eq!(phase, ProcessPhase::ExitedOk);
+        assert_eq!(code, Some(1));
+        assert_eq!(msg, "MiniXS v2.1.0 stopped by user.");
+
+        // 2. Doctor receives `None` exit code when killed_by_user = true -> MXS-000, no save, no popup
+        let host = crate::doctor::HostContext {
+            cache_drive_free_gb: Some(80.0),
+            total_ram_mb: 32768,
+            gpu_name: "NVIDIA GeForce RTX 4070".to_owned(),
+            gpu_vram_mb: 12288,
+            gpu_vendor: "nvidia".to_owned(),
+            commit_available_gb: Some(20.0),
+        };
+        let sanitize = crate::sanitizer::SanitizeContext::default();
+        let clean_report = crate::doctor::diagnose_log_content(
+            "INFO playing normally\n",
+            "minixs-play-stop.log",
+            None,
+            Some("v2.1.0"),
+            &host,
+            &sanitize,
+        );
+        assert_eq!(clean_report.primary_code, "MXS-000");
+        assert_eq!(
+            decide_post_session_doctor_action(true, Some(1), &clean_report),
+            (false, false)
+        );
+
+        // 3. Even if an explicit MXS-202 happened before Stop, quietly save sidecar but NEVER auto-popup
+        let tdr_report = crate::doctor::diagnose_log_content(
+            "[ERROR] DXGI_ERROR_DEVICE_REMOVED (0x887A0005)\n",
+            "minixs-play-tdr-stop.log",
+            None,
+            Some("v2.1.0"),
+            &host,
+            &sanitize,
+        );
+        assert_eq!(tdr_report.primary_code, "MXS-202");
+        assert_eq!(
+            decide_post_session_doctor_action(true, Some(1), &tdr_report),
+            (true, false)
+        );
+
+        // 4. Windows STATUS_CONTROL_C_EXIT (-1073741510) without Stop button -> ExitedOk, no popup
+        let (ctrl_c_phase, _, _) =
+            classify_process_exit("MiniXS v2.1.0", Some(-1073741510), None, false);
+        assert_eq!(ctrl_c_phase, ProcessPhase::ExitedOk);
+        assert_eq!(
+            decide_post_session_doctor_action(false, Some(-1073741510), &clean_report),
+            (false, false)
+        );
     }
 }

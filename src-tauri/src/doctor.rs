@@ -241,9 +241,24 @@ pub fn sanitize_doctor_report(report: &DoctorReport, ctx: &SanitizeContext) -> D
     }
 }
 
-fn is_abnormal_exit(exit_code: Option<i32>) -> bool {
+/// Windows `STATUS_CONTROL_C_EXIT` (`0xC000013A`, user closed console / Ctrl+C / window close).
+pub const EXIT_STATUS_CONTROL_C: i32 = -1073741510;
+
+/// Windows `DBG_TERMINATE_PROCESS` (`0x40010004`, debugger/host user termination).
+pub const EXIT_DBG_TERMINATE_PROCESS: i32 = 1073807364;
+
+/// Returns `true` for Windows exit codes that indicate normal user termination rather than a crash.
+pub fn is_user_termination_exit_code(exit_code: Option<i32>) -> bool {
+    matches!(
+        exit_code,
+        Some(EXIT_STATUS_CONTROL_C) | Some(EXIT_DBG_TERMINATE_PROCESS)
+    )
+}
+
+pub fn is_abnormal_exit(exit_code: Option<i32>) -> bool {
     match exit_code {
         None | Some(0) | Some(SILENT_RESTART_EXIT_CODE) => false,
+        code if is_user_termination_exit_code(code) => false,
         Some(_) => true,
     }
 }
@@ -446,7 +461,8 @@ pub fn diagnose_log_content(
             || lower.contains("libxess_fg")
             || lower.contains("libxell")
             || lower.contains("framegen")
-            || lower.contains("frame gen");
+            || lower.contains("frame gen")
+            || lower.contains("--fg-type");
         let runtime_failure = lower.contains("failed to init")
             || lower.contains("init failed")
             || lower.contains("failed to load")
@@ -454,12 +470,17 @@ pub fn diagnose_log_content(
             || lower.contains("could not load")
             || lower.contains("missing dll")
             || lower.contains("no nvidia files")
-            || lower.contains("no amd fsr 3 files");
+            || lower.contains("no amd fsr 3 files")
+            || lower.contains("unsupported --fg-type");
         if fg_or_upscaler && runtime_failure {
             add_match(
                 &mut matches,
                 "MXS-302",
-                if abnormal_exit { "error" } else { "warning" },
+                if abnormal_exit || lower.contains("unsupported --fg-type") {
+                    "error"
+                } else {
+                    "warning"
+                },
                 Some(line),
             );
         }
@@ -728,20 +749,42 @@ fn build_report_for_code(
             ],
             vec!["open_setup".to_owned(), "send_report".to_owned()],
         ),
-        "MXS-302" => (
-            "Upscaler / Frame Gen Runtime Issue",
-            "A DLSS, FSR 3, or Intel XeSS Frame Generation runtime library failed to initialize."
-                .to_owned(),
-            vec![
-                "Required SDK DLLs (NVIDIA Streamline, AMD FidelityFX, or Intel XeSS 3.0 libxess_fg.dll + libxell.dll) are missing or corrupt.".to_owned(),
-                "The selected Frame Gen backend is unsupported on your GPU (e.g. DLSS FG requires RTX 40/50; use Backend: Auto or FSR 3 / XeSS).".to_owned(),
-            ],
-            vec![
-                "Open Setup & Health to install or repair NVIDIA DLSS / AMD FSR 3 SDK DLLs (or drop XeSS SDK 3.0 DLLs into <exe>\\xess\\).".to_owned(),
-                "In Settings -> Graphics, set Frame Gen Backend to Auto (or turn Frame Generation Off to isolate).".to_owned(),
-            ],
-            vec!["open_setup".to_owned(), "switch_safe_preset".to_owned()],
-        ),
+        "MXS-302" => {
+            let is_unsupported_xess = evidence_lines.iter().any(|l| {
+                let low = l.to_ascii_lowercase();
+                low.contains("unsupported --fg-type") && low.contains("xess")
+            });
+            if is_unsupported_xess {
+                (
+                    "Intel XeSS Frame Gen Not Supported in This Build",
+                    "Intel XeSS Frame Generation requires MiniXS v2.1.1-rc.4 or newer. Switch Frame Generation backend to Auto / DLSS / FSR, or update to the latest beta build."
+                        .to_owned(),
+                    vec![
+                        "The active MiniXS build is older than v2.1.1-rc.4 and does not recognize --fg-type xess.".to_owned(),
+                    ],
+                    vec![
+                        "Intel XeSS Frame Generation requires MiniXS v2.1.1-rc.4 or newer. Switch Frame Generation backend to Auto / DLSS / FSR, or update to the latest beta build.".to_owned(),
+                        "In Settings -> Graphics, set Frame Generation Backend to Auto (or DLSS / FSR 3), or update MiniXS on the Play screen.".to_owned(),
+                    ],
+                    vec!["switch_safe_preset".to_owned(), "open_setup".to_owned()],
+                )
+            } else {
+                (
+                    "Upscaler / Frame Gen Runtime Issue",
+                    "A DLSS, FSR 3, or Intel XeSS Frame Generation runtime library failed to initialize."
+                        .to_owned(),
+                    vec![
+                        "Required SDK DLLs (NVIDIA Streamline, AMD FidelityFX, or Intel XeSS 3.0 libxess_fg.dll + libxell.dll) are missing or corrupt.".to_owned(),
+                        "The selected Frame Gen backend is unsupported on your GPU (e.g. DLSS FG requires RTX 40/50; use Backend: Auto or FSR 3 / XeSS).".to_owned(),
+                    ],
+                    vec![
+                        "Open Setup & Health to install or repair NVIDIA DLSS / AMD FSR 3 SDK DLLs (or drop XeSS SDK 3.0 DLLs into <exe>\\xess\\).".to_owned(),
+                        "In Settings -> Graphics, set Frame Gen Backend to Auto (or turn Frame Generation Off to isolate).".to_owned(),
+                    ],
+                    vec!["open_setup".to_owned(), "switch_safe_preset".to_owned()],
+                )
+            }
+        }
         "MXS-401" => (
             "DirectStorage / Corrupted Game Files",
             "DirectStorage reported a failed asset read (`dstorage: request failed`), which usually points to incomplete/corrupted game files or storage I/O errors."
@@ -1229,5 +1272,48 @@ mod tests {
         assert_eq!(res.preserved_files.len(), 2);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn user_termination_exit_codes_never_trigger_mxs_501() {
+        for code in [EXIT_STATUS_CONTROL_C, EXIT_DBG_TERMINATE_PROCESS] {
+            let report = diagnose_log_content(
+                "INFO starting session...\nINFO frame 1200\n",
+                "minixs-play-user-close.log",
+                Some(code),
+                Some("v2.1.0"),
+                &sample_host(50.0),
+                &sample_sanitize(),
+            );
+            assert_eq!(
+                report.primary_code, "MXS-000",
+                "exit code {code} should not trigger MXS-501"
+            );
+            assert_eq!(report.severity, "info");
+        }
+    }
+
+    #[test]
+    fn unsupported_xess_fg_type_classifies_as_mxs_302_with_upgrade_guidance() {
+        let log = "error: unsupported --fg-type 'xess' (expected auto, dlss, or fsr)\n";
+        let report = diagnose_log_content(
+            log,
+            "minixs-play-xess-old.log",
+            Some(2),
+            Some("v2.1.0"),
+            &sample_host(50.0),
+            &sample_sanitize(),
+        );
+        assert_eq!(report.primary_code, "MXS-302");
+        assert_eq!(report.severity, "error");
+        assert!(
+            report.summary.contains("v2.1.1-rc.4"),
+            "expected v2.1.1-rc.4 guidance in summary: {}",
+            report.summary
+        );
+        assert!(report
+            .fix_steps
+            .iter()
+            .any(|s| s.contains("v2.1.1-rc.4") && s.contains("Auto / DLSS / FSR")));
     }
 }

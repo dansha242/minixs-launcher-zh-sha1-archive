@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Check,
   ChevronDown,
@@ -69,10 +69,16 @@ export function DoctorModal({
   onSendReport,
   onClose,
 }: DoctorModalProps) {
-  const [evidenceOpen, setEvidenceOpen] = useState(false);
+  const [evidenceOpen, setEvidenceOpen] = useState(
+    () => report.evidence_lines.length >= 1 && report.evidence_lines.length <= 3
+  );
   const [copied, setCopied] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [appliedNotes, setAppliedNotes] = useState<string[]>([]);
+
+  useEffect(() => {
+    setEvidenceOpen(report.evidence_lines.length >= 1 && report.evidence_lines.length <= 3);
+  }, [report]);
 
   const sev = severityColors(report.severity);
   const actions = new Set(report.quick_actions);

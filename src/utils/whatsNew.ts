@@ -187,7 +187,7 @@ export function parseWhatsNewBullets(
 }
 
 export const FALLBACK_LAUNCHER_HIGHLIGHTS: string[] = [
-  "MiniXS Doctor (automatic post-crash diagnostics): automatically analyzes crashes and abnormal exits with priority-ordered root-cause codes (MXS-101 pagefile/commit exhaustion prioritized over downstream dstorage/GPU driver crashes, MXS-201 VRAM, MXS-202 TDR, MXS-301 missing DLL, etc.), saves sanitized per-log sidecar reports, and adds badges + View/Run Doctor to every log in the Logs tab.",
-  "Crowdsourced Pipeline Hash Sync: automatically downloads the community pipeline hash catalogue before Play (zero-quota static CDN with ETag caching, set-union merged safely into used-pipelines.txt & quad-pipelines.txt) and adds an opt-in delta hash sharing toggle + Sync Now button in Settings to reduce shader stutter for everyone.",
-  "One-click stale shader cache cleaner inside MiniXS Doctor: safely clears old shaders & pipelines\\blobs while preserving used-pipelines.txt and quad-pipelines.txt, reporting freed MB immediately.",
+  "Fixed MiniXS Doctor false-positive crash popups when pressing Stop or closing MiniXS cleanly: Stop now reports 'stopped by user' (no MXS-501 popup), Windows user-close exit codes (0xC000013A / 0x40010004) are never treated as crashes, and 60s+ user-stopped sessions still contribute unseen pipeline hashes when opted in.",
+  "Improved XeSS Frame Gen compatibility & Doctor diagnosis: recognizes unsupported --fg-type 'xess' on older builds as MXS-302 with clear upgrade guidance and guards selecting XeSS in Settings on builds older than v2.1.1-rc.4.",
+  "Doctor crash modal now auto-expands 'Matched log lines' when 1–3 lines matched so you see the exact error immediately without clicking.",
 ];
