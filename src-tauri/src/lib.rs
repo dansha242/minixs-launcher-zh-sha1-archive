@@ -559,12 +559,7 @@ async fn open_cache_folder(
             target.display()
         ));
     }
-    #[cfg(windows)]
-    {
-        let _ = std::process::Command::new("explorer.exe")
-            .arg(&target)
-            .spawn();
-    }
+    open_in_file_manager(&target, false);
     Ok(target.to_string_lossy().into_owned())
 }
 

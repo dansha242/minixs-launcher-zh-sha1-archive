@@ -1123,6 +1123,10 @@ pub fn larp_home_dir() -> PathBuf {
             return PathBuf::from(home);
         }
     }
+    #[cfg(not(windows))]
+    if let Some(local) = crate::wine::resolve_local_appdata(&crate::wine::active_runner()) {
+        return local.join("larp");
+    }
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
