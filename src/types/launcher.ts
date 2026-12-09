@@ -43,7 +43,7 @@ export interface LaunchSettings {
   upscaler: "dlss" | "fsr" | "off" | string;
   dlss_mode: "dlaa" | "quality" | "balanced" | "performance" | "off" | string;
   frame_gen: "off" | "auto" | "2x" | "3x" | "4x" | string;
-  frame_gen_type: "auto" | "dlss" | "fsr" | string;
+  frame_gen_type: "auto" | "dlss" | "fsr" | "xess" | string;
   frame_gen_ready: boolean;
   ray_tracing: boolean;
   ray_tracing_mode?: "off" | "sw" | "hw" | string;
@@ -189,6 +189,8 @@ export interface PreflightReport {
   build_valid: boolean;
   victory_home_exists: boolean;
   is_v2_build?: boolean;
+  xess_fg_installed?: boolean;
+  xess_fg_expected_dir?: string | null;
   items: PreflightItem[];
   mod_proxy_dlls: string[];
 }
@@ -375,11 +377,19 @@ export interface BootstrapState {
   victory_logs: LogFileSummary[];
   victory_home_path: string;
   default_cache_dir: string;
+  legacy_cache_dir?: string | null;
   default_data_dir: string;
   save_folders: SaveFolderInfo[];
   launcher_version: string;
   initial_tab: NavTab | null;
   relaunched_after_update: boolean;
+}
+
+export interface ClearCacheResult {
+  cleared_path: string;
+  removed_entries: number;
+  preflight: PreflightReport;
+  legacy_cache_dir?: string | null;
 }
 
 export interface ConfigAndPreflight {

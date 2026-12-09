@@ -449,7 +449,11 @@ export function PlayView({
       : s.upscaler === "fsr"
       ? "FSR"
       : "No upscaler",
-    s.frame_gen === "off" ? "FG Off" : `FG ${s.frame_gen}`,
+    s.frame_gen === "off"
+      ? "FG Off"
+      : s.frame_gen_type === "xess"
+      ? `XeFG ${s.frame_gen}`
+      : `FG ${s.frame_gen}`,
     s.ray_tracing_mode === "hw"
       ? "HW-RT (DXR 1.1)"
       : !isV2Build && (s.ray_tracing_mode === "sw" || (s.ray_tracing && s.ray_tracing_mode !== "off"))

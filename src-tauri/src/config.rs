@@ -1099,9 +1099,146 @@ pub fn larp_home_for_runtime_home(runtime_home: &Path) -> Option<PathBuf> {
     runtime_home.parent().map(|p| p.join("larp"))
 }
 
-/// Returns the canonical default cache directory (`%LOCALAPPDATA%\victory\cache`).
+/// Returns the canonical default legacy cache directory (`%LOCALAPPDATA%\victory\cache`).
 pub fn default_cache_dir(runtime_home: &Path) -> PathBuf {
     runtime_home.join("cache")
+}
+
+/// Returns the canonical default cache directory for the active MiniXS generation:
+/// - MiniXS v2.0+ (`is_v2_build == true`): `%LOCALAPPDATA%\larp\cache`
+/// - Legacy v1 (`is_v2_build == false`): `%LOCALAPPDATA%\victory\cache`
+pub fn default_cache_dir_for_version(runtime_home: &Path, is_v2_build: bool) -> PathBuf {
+    if is_v2_build {
+        if let Some(larp) = larp_home_for_runtime_home(runtime_home) {
+            return larp.join("cache");
+        }
+    }
+    default_cache_dir(runtime_home)
+}
+
+/// Returns `Some(%LOCALAPPDATA%\victory\cache)` only when running a v2.0+ build and a non-empty
+/// legacy v1 `victory\cache` directory still exists on disk for optional cleanup.
+pub fn existing_legacy_victory_cache_dir(
+    runtime_home: &Path,
+    is_v2_build: bool,
+) -> Option<PathBuf> {
+    if !is_v2_build {
+        return None;
+    }
+    let legacy = default_cache_dir(runtime_home);
+    let v2 = default_cache_dir_for_version(runtime_home, true);
+    if legacy == v2 || !legacy.is_dir() || crate::mods::is_symlink_or_reparse_point(&legacy) {
+        return None;
+    }
+    let has_any = std::fs::read_dir(&legacy)
+        .ok()
+        .and_then(|mut it| it.next())
+        .is_some();
+    has_any.then_some(legacy)
+}
+
+fn is_known_cache_entry_name(name: &str, is_dir: bool) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    if is_dir {
+        matches!(
+            lower.as_str(),
+            "shaders" | "pipelines" | "textures" | "blobs" | "dxil" | "pso"
+        ) || lower.starts_with("blobs-")
+            || lower.starts_with("shaders-")
+            || lower.starts_with("pipelines-")
+    } else {
+        lower.starts_with("warm-manifest-")
+            || lower.ends_with(".bin")
+            || lower.ends_with(".cache")
+            || lower.ends_with(".dxbc")
+            || lower.ends_with(".dxil")
+            || lower.ends_with(".pso")
+            || lower == "early-pipelines.txt"
+    }
+}
+
+/// Safely clears shader/pipeline cache entries inside `cache_dir` without ever removing arbitrary
+/// user folders, symlinks/junctions, system directories, or browser profiles.
+pub fn clear_cache_contents_safely(cache_dir: &Path, is_custom_override: bool) -> Result<usize> {
+    if crate::mods::has_parent_traversal(cache_dir) {
+        anyhow::bail!("Refusing cache path containing '..' traversal.");
+    }
+    if !cache_dir.exists() {
+        return Ok(0);
+    }
+    if crate::mods::is_symlink_or_reparse_point(cache_dir) || !cache_dir.is_dir() {
+        anyhow::bail!("Refusing to clear non-directory or symlinked cache path.");
+    }
+    let canon = std::fs::canonicalize(cache_dir)
+        .with_context(|| format!("resolving cache path {}", cache_dir.display()))?;
+    let Some(parent) = canon.parent() else {
+        anyhow::bail!("Refusing to clear filesystem root.");
+    };
+    if parent.parent().is_none() {
+        anyhow::bail!("Refusing to clear top-level directory.");
+    }
+    if canon.join("MicrosoftGame.Config").is_file() || canon.join("MicrosoftGame.config").is_file() {
+        anyhow::bail!("Refusing to clear a game install directory.");
+    }
+    let norm = canon
+        .to_string_lossy()
+        .replace('/', "\\")
+        .to_ascii_lowercase();
+    for bad in [
+        r"\google\chrome",
+        r"\microsoft\edge",
+        r"\mozilla\firefox",
+        r"\windows\",
+        r"\program files",
+    ] {
+        if norm.contains(bad) {
+            anyhow::bail!("Refusing to clear protected system or browser directory.");
+        }
+    }
+
+    if !is_custom_override {
+        let leaf_ok = canon
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("cache"));
+        let parent_ok = parent
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("larp") || n.eq_ignore_ascii_case("victory"));
+        if !leaf_ok || !parent_ok {
+            anyhow::bail!("Refusing to clear unexpected default cache directory.");
+        }
+    }
+
+    let mut removed = 0usize;
+    let entries = std::fs::read_dir(&canon)
+        .with_context(|| format!("reading cache directory {}", canon.display()))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if crate::mods::is_symlink_or_reparse_point(&path) {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        let is_dir = meta.file_type().is_dir();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !is_known_cache_entry_name(name, is_dir) {
+            continue;
+        }
+        if is_dir {
+            std::fs::remove_dir_all(&path)
+                .with_context(|| format!("clearing cache folder {}", path.display()))?;
+            removed += 1;
+        } else if meta.file_type().is_file() {
+            std::fs::remove_file(&path)
+                .with_context(|| format!("removing cache file {}", path.display()))?;
+            removed += 1;
+        }
+    }
+    Ok(removed)
 }
 
 /// Returns the canonical default saves/data directory (`%LOCALAPPDATA%\victory\data`).
@@ -2236,6 +2373,11 @@ pub fn build_play_args_for_build(
     args.push("--dlss".to_owned());
     args.push(effective_dlss.to_owned());
 
+    let fg_type = match settings.frame_gen_type.as_str() {
+        "dlss" | "fsr" | "xess" | "auto" => settings.frame_gen_type.as_str(),
+        _ => "auto",
+    };
+
     let fg_multiplier: Option<u32> = match settings.frame_gen.as_str() {
         "auto" | "2x" => Some(2),
         "3x" => Some(3),
@@ -2245,16 +2387,17 @@ pub fn build_play_args_for_build(
         _ => None,
     };
     if let Some(mult) = fg_multiplier {
+        let clamped_mult = if fg_type == "xess" {
+            mult.clamp(2, 4)
+        } else {
+            mult
+        };
         args.push("--framegen".to_owned());
-        args.push(mult.to_string());
+        args.push(clamped_mult.to_string());
     } else if settings.frame_gen_ready {
         args.push("--framegen-ready".to_owned());
     }
 
-    let fg_type = match settings.frame_gen_type.as_str() {
-        "dlss" | "fsr" | "auto" => settings.frame_gen_type.as_str(),
-        _ => "auto",
-    };
     args.push("--fg-type".to_owned());
     args.push(fg_type.to_owned());
 
@@ -2588,7 +2731,75 @@ mod tests {
         assert_eq!(effective_frame_gen_type("dlss", false), "auto");
         assert_eq!(effective_frame_gen_type("dlss", true), "dlss");
         assert_eq!(effective_frame_gen_type("fsr", false), "fsr");
+        assert_eq!(effective_frame_gen_type("xess", false), "xess");
+        assert_eq!(effective_frame_gen_type("xess", true), "xess");
         assert_eq!(effective_frame_gen_type("auto", false), "auto");
+    }
+
+    #[test]
+    fn build_play_args_supports_xess_frame_generation_2x_to_4x() {
+        for (setting, expected_mult) in [("auto", "2"), ("2x", "2"), ("3x", "3"), ("4x", "4")] {
+            let mut s = LaunchSettings::default();
+            s.frame_gen = setting.to_owned();
+            s.frame_gen_type = "xess".to_owned();
+            let args = build_play_args_for_build(
+                Path::new(r"D:\Title\sample_title.exe"),
+                &s,
+                "VICTORY_",
+                true,
+            );
+            assert!(
+                args.windows(2).any(|w| w == ["--fg-type", "xess"]),
+                "expected --fg-type xess in {args:?}"
+            );
+            assert!(
+                args.windows(2).any(|w| w == ["--framegen", expected_mult]),
+                "expected --framegen {expected_mult} for {setting} in {args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn default_cache_dir_for_version_uses_larp_for_v2_and_clears_cache_safely() {
+        let root = std::env::temp_dir().join(format!(
+            "minixs-cache-v0211-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let victory_home = root.join("victory");
+        let larp_cache = root.join("larp").join("cache");
+        let victory_cache = victory_home.join("cache");
+        std::fs::create_dir_all(larp_cache.join("pipelines").join("blobs-v1")).unwrap();
+        std::fs::create_dir_all(victory_cache.join("shaders")).unwrap();
+        std::fs::write(
+            larp_cache.join("pipelines").join("blobs-v1").join("warm-manifest-v1.bin"),
+            b"warm",
+        )
+        .unwrap();
+        std::fs::write(larp_cache.join("keep-notes.txt"), b"unrelated").unwrap();
+        std::fs::write(victory_cache.join("shaders").join("s1.dxil"), b"dxil").unwrap();
+
+        assert_eq!(default_cache_dir_for_version(&victory_home, true), larp_cache);
+        assert_eq!(default_cache_dir_for_version(&victory_home, false), victory_cache);
+        assert_eq!(
+            existing_legacy_victory_cache_dir(&victory_home, true),
+            Some(victory_cache.clone())
+        );
+        assert_eq!(existing_legacy_victory_cache_dir(&victory_home, false), None);
+
+        // Safe clear removes known cache directories/files and preserves unrelated files
+        let removed = clear_cache_contents_safely(&larp_cache, false).unwrap();
+        assert_eq!(removed, 1);
+        assert!(!larp_cache.join("pipelines").exists());
+        assert!(larp_cache.join("keep-notes.txt").exists());
+
+        // Refuses traversal and protected paths
+        assert!(clear_cache_contents_safely(&larp_cache.join(".."), false).is_err());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

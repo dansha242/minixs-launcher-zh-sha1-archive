@@ -187,7 +187,7 @@ export function parseWhatsNewBullets(
 }
 
 export const FALLBACK_LAUNCHER_HIGHLIGHTS: string[] = [
-  "Fixed 'Step 1 of 2: Translating shaders' running on every MiniXS v2.0+ launch: cache detection now scans %LOCALAPPDATA%\\larp\\cache\\pipelines\\blobs-*\\warm-manifest-v1.bin (alongside legacy %LOCALAPPDATA%\\victory\\cache), Setup turns green once warmed, and v2.0+ builds no longer auto-run legacy v1 offline shader warmup before Play.",
-  "Full MiniXS compatibility across keys, logs, and screenshots: accepts and redacts both new mxs_t_... and legacy mvi_t_... tester keys, discovers runtime logs in both %LOCALAPPDATA%\\larp\\logs and %LOCALAPPDATA%\\victory\\logs, and recognizes minixs-*.png, minivi-*.png, and larp-*.png screenshots.",
-  "Built-in FAQ & Common Fixes modal: click the new FAQ button in the sidebar footer for quick answers on first-launch shader caching, 8 GB vs 12+ GB VRAM + Auto Stream Budget, RT & Frame Gen (DLSS / AMD RDNA 4 FSR 3.1), stray d3d12.dll / DXCache fixes, Mods, and playability.minixs.dev.",
+  "Hardened Mods deletion safety: strictly canonicalizes paths, rejects '..' traversal, symlinks/NTFS junctions, non-mods folders, game roots, and system/browser directories, and shows the exact resolved folder & file in the delete confirmation dialog.",
+  "Updated v2.0+ Cache Folder display & actions in Settings: MiniXS v2.0+ builds now display and manage %LOCALAPPDATA%\\larp\\cache (with Open Folder, safe Clear Cache, and optional legacy victory\\cache cleanup when present).",
+  "Added Intel XeSS Frame Generation (XeFG) support for MiniXS v2.1.1-rc.4+: pick Backend: XeSS (XeFG) with 2x–4x Frame Gen (--fg-type xess --framegen <2|3|4>), with automatic detection of xess\\libxess_fg.dll + xess\\libxell.dll (or LARP_XESS_PATH) and an inline setup hint when missing.",
 ];

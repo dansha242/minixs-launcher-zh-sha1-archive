@@ -6,6 +6,7 @@ import type {
   AddModResult,
   BootstrapState,
   BuildToolchainStatus,
+  ClearCacheResult,
   ConfigAndPreflight,
   FeedbackLogChoice,
   LabRunReadyEvent,
@@ -63,6 +64,9 @@ export const api = {
   deleteSaveBackup: (backupId: string) =>
     invoke<SaveBackupInfo[]>("delete_save_backup", { backupId }),
   openSavesFolder: () => invoke<void>("open_saves_folder"),
+  openCacheFolder: (legacy = false) => invoke<string>("open_cache_folder", { legacy }),
+  clearCacheFolder: (legacy = false) =>
+    invoke<ClearCacheResult>("clear_cache_folder", { legacy }),
   listMods: () => invoke<ModsState>("list_mods"),
   openModsFolder: () => invoke<string>("open_mods_folder"),
   toggleMod: (path: string, enabled: boolean) =>

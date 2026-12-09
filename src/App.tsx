@@ -1860,7 +1860,36 @@ export default function App() {
               totalModsCount={(modsState?.mods ?? []).length}
               onOpenModsTab={() => setActiveTab("mods")}
               defaultCacheDir={state.default_cache_dir}
+              legacyCacheDir={state.legacy_cache_dir ?? null}
               defaultDataDir={state.default_data_dir}
+              xessFgInstalled={Boolean(state.preflight.xess_fg_installed)}
+              xessFgExpectedDir={state.preflight.xess_fg_expected_dir ?? null}
+              onOpenCacheFolder={(legacy = false) => {
+                api
+                  .openCacheFolder(legacy)
+                  .catch((e) => showToast(`Could not open cache folder: ${e}`));
+              }}
+              onClearCacheFolder={async (legacy = false) => {
+                try {
+                  const res = await api.clearCacheFolder(legacy);
+                  setState((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          preflight: res.preflight,
+                          legacy_cache_dir: res.legacy_cache_dir ?? null,
+                        }
+                      : prev
+                  );
+                  showToast(
+                    res.removed_entries > 0
+                      ? `Cleared ${res.removed_entries} cache ${res.removed_entries === 1 ? "entry" : "entries"} in ${res.cleared_path}.`
+                      : `No shader/pipeline cache files found in ${res.cleared_path}.`
+                  );
+                } catch (e) {
+                  showToast(`Could not clear cache: ${e}`);
+                }
+              }}
               autoUpdateLauncher={state.config.auto_update_launcher}
               onToggleAutoUpdateLauncher={async (enabled) => {
                 const config = await api.setAutoUpdateLauncher(enabled);

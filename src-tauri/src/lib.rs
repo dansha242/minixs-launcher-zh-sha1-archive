@@ -22,18 +22,18 @@ use tauri_plugin_opener::OpenerExt;
 use tokio::sync::Mutex;
 
 use crate::config::{
-    effective_frame_gen_type,
     apply_launch_settings_to_config, apply_portwatch_lab_isolation, build_play_args_for_build,
-    build_play_env, build_portwatch_lab_isolated_settings, config_file_path,
-    create_save_backup as create_save_backup_files, default_cache_dir, default_data_dir,
+    build_play_env, build_portwatch_lab_isolated_settings, clear_cache_contents_safely,
+    config_file_path, create_save_backup as create_save_backup_files, default_cache_dir,
+    default_cache_dir_for_version, default_data_dir,
     delete_save_backup as delete_save_backup_files, discover_save_folders, effective_env_prefix,
-    ensure_builtin_profiles, import_save_folder as import_save_folder_files, is_builtin_profile_id,
-    is_minivi_v2_version, should_auto_run_v1_shader_warmup,
+    effective_frame_gen_type, ensure_builtin_profiles, existing_legacy_victory_cache_dir,
+    import_save_folder as import_save_folder_files, is_builtin_profile_id, is_minivi_v2_version,
     list_save_backups as list_save_backup_entries, load_config_from, migrate_config_rt_modes,
     normalize_perf_log_share_mode, reconcile_builtin_profiles_for_version,
-    record_minivi_version_launch,
-    resolve_data_dir, restore_save_backup as restore_save_backup_files, sanitize_extra_vars,
-    save_config_to, select_profile_in_config, sync_victory_menu_file,
+    record_minivi_version_launch, resolve_data_dir,
+    restore_save_backup as restore_save_backup_files, sanitize_extra_vars, save_config_to,
+    select_profile_in_config, should_auto_run_v1_shader_warmup, sync_victory_menu_file,
     update_custom_profile_in_config, validate_game_dir_path, validate_game_dir_structure,
     validate_game_exe_path, version_supports_hw_rt, victory_home_dir, InstalledBuild,
     LaunchProfile, LaunchSettings, LauncherConfig, SaveBackupInfo, SaveFolderInfo,
@@ -128,11 +128,20 @@ pub struct BootstrapState {
     pub victory_logs: Vec<LogFileSummary>,
     pub victory_home_path: String,
     pub default_cache_dir: String,
+    pub legacy_cache_dir: Option<String>,
     pub default_data_dir: String,
     pub save_folders: Vec<SaveFolderInfo>,
     pub launcher_version: String,
     pub initial_tab: Option<String>,
     pub relaunched_after_update: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClearCacheResult {
+    pub cleared_path: String,
+    pub removed_entries: usize,
+    pub preflight: PreflightReport,
+    pub legacy_cache_dir: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -206,7 +215,7 @@ fn preflight_for_cfg(cfg: &LauncherConfig, hw: &HardwareInfo) -> PreflightReport
             }
         }
     }
-    run_preflight_for_build_with_nv_state(
+    let mut report = run_preflight_for_build_with_nv_state(
         cfg.title_dir.as_deref(),
         cfg.title_exe.as_deref(),
         active.map(|b| b.exe_path.as_str()),
@@ -215,7 +224,37 @@ fn preflight_for_cfg(cfg: &LauncherConfig, hw: &HardwareInfo) -> PreflightReport
         &cfg.launch_settings.console_profile,
         cfg.nv_shader_heap_applied_exe.as_deref(),
         cfg.nv_shader_heap_applied_mb,
-    )
+    );
+    // Also respect a user-configured `LARP_XESS_PATH` override in Custom Env Vars.
+    if !report.xess_fg_installed {
+        let custom_xess = cfg.launch_settings.extra_vars.iter().find_map(|ev| {
+            (ev.enabled && ev.key.trim().eq_ignore_ascii_case("LARP_XESS_PATH"))
+                .then(|| ev.value.trim())
+                .filter(|v| !v.is_empty())
+        });
+        if let Some(custom_dir) = custom_xess {
+            let build_dir = active
+                .map(|b| PathBuf::from(&b.exe_path))
+                .and_then(|p| p.parent().map(Path::to_path_buf));
+            if let Some(found_dir) =
+                crate::preflight::find_xess_fg_dir(build_dir.as_deref(), Some(custom_dir))
+            {
+                let valid = ["libxess_fg.dll", "libxell.dll"]
+                    .iter()
+                    .all(|f| crate::preflight::validate_dll(&found_dir.join(f)).is_ok());
+                if valid {
+                    report.xess_fg_installed = true;
+                    if let Some(item) = report.items.iter_mut().find(|i| i.id == "xess_sdk") {
+                        item.status = crate::preflight::CheckStatus::Ok;
+                        item.summary =
+                            "Installed via LARP_XESS_PATH (libxess_fg.dll + libxell.dll verified)"
+                                .to_owned();
+                    }
+                }
+            }
+        }
+    }
+    report
 }
 
 #[tauri::command]
@@ -282,9 +321,11 @@ async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapStat
         session_logs,
         victory_logs,
         victory_home_path: runtime_home.to_string_lossy().into_owned(),
-        default_cache_dir: default_cache_dir(&runtime_home)
+        default_cache_dir: default_cache_dir_for_version(&runtime_home, preflight.is_v2_build)
             .to_string_lossy()
             .into_owned(),
+        legacy_cache_dir: existing_legacy_victory_cache_dir(&runtime_home, preflight.is_v2_build)
+            .map(|p| p.to_string_lossy().into_owned()),
         default_data_dir: default_data_dir(&runtime_home)
             .to_string_lossy()
             .into_owned(),
@@ -404,6 +445,96 @@ async fn list_mods(state: State<'_, AppState>) -> Result<crate::mods::ModsState,
         &global_dir,
         build_exe.as_deref(),
     ))
+}
+
+#[tauri::command]
+async fn open_cache_folder(
+    legacy: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let cfg = state.config.lock().await.clone();
+    let runtime_home = victory_home_dir();
+    let is_v2 = preflight_for_cfg(&cfg, &state.hardware).is_v2_build;
+    let target = if legacy.unwrap_or(false) {
+        default_cache_dir(&runtime_home)
+    } else if let Some(custom) = cfg
+        .launch_settings
+        .cache_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        PathBuf::from(custom)
+    } else {
+        default_cache_dir_for_version(&runtime_home, is_v2)
+    };
+    if !legacy.unwrap_or(false) {
+        std::fs::create_dir_all(&target)
+            .map_err(|e| format!("Could not create cache folder {}: {e}", target.display()))?;
+    } else if !target.is_dir() {
+        return Err(format!(
+            "Legacy cache folder does not exist: {}",
+            target.display()
+        ));
+    }
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("explorer.exe")
+            .arg(&target)
+            .spawn();
+    }
+    Ok(target.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+async fn clear_cache_folder(
+    legacy: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<ClearCacheResult, String> {
+    {
+        let r = state.runner.lock().await;
+        if r.status.running {
+            return Err("Stop MiniXS before clearing the shader & pipeline cache.".to_owned());
+        }
+    }
+    let runtime_home = victory_home_dir();
+    let (target, is_custom, is_v2) = {
+        let cfg = state.config.lock().await.clone();
+        let is_v2 = preflight_for_cfg(&cfg, &state.hardware).is_v2_build;
+        if legacy.unwrap_or(false) {
+            (default_cache_dir(&runtime_home), false, is_v2)
+        } else if let Some(custom) = cfg
+            .launch_settings
+            .cache_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            (PathBuf::from(custom), true, is_v2)
+        } else {
+            (default_cache_dir_for_version(&runtime_home, is_v2), false, is_v2)
+        }
+    };
+
+    let removed_entries =
+        clear_cache_contents_safely(&target, is_custom).map_err(|e| format!("{e:#}"))?;
+
+    let preflight = {
+        let mut guard = state.config.lock().await;
+        if !legacy.unwrap_or(false) && !guard.warmed_build_shas.is_empty() {
+            guard.warmed_build_shas.clear();
+            let _ = save_config_to(&config_file_path(), &guard);
+        }
+        preflight_for_cfg(&guard, &state.hardware)
+    };
+
+    Ok(ClearCacheResult {
+        cleared_path: target.to_string_lossy().into_owned(),
+        removed_entries,
+        preflight,
+        legacy_cache_dir: existing_legacy_victory_cache_dir(&runtime_home, is_v2)
+            .map(|p| p.to_string_lossy().into_owned()),
+    })
 }
 
 #[tauri::command]
@@ -3431,6 +3562,8 @@ pub fn run() {
             import_save_folder,
             delete_save_backup,
             open_saves_folder,
+            open_cache_folder,
+            clear_cache_folder,
             list_mods,
             open_mods_folder,
             toggle_mod,

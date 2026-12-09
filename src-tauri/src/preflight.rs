@@ -17,6 +17,7 @@ const FSR_FILES: [&str; 2] = [
     "amd_fidelityfx_loader_dx12.dll",
     "amd_fidelityfx_framegeneration_dx12.dll",
 ];
+const XESS_FILES: [&str; 2] = ["libxess_fg.dll", "libxell.dll"];
 const PROXY_MOD_DLLS: [&str; 7] = [
     "winmm.dll",
     "version.dll",
@@ -55,6 +56,10 @@ pub struct PreflightReport {
     pub victory_home_exists: bool,
     #[serde(default)]
     pub is_v2_build: bool,
+    #[serde(default)]
+    pub xess_fg_installed: bool,
+    #[serde(default)]
+    pub xess_fg_expected_dir: Option<String>,
     pub items: Vec<PreflightItem>,
     pub mod_proxy_dlls: Vec<String>,
 }
@@ -214,6 +219,32 @@ fn find_fsr(victory_home: &Path, build_dir: Option<&Path>) -> Option<PathBuf> {
     candidates
         .into_iter()
         .find(|d| FSR_FILES.iter().all(|f| d.join(f).is_file()))
+}
+
+/// Locates Intel XeSS SDK 3.0 Frame Generation DLLs (`libxess_fg.dll` and `libxell.dll`) in
+/// `<LARP_XESS_PATH>` (if provided or set in the process environment) or `<build_dir>\xess\`.
+pub fn find_xess_fg_dir(build_dir: Option<&Path>, custom_xess_path: Option<&str>) -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(custom) = custom_xess_path.map(str::trim).filter(|s| !s.is_empty()) {
+        let p = PathBuf::from(custom);
+        candidates.push(p.clone());
+        candidates.push(p.join("xess"));
+    }
+    if let Ok(env_dir) = std::env::var("LARP_XESS_PATH") {
+        let trimmed = env_dir.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            candidates.push(p.clone());
+            candidates.push(p.join("xess"));
+        }
+    }
+    if let Some(bd) = build_dir {
+        candidates.push(bd.join("xess"));
+        candidates.push(bd.to_path_buf());
+    }
+    candidates
+        .into_iter()
+        .find(|d| XESS_FILES.iter().all(|f| d.join(f).is_file()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1071,6 +1102,53 @@ pub fn run_preflight_full(
         }
     }
 
+    // 5b. Intel XeSS Frame Generation (XeFG — MiniXS v2.1.1-rc.4+)
+    let xess_fg_expected_dir = build_dir.map(|bd| bd.join("xess").to_string_lossy().into_owned());
+    let xess_fg_installed = match find_xess_fg_dir(build_dir, None) {
+        Some(dir) => {
+            let broken = XESS_FILES
+                .iter()
+                .find_map(|f| validate_dll(&dir.join(f)).err().map(|e| format!("{f}: {e}")));
+            if let Some(err) = broken {
+                items.push(PreflightItem {
+                    id: "xess_sdk".to_owned(),
+                    label: "Intel XeSS Frame Generation (XeFG)".to_owned(),
+                    status: CheckStatus::Corrupt,
+                    summary: "XeSS SDK DLLs appear incomplete or corrupt".to_owned(),
+                    detail: err,
+                    helper_action: None,
+                });
+                false
+            } else {
+                items.push(PreflightItem {
+                    id: "xess_sdk".to_owned(),
+                    label: "Intel XeSS Frame Generation (XeFG)".to_owned(),
+                    status: CheckStatus::Ok,
+                    summary: "Installed (libxess_fg.dll + libxell.dll verified)".to_owned(),
+                    detail: "Intel XeSS Frame Generation (2x–4x, cross-vendor) is ready when Backend: XeSS (XeFG) is selected.".to_owned(),
+                    helper_action: None,
+                });
+                true
+            }
+        }
+        None => {
+            let hint_dir = xess_fg_expected_dir
+                .as_deref()
+                .unwrap_or("<MiniXS.exe folder>\\xess");
+            items.push(PreflightItem {
+                id: "xess_sdk".to_owned(),
+                label: "Intel XeSS Frame Generation (XeFG)".to_owned(),
+                status: CheckStatus::Optional,
+                summary: "Not installed (optional)".to_owned(),
+                detail: format!(
+                    "Drop Intel XeSS SDK 3.0 DLLs (libxess_fg.dll and libxell.dll) into {hint_dir} or set LARP_XESS_PATH."
+                ),
+                helper_action: None,
+            });
+            false
+        }
+    };
+
     // 6. Shader cache / preload status (checks BOTH v2.0+ `%LOCALAPPDATA%\larp\cache` including
     //    `pipelines\blobs-*\warm-manifest-*.bin` AND legacy `%LOCALAPPDATA%\victory\cache`).
     let larp_cache_dir = crate::config::larp_home_for_runtime_home(victory_home)
@@ -1173,6 +1251,8 @@ pub fn run_preflight_full(
         build_valid,
         victory_home_exists: victory_home.is_dir(),
         is_v2_build: needs_agility_620,
+        xess_fg_installed,
+        xess_fg_expected_dir,
         items,
         mod_proxy_dlls,
     }
@@ -1871,6 +1951,71 @@ mod tests {
             after_item.summary.contains("larp\\cache"),
             "unexpected summary: {}",
             after_item.summary
+        );
+    }
+
+    #[test]
+    fn detects_xess_fg_sdk_dlls_beside_exe_and_via_custom_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let build_dir = temp.path().join("build");
+        std::fs::create_dir_all(&build_dir).unwrap();
+        let build_exe = build_dir.join("MiniXS.exe");
+        std::fs::write(&build_exe, b"MZfake").unwrap();
+
+        let victory_home = temp.path().join("victory");
+        std::fs::create_dir_all(&victory_home).unwrap();
+
+        let missing = run_preflight_full(
+            None,
+            None,
+            Some(build_exe.to_str().unwrap()),
+            Some("v2.1.1-rc.4"),
+            &sample_hw(false),
+            &victory_home,
+            "series-x",
+            None,
+            None,
+            None,
+        );
+        assert!(!missing.xess_fg_installed);
+        assert_eq!(
+            missing.xess_fg_expected_dir.as_deref(),
+            Some(build_dir.join("xess").to_string_lossy().as_ref())
+        );
+
+        // Drop valid PE headers (>1024 bytes) into <build_dir>\xess\
+        let xess_dir = build_dir.join("xess");
+        std::fs::create_dir_all(&xess_dir).unwrap();
+        let mut fake_dll = vec![0u8; 2048];
+        fake_dll[0] = b'M';
+        fake_dll[1] = b'Z';
+        std::fs::write(xess_dir.join("libxess_fg.dll"), &fake_dll).unwrap();
+        std::fs::write(xess_dir.join("libxell.dll"), &fake_dll).unwrap();
+
+        let found = run_preflight_full(
+            None,
+            None,
+            Some(build_exe.to_str().unwrap()),
+            Some("v2.1.1-rc.4"),
+            &sample_hw(false),
+            &victory_home,
+            "series-x",
+            None,
+            None,
+            None,
+        );
+        assert!(found.xess_fg_installed);
+        let item = found.items.iter().find(|i| i.id == "xess_sdk").unwrap();
+        assert_eq!(item.status, CheckStatus::Ok);
+
+        // Also detects custom LARP_XESS_PATH directly
+        let custom_dir = temp.path().join("custom_xess");
+        std::fs::create_dir_all(&custom_dir).unwrap();
+        std::fs::write(custom_dir.join("libxess_fg.dll"), &fake_dll).unwrap();
+        std::fs::write(custom_dir.join("libxell.dll"), &fake_dll).unwrap();
+        assert_eq!(
+            find_xess_fg_dir(None, Some(custom_dir.to_str().unwrap())),
+            Some(custom_dir)
         );
     }
 }

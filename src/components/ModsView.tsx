@@ -624,9 +624,11 @@ export function ModsView({
               </button>
             </div>
             <p style={{ margin: "0 0 10px", fontSize: 13, color: "var(--text-secondary)", lineHeight: 1.5 }}>
-              Permanently delete <strong className="mono">{pendingRemove.file_name}</strong> from{" "}
-              <span className="mono">{sourceFolderBadge(pendingRemove.source)}</span>? To keep the
-              file on disk without loading it, use the toggle switch instead.
+              Permanently delete <strong>1 file</strong> (<strong className="mono">{pendingRemove.file_name}</strong>,{" "}
+              {formatFileSize(pendingRemove.size_bytes)}) from{" "}
+              <span className="mono">{sourceFolderBadge(pendingRemove.source)}</span>? Only this single mod
+              file inside the verified <span className="mono">mods\</span> folder will be removed. To keep
+              it on disk without loading it, use the toggle switch instead.
             </p>
             <div
               className="mono"
@@ -634,13 +636,23 @@ export function ModsView({
                 fontSize: 11,
                 color: "var(--text-muted)",
                 background: "var(--surface-2, rgba(255,255,255,0.04))",
-                padding: "7px 9px",
+                padding: "8px 10px",
                 borderRadius: 6,
                 wordBreak: "break-all",
                 marginBottom: 16,
+                display: "flex",
+                flexDirection: "column",
+                gap: 4,
               }}
             >
-              {pendingRemove.path}
+              <div>
+                <span style={{ color: "var(--text-secondary)" }}>Folder: </span>
+                {pendingRemove.path.replace(/[\\/][^\\/]+$/, "")}
+              </div>
+              <div>
+                <span style={{ color: "var(--text-secondary)" }}>File (1): </span>
+                {pendingRemove.path}
+              </div>
             </div>
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
               <button
