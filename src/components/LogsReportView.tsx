@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { BarChart3, Camera, Check, Copy, FileText, FolderOpen, Send } from "lucide-react";
+import { BarChart3, Camera, Check, ChevronDown, ChevronRight, Copy, FileText, FolderOpen, Send, Stethoscope } from "lucide-react";
 
 import { RunAnalyticsPanel } from "./RunAnalyticsPanel";
 import type {
@@ -48,6 +48,34 @@ interface LogsReportViewProps {
   onSubmitGithubIssue: () => void;
   onOpenLogsFolder: () => void;
   onUpdateCustomRedactions: (terms: string[]) => void;
+  onRunDoctor?: (logPath: string, force?: boolean) => Promise<void>;
+  doctorBusyPath?: string | null;
+}
+
+function doctorBadgeStyle(severity?: string | null): {
+  background: string;
+  border: string;
+  color: string;
+} {
+  if (severity === "error") {
+    return {
+      background: "rgba(239, 68, 68, 0.16)",
+      border: "1px solid rgba(239, 68, 68, 0.45)",
+      color: "var(--err, #f87171)",
+    };
+  }
+  if (severity === "warning") {
+    return {
+      background: "rgba(245, 158, 11, 0.16)",
+      border: "1px solid rgba(245, 158, 11, 0.45)",
+      color: "var(--warn, #fbbf24)",
+    };
+  }
+  return {
+    background: "rgba(59, 130, 246, 0.14)",
+    border: "1px solid rgba(59, 130, 246, 0.35)",
+    color: "var(--accent)",
+  };
 }
 
 type LogFilterKind = "all" | "errors" | "warnings" | "perf";
@@ -90,6 +118,8 @@ export function LogsReportView({
   onSubmitGithubIssue,
   onOpenLogsFolder,
   onUpdateCustomRedactions,
+  onRunDoctor,
+  doctorBusyPath = null,
 }: LogsReportViewProps) {
   const [search, setSearch] = useState("");
   const [filterKind, setFilterKind] = useState<LogFilterKind>("all");
@@ -99,7 +129,13 @@ export function LogsReportView({
   const [copiedShotPath, setCopiedShotPath] = useState<string | null>(null);
   const [previewMode, setPreviewMode] = useState<PreviewMode>("none");
   const [redactInput, setRedactInput] = useState(customRedactions.join(", "));
+  const [doctorHistoryOpen, setDoctorHistoryOpen] = useState(false);
   const boxRef = useRef<HTMLDivElement | null>(null);
+
+  const selectedLogSummary = useMemo(
+    () => victoryLogs.find((f) => f.path === selectedLogPath) ?? null,
+    [victoryLogs, selectedLogPath]
+  );
 
   useEffect(() => {
     setRedactInput(customRedactions.join(", "));
@@ -203,10 +239,35 @@ export function LogsReportView({
             <option value="">Live Session ({sessionLogs.length} lines)</option>
             {victoryLogs.map((f) => (
               <option key={f.path} value={f.path}>
+                {f.doctor_code ? `[${f.doctor_code}] ` : ""}
                 {f.name} ({Math.max(1, Math.round(f.size_bytes / 1024))} KB)
               </option>
             ))}
           </select>
+
+          {selectedLogPath !== "" && onRunDoctor && (
+            <button
+              type="button"
+              className="btn"
+              disabled={doctorBusyPath === selectedLogPath}
+              onClick={() => onRunDoctor(selectedLogPath, false)}
+              title={
+                selectedLogSummary?.doctor_code
+                  ? `View MiniXS Doctor diagnosis (${selectedLogSummary.doctor_code}: ${selectedLogSummary.doctor_title ?? ""})`
+                  : "Run MiniXS Doctor on this log file"
+              }
+              style={{ display: "inline-flex", alignItems: "center", gap: 5 }}
+            >
+              <Stethoscope size={13} />
+              <span>
+                {doctorBusyPath === selectedLogPath
+                  ? "Diagnosing..."
+                  : selectedLogSummary?.doctor_code
+                  ? `View Doctor (${selectedLogSummary.doctor_code})`
+                  : "Run Doctor"}
+              </span>
+            </button>
+          )}
 
           {selectedLogPath !== "" && (
             <div className="seg" role="tablist" aria-label="Log inspection mode">
@@ -330,18 +391,181 @@ export function LogsReportView({
               .replace(/^minivi-play-/i, "")
               .replace(/^victory-play-/i, "")
               .replace(/\.log$/i, "");
+            const hasBadge = Boolean(f.doctor_code && f.doctor_code !== "MXS-000");
             return (
-              <button
+              <div
                 key={f.path}
-                type="button"
-                className={`logs-recent-chip mono ${isActive ? "active" : ""}`}
-                title={`View Run Analytics & Charts for ${f.name}`}
-                onClick={() => onSelectLogSource(f.path, true)}
+                style={{ display: "inline-flex", alignItems: "center", gap: 3 }}
               >
-                <BarChart3 size={11} />
-                <span>{shortName}</span>
-                <span className="logs-recent-kb">{Math.max(1, Math.round(f.size_bytes / 1024))}K</span>
-              </button>
+                <button
+                  type="button"
+                  className={`logs-recent-chip mono ${isActive ? "active" : ""}`}
+                  title={`View Run Analytics & Charts for ${f.name}`}
+                  onClick={() => onSelectLogSource(f.path, true)}
+                >
+                  <BarChart3 size={11} />
+                  <span>{shortName}</span>
+                  {hasBadge && (
+                    <span
+                      className="mono"
+                      style={{
+                        ...doctorBadgeStyle(f.doctor_severity),
+                        fontSize: 10,
+                        fontWeight: 700,
+                        padding: "0 5px",
+                        borderRadius: 99,
+                        lineHeight: "15px",
+                      }}
+                      title={f.doctor_title ?? f.doctor_code ?? undefined}
+                    >
+                      {f.doctor_code}
+                    </span>
+                  )}
+                  <span className="logs-recent-kb">
+                    {Math.max(1, Math.round(f.size_bytes / 1024))}K
+                  </span>
+                </button>
+                {onRunDoctor && (
+                  <button
+                    type="button"
+                    className="logs-recent-chip"
+                    disabled={doctorBusyPath === f.path}
+                    onClick={() => onRunDoctor(f.path, false)}
+                    title={
+                      f.doctor_code
+                        ? `View Doctor (${f.doctor_code})`
+                        : `Run MiniXS Doctor on ${f.name}`
+                    }
+                    style={{ padding: "3px 6px" }}
+                  >
+                    <Stethoscope size={11} />
+                    <span style={{ fontSize: 11 }}>
+                      {doctorBusyPath === f.path
+                        ? "..."
+                        : f.doctor_code
+                        ? "View"
+                        : "Doctor"}
+                    </span>
+                  </button>
+                )}
+              </div>
+            );
+          })}
+          {onRunDoctor && victoryLogs.length > 0 && (
+            <button
+              type="button"
+              className="logs-recent-chip"
+              onClick={() => setDoctorHistoryOpen((v) => !v)}
+              title="Expand all session logs with saved Doctor diagnoses"
+              style={{ marginLeft: "auto" }}
+            >
+              {doctorHistoryOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+              <span>All Logs &amp; Doctor ({victoryLogs.length})</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Expandable Full Log History with Saved Doctor Badges & Per-Row Actions */}
+      {doctorHistoryOpen && victoryLogs.length > 0 && onRunDoctor && (
+        <div
+          style={{
+            borderBottom: "1px solid var(--border)",
+            background: "var(--surface-2, rgba(255,255,255,0.02))",
+            maxHeight: 210,
+            overflowY: "auto",
+            padding: "6px 12px",
+            display: "flex",
+            flexDirection: "column",
+            gap: 4,
+          }}
+        >
+          {victoryLogs.map((f) => {
+            const isSelected = selectedLogPath === f.path;
+            const hasCode = Boolean(f.doctor_code);
+            return (
+              <div
+                key={f.path}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 10,
+                  padding: "5px 8px",
+                  borderRadius: 6,
+                  background: isSelected ? "rgba(59,130,246,0.1)" : "transparent",
+                  border: "1px solid var(--border-subtle)",
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => onSelectLogSource(f.path, true)}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 8,
+                    background: "none",
+                    border: "none",
+                    color: "var(--text-primary)",
+                    cursor: "pointer",
+                    minWidth: 0,
+                    textAlign: "left",
+                    padding: 0,
+                  }}
+                >
+                  <span className="mono" style={{ fontSize: 12, fontWeight: 500 }}>
+                    {f.name}
+                  </span>
+                  <span className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                    {Math.max(1, Math.round(f.size_bytes / 1024))} KB
+                  </span>
+                  {hasCode && (
+                    <span
+                      className="mono"
+                      style={{
+                        ...doctorBadgeStyle(f.doctor_severity),
+                        fontSize: 10.5,
+                        fontWeight: 700,
+                        padding: "1px 6px",
+                        borderRadius: 99,
+                      }}
+                    >
+                      {f.doctor_code}
+                    </span>
+                  )}
+                  {f.doctor_title && (
+                    <span
+                      style={{
+                        fontSize: 11.5,
+                        color: "var(--text-secondary)",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {f.doctor_title}
+                    </span>
+                  )}
+                </button>
+                <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ padding: "3px 8px", fontSize: 11.5 }}
+                    disabled={doctorBusyPath === f.path}
+                    onClick={() => onRunDoctor(f.path, false)}
+                  >
+                    <Stethoscope size={12} />
+                    <span>
+                      {doctorBusyPath === f.path
+                        ? "Diagnosing..."
+                        : hasCode
+                        ? "View Doctor"
+                        : "Run Doctor"}
+                    </span>
+                  </button>
+                </div>
+              </div>
             );
           })}
         </div>

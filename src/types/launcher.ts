@@ -232,11 +232,45 @@ export interface PreloadProgressPayload {
   started_at_ms?: number;
 }
 
+export interface DoctorReport {
+  schema_version: number;
+  generated_at: string;
+  log_file: string;
+  exit_code: number | null;
+  build_version: string | null;
+  primary_code: string;
+  severity: "error" | "warning" | "info" | string;
+  title: string;
+  summary: string;
+  likely_causes: string[];
+  fix_steps: string[];
+  quick_actions: string[];
+  evidence_lines: string[];
+  secondary_codes: string[];
+}
+
+export interface DoctorBadge {
+  code: string;
+  title: string;
+  severity: "error" | "warning" | "info" | string;
+}
+
+export interface StaleCacheCleanResult {
+  cache_dir: string;
+  freed_bytes: number;
+  freed_mb: number;
+  removed_paths: string[];
+  preserved_files: string[];
+}
+
 export interface LogFileSummary {
   name: string;
   path: string;
   size_bytes: number;
   modified_epoch_secs: number;
+  doctor_code?: string | null;
+  doctor_title?: string | null;
+  doctor_severity?: "error" | "warning" | "info" | string | null;
 }
 
 export interface ScreenshotInfo {

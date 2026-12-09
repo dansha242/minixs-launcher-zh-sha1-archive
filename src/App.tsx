@@ -17,6 +17,7 @@ import {
   findNewerStableMiniViRelease,
   pickRecommendedStableRelease,
 } from "./utils/updates";
+import { DoctorModal } from "./components/DoctorModal";
 import { FaqModal } from "./components/FaqModal";
 import { LabRunsView } from "./components/LabRunsView";
 import { LogsReportView } from "./components/LogsReportView";
@@ -35,6 +36,7 @@ import {
 } from "./components/PerfLogShareModal";
 import type {
   BootstrapState,
+  DoctorReport,
   LabRunReadyEvent,
   LabRunRecord,
   LauncherAdvisories,
@@ -77,6 +79,8 @@ export default function App() {
   const [latestLauncherRelease, setLatestLauncherRelease] = useState<LauncherUpdateInfo | null>(null);
   const [whatsNewTab, setWhatsNewTab] = useState<WhatsNewTab | null>(null);
   const [faqOpen, setFaqOpen] = useState(false);
+  const [doctorReport, setDoctorReport] = useState<DoctorReport | null>(null);
+  const [doctorBusyPath, setDoctorBusyPath] = useState<string | null>(null);
   const [advisories, setAdvisories] = useState<LauncherAdvisories | null>(null);
   const [launcherUpdateProgress, setLauncherUpdateProgress] =
     useState<LauncherUpdateProgress | null>(null);
@@ -580,6 +584,18 @@ export default function App() {
           if (errMsg) {
             showToast(`Could not auto-share performance log: ${errMsg}`, "error");
           }
+        })
+      );
+
+      unlisteners.push(
+        await api.onDoctorReportReady((report) => {
+          setDoctorReport(report);
+          api
+            .listLogs()
+            .then((victory_logs) =>
+              setState((prev) => (prev ? { ...prev, victory_logs } : prev))
+            )
+            .catch(() => {});
         })
       );
     })();
@@ -2450,6 +2466,24 @@ export default function App() {
                 setState((prev) => (prev ? { ...prev, config } : prev));
                 refreshReportPreview();
               }}
+              doctorBusyPath={doctorBusyPath}
+              onRunDoctor={async (logPath, force = false) => {
+                setDoctorBusyPath(logPath);
+                try {
+                  const report = await api.diagnoseLog(logPath, force);
+                  setDoctorReport(report);
+                  api
+                    .listLogs()
+                    .then((victory_logs) =>
+                      setState((prev) => (prev ? { ...prev, victory_logs } : prev))
+                    )
+                    .catch(() => {});
+                } catch (e) {
+                  showToast(`MiniXS Doctor could not analyze log: ${e}`, "error");
+                } finally {
+                  setDoctorBusyPath(null);
+                }
+              }}
             />
           )}
 
@@ -3225,6 +3259,64 @@ export default function App() {
               setSharingPerfLog(false);
             }
           }}
+        />
+      )}
+
+      {doctorReport && (
+        <DoctorModal
+          report={doctorReport}
+          hardware={state.hardware}
+          launcherVersion={state.launcher_version}
+          onCleanStaleCache={async () => {
+            try {
+              const res = await api.clearStaleShaderCache();
+              showToast(
+                `Cleaned old shader/blob cache: freed ${res.freed_mb.toFixed(1)} MB (pipeline lists preserved).`
+              );
+              api
+                .refreshPreflight()
+                .then((preflight) =>
+                  setState((prev) => (prev ? { ...prev, preflight } : prev))
+                )
+                .catch(() => {});
+              return res;
+            } catch (e) {
+              showToast(`Could not clean cache: ${e}`, "error");
+              return null;
+            }
+          }}
+          onOpenCacheFolder={() => {
+            api
+              .openCacheFolder(false)
+              .catch((e) => showToast(`Could not open cache folder: ${e}`, "error"));
+          }}
+          onSwitchSafePreset={async () => {
+            try {
+              const hasSafe = state.config.profiles.some((p) => p.id === "safe-8gb-16gb");
+              const config = hasSafe
+                ? await api.selectProfile("safe-8gb-16gb")
+                : await api.autoTuneForPc();
+              setState((prev) => (prev ? { ...prev, config } : prev));
+              showToast("Switched to Safe Preset (Series S / Auto Stream Budget).");
+            } catch (e) {
+              showToast(`Could not switch preset: ${e}`, "error");
+            }
+          }}
+          onOpenSetup={() => setActiveTab("setup")}
+          onSendReport={() => {
+            const matchedLog = state.victory_logs.find(
+              (f) => f.name.toLowerCase() === doctorReport.log_file.toLowerCase()
+            );
+            setDoctorReport(null);
+            setPerfLogShareError(null);
+            setPerfLogShareTarget({
+              mode: "manual",
+              candidate: lastPerfCandidate ?? undefined,
+              logPath: matchedLog?.path ?? lastPerfCandidate?.log_path ?? null,
+              sourceLabel: matchedLog?.name ?? doctorReport.log_file,
+            });
+          }}
+          onClose={() => setDoctorReport(null)}
         />
       )}
 

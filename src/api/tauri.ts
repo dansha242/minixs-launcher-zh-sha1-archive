@@ -8,6 +8,8 @@ import type {
   BuildToolchainStatus,
   ClearCacheResult,
   ConfigAndPreflight,
+  DoctorBadge,
+  DoctorReport,
   FeedbackLogChoice,
   LabRunReadyEvent,
   LabRunRecord,
@@ -41,6 +43,7 @@ import type {
   SharePerfLogResult,
   SourceBuildProgress,
   SourceCommitInfo,
+  StaleCacheCleanResult,
   TelemetryPreview,
   TesterApplicationInput,
   TesterApplicationResult,
@@ -67,6 +70,12 @@ export const api = {
   openCacheFolder: (legacy = false) => invoke<string>("open_cache_folder", { legacy }),
   clearCacheFolder: (legacy = false) =>
     invoke<ClearCacheResult>("clear_cache_folder", { legacy }),
+  clearStaleShaderCache: () =>
+    invoke<StaleCacheCleanResult>("clear_stale_shader_cache"),
+  diagnoseLog: (logPath: string, force = false) =>
+    invoke<DoctorReport>("diagnose_log", { logPath, force }),
+  getLogDoctorBadge: (logPath: string) =>
+    invoke<DoctorBadge | null>("get_log_doctor_badge", { logPath }),
   listMods: () => invoke<ModsState>("list_mods"),
   openModsFolder: () => invoke<string>("open_mods_folder"),
   toggleMod: (path: string, enabled: boolean) =>
@@ -320,4 +329,7 @@ export const api = {
 
   onPerfLogShareError: (cb: (message: string) => void): Promise<UnlistenFn> =>
     listen<string>("perf-log-share-error", (e) => cb(e.payload)),
+
+  onDoctorReportReady: (cb: (report: DoctorReport) => void): Promise<UnlistenFn> =>
+    listen<DoctorReport>("doctor-report-ready", (e) => cb(e.payload)),
 };

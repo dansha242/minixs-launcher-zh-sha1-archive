@@ -2552,6 +2552,99 @@ async fn finalize_finished_play_session(
                 )
                 .map(|p| p.to_string_lossy().into_owned())
             });
+
+        // MiniXS Doctor: auto-diagnose abnormal exits or sessions with crash/error signatures,
+        // persist sanitized `<log>.doctor.json`, and emit `"doctor-report-ready"` for crash popup.
+        {
+            let abnormal_exit = !session.killed_by_user
+                && !matches!(
+                    exit_code,
+                    Some(0) | Some(crate::config::SILENT_RESTART_EXIT_CODE)
+                );
+            let file_log_text = session_log_path
+                .as_deref()
+                .and_then(|p| crate::logs::read_log_for_analysis(std::path::Path::new(p)).ok());
+            let recent_crashes =
+                crate::logs::find_latest_crashes_log(&victory_home, data_dir_path.as_deref())
+                    .and_then(|p| std::fs::read_to_string(p).ok())
+                    .map(|raw| {
+                        crate::logs::filter_crashes_log_since(
+                            &raw,
+                            session.started_at.saturating_sub(5),
+                        )
+                    })
+                    .filter(|s| !s.trim().is_empty());
+            let session_tail: String = {
+                let guard_logs = runner.lock().await;
+                guard_logs
+                    .session_logs
+                    .iter()
+                    .rev()
+                    .take(120)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .map(|l| l.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            let mut combined_log = String::new();
+            if let Some(ref txt) = file_log_text {
+                combined_log.push_str(txt);
+                combined_log.push('\n');
+            }
+            if !stderr_tail.trim().is_empty() {
+                combined_log.push_str(&stderr_tail);
+                combined_log.push('\n');
+            }
+            if !session_tail.trim().is_empty() && file_log_text.is_none() {
+                combined_log.push_str(&session_tail);
+                combined_log.push('\n');
+            }
+            if let Some(ref cr) = recent_crashes {
+                combined_log.push_str(cr);
+            }
+
+            let cache_dir = crate::doctor::resolve_active_cache_dir(&latest_cfg);
+            let host_ctx = crate::doctor::build_live_host_context(&session.hardware, &cache_dir);
+            let sanitize_ctx = crate::sanitizer::SanitizeContext {
+                title_dir: latest_cfg.title_dir.clone(),
+                build_exe: latest_cfg.active_build().map(|b| b.exe_path.clone()),
+                cache_dir: latest_cfg.launch_settings.cache_dir.clone(),
+                data_dir: latest_cfg.launch_settings.data_dir.clone(),
+                custom_terms: latest_cfg.custom_redactions.clone(),
+                username: None,
+                computer_name: None,
+            };
+            let log_name = session_log_path
+                .as_deref()
+                .and_then(|p| std::path::Path::new(p).file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "live-session.log".to_owned());
+            let active_ver = latest_cfg.active_build().map(|b| b.version.as_str());
+            let report = crate::doctor::diagnose_log_content(
+                &combined_log,
+                &log_name,
+                exit_code,
+                active_ver,
+                &host_ctx,
+                &sanitize_ctx,
+            );
+            let has_issue = report.primary_code != "MXS-000";
+            if abnormal_exit || has_issue {
+                if let Some(ref lp) = session_log_path {
+                    let _ = crate::doctor::write_doctor_sidecar(
+                        std::path::Path::new(lp),
+                        &report,
+                        &sanitize_ctx,
+                    );
+                }
+                if abnormal_exit || report.severity == "error" {
+                    let _ = app.emit("doctor-report-ready", &report);
+                }
+            }
+        }
+
         let candidate = crate::telemetry::build_perf_log_prompt_candidate(
             &latest_cfg,
             &metrics,

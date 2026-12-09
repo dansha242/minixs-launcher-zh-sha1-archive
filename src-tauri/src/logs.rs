@@ -16,6 +16,12 @@ pub struct LogFileSummary {
     pub path: String,
     pub size_bytes: u64,
     pub modified_epoch_secs: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doctor_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doctor_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doctor_severity: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -447,6 +453,7 @@ pub fn list_victory_logs_in(logs_dir: &Path) -> Vec<LogFileSummary> {
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
+            let badge = crate::doctor::read_doctor_badge(&path);
             Some(LogFileSummary {
                 name: path
                     .file_name()
@@ -455,6 +462,9 @@ pub fn list_victory_logs_in(logs_dir: &Path) -> Vec<LogFileSummary> {
                 path: path.to_string_lossy().into_owned(),
                 size_bytes: meta.len(),
                 modified_epoch_secs: modified,
+                doctor_code: badge.as_ref().map(|b| b.code.clone()),
+                doctor_title: badge.as_ref().map(|b| b.title.clone()),
+                doctor_severity: badge.as_ref().map(|b| b.severity.clone()),
             })
         })
         .collect();

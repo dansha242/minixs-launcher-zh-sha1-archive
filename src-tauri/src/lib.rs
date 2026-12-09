@@ -1,4 +1,5 @@
 pub mod config;
+pub mod doctor;
 pub mod hardware;
 pub mod lab_runs;
 pub mod logs;
@@ -1758,6 +1759,102 @@ async fn clear_session_logs(state: State<'_, AppState>) -> Result<(), String> {
 #[tauri::command]
 async fn list_logs() -> Result<Vec<LogFileSummary>, String> {
     Ok(list_victory_logs())
+}
+
+#[tauri::command]
+async fn diagnose_log(
+    log_path: String,
+    force: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<crate::doctor::DoctorReport, String> {
+    let pb = PathBuf::from(&log_path);
+    if crate::mods::has_parent_traversal(&pb)
+        || crate::mods::is_symlink_or_reparse_point(&pb)
+        || !pb.is_file()
+    {
+        return Err(format!("Log file not found or invalid: {}", pb.display()));
+    }
+    let ext_ok = pb
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("log"));
+    if !ext_ok {
+        return Err("Only .log files can be diagnosed by MiniXS Doctor.".to_owned());
+    }
+    let cfg = state.config.lock().await.clone();
+    let hw = state.hardware.clone();
+    let force_recheck = force.unwrap_or(false);
+    tokio::task::spawn_blocking(move || {
+        let cache_dir = crate::doctor::resolve_active_cache_dir(&cfg);
+        let host = crate::doctor::build_live_host_context(&hw, &cache_dir);
+        let sanitize_ctx = crate::sanitizer::SanitizeContext {
+            title_dir: cfg.title_dir.clone(),
+            build_exe: cfg.active_build().map(|b| b.exe_path.clone()),
+            cache_dir: cfg.launch_settings.cache_dir.clone(),
+            data_dir: cfg.launch_settings.data_dir.clone(),
+            custom_terms: cfg.custom_redactions.clone(),
+            username: None,
+            computer_name: None,
+        };
+        let active_ver = cfg.active_build().map(|b| b.version.as_str());
+        crate::doctor::diagnose_log_file(&pb, None, active_ver, &host, &sanitize_ctx, force_recheck)
+    })
+    .await
+    .map_err(|e| format!("Doctor task error: {e}"))?
+    .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn get_log_doctor_badge(
+    log_path: String,
+) -> Result<Option<crate::doctor::DoctorBadge>, String> {
+    let pb = PathBuf::from(&log_path);
+    if crate::mods::has_parent_traversal(&pb) {
+        return Ok(None);
+    }
+    Ok(crate::doctor::read_doctor_badge(&pb))
+}
+
+#[tauri::command]
+async fn clear_stale_shader_cache(
+    state: State<'_, AppState>,
+) -> Result<crate::doctor::StaleCacheCleanResult, String> {
+    {
+        let r = state.runner.lock().await;
+        if matches!(
+            r.status.phase,
+            crate::runner::ProcessPhase::Running
+                | crate::runner::ProcessPhase::Preloading
+                | crate::runner::ProcessPhase::HelperRunning
+        ) {
+            return Err("Stop MiniXS before cleaning the shader & pipeline cache.".to_owned());
+        }
+    }
+    let (target, is_custom) = {
+        let cfg = state.config.lock().await.clone();
+        let is_custom = cfg
+            .launch_settings
+            .cache_dir
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+        (crate::doctor::resolve_active_cache_dir(&cfg), is_custom)
+    };
+    let result = tokio::task::spawn_blocking(move || {
+        crate::doctor::clear_stale_shader_cache_in(&target, is_custom)
+    })
+    .await
+    .map_err(|e| format!("Cache cleaner task error: {e}"))?
+    .map_err(|e| format!("{e:#}"))?;
+
+    {
+        let mut guard = state.config.lock().await;
+        if !guard.warmed_build_shas.is_empty() {
+            guard.warmed_build_shas.clear();
+            let _ = save_config_to(&config_file_path(), &guard);
+        }
+    }
+    Ok(result)
 }
 
 #[tauri::command]
@@ -3570,6 +3667,9 @@ pub fn run() {
             open_saves_folder,
             open_cache_folder,
             clear_cache_folder,
+            clear_stale_shader_cache,
+            diagnose_log,
+            get_log_doctor_badge,
             list_mods,
             open_mods_folder,
             toggle_mod,

@@ -1,0 +1,1233 @@
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use anyhow::{bail, Context, Result};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+
+use crate::config::{
+    default_cache_dir_for_version, is_minivi_v2_version, victory_home_dir, LauncherConfig,
+    SILENT_RESTART_EXIT_CODE,
+};
+use crate::hardware::{GpuVendor, HardwareInfo};
+use crate::logs::read_log_for_analysis;
+use crate::mods::{has_parent_traversal, is_symlink_or_reparse_point};
+use crate::preflight::query_windows_commit_headroom;
+use crate::sanitizer::{sanitize_text, SanitizeContext};
+
+pub const DOCTOR_SCHEMA_VERSION: u32 = 1;
+
+/// Minimum free space (GB) on the cache drive before warning about `MXS-102`.
+pub const LOW_DISK_WARNING_GB: f64 = 15.0;
+
+/// Commit headroom (MiB) reported in a log below which `MXS-101` is triggered.
+pub const LOW_COMMIT_HEADROOM_MIB: u64 = 2048;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DoctorReport {
+    pub schema_version: u32,
+    pub generated_at: String,
+    pub log_file: String,
+    pub exit_code: Option<i32>,
+    pub build_version: Option<String>,
+    pub primary_code: String,
+    pub severity: String, // "error" | "warning" | "info"
+    pub title: String,
+    pub summary: String,
+    pub likely_causes: Vec<String>,
+    pub fix_steps: Vec<String>,
+    pub quick_actions: Vec<String>,
+    pub evidence_lines: Vec<String>,
+    pub secondary_codes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DoctorBadge {
+    pub code: String,
+    pub title: String,
+    pub severity: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct HostContext {
+    pub cache_drive_free_gb: Option<f64>,
+    pub total_ram_mb: u64,
+    pub gpu_name: String,
+    pub gpu_vram_mb: u64,
+    pub gpu_vendor: String,
+    pub commit_available_gb: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct StaleCacheCleanResult {
+    pub cache_dir: String,
+    pub freed_bytes: u64,
+    pub freed_mb: f64,
+    pub removed_paths: Vec<String>,
+    pub preserved_files: Vec<String>,
+}
+
+fn explicit_mxs_tag_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)\[(MXS-\d{3})\]").expect("valid mxs tag regex"))
+}
+
+fn commit_headroom_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)commit_headroom_mib\s*[:=]\s*(\d+)").expect("valid commit headroom regex")
+    })
+}
+
+fn build_version_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)\bversion\s*=\s*(v[0-9A-Za-z._-]+)").expect("valid version regex")
+    })
+}
+
+/// Queries free disk space (in GiB) on the volume containing `path` via Windows `GetDiskFreeSpaceExW`.
+#[cfg(windows)]
+pub fn query_free_disk_space_gb(path: &Path) -> Option<f64> {
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetDiskFreeSpaceExW(
+            lp_directory_name: *const u16,
+            lp_free_bytes_available_to_caller: *mut u64,
+            lp_total_number_of_bytes: *mut u64,
+            lp_total_number_of_free_bytes: *mut u64,
+        ) -> i32;
+    }
+
+    // Walk up to an existing ancestor directory if the cache directory hasn't been created yet.
+    let mut probe = path.to_path_buf();
+    while !probe.exists() {
+        if !probe.pop() {
+            break;
+        }
+    }
+    let query_path = if probe.as_os_str().is_empty() {
+        PathBuf::from(r"C:\")
+    } else {
+        probe
+    };
+
+    let wide: Vec<u16> = query_path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut avail: u64 = 0;
+    let mut total: u64 = 0;
+    let mut total_free: u64 = 0;
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut total_free)
+    };
+    if ok == 0 {
+        return None;
+    }
+    Some((avail as f64) / (1024.0 * 1024.0 * 1024.0))
+}
+
+#[cfg(not(windows))]
+pub fn query_free_disk_space_gb(_path: &Path) -> Option<f64> {
+    None
+}
+
+/// Resolves the active cache directory for the current config (honoring custom `cache_dir` override
+/// or `%LOCALAPPDATA%\larp\cache` on MiniXS v2.0+).
+pub fn resolve_active_cache_dir(cfg: &LauncherConfig) -> PathBuf {
+    if let Some(custom) = cfg
+        .launch_settings
+        .cache_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return PathBuf::from(custom);
+    }
+    let is_v2 = cfg
+        .active_build()
+        .map(|b| is_minivi_v2_version(Some(&b.version)))
+        .unwrap_or(true);
+    default_cache_dir_for_version(&victory_home_dir(), is_v2)
+}
+
+pub fn build_live_host_context(hw: &HardwareInfo, cache_dir: &Path) -> HostContext {
+    let vendor = match hw.gpu.vendor {
+        GpuVendor::Nvidia => "nvidia",
+        GpuVendor::Amd => "amd",
+        GpuVendor::Intel => "intel",
+        GpuVendor::Unknown => "unknown",
+    };
+    HostContext {
+        cache_drive_free_gb: query_free_disk_space_gb(cache_dir),
+        total_ram_mb: hw.system_ram_mb,
+        gpu_name: hw.gpu.name.clone(),
+        gpu_vram_mb: hw.gpu.vram_mb,
+        gpu_vendor: vendor.to_owned(),
+        commit_available_gb: query_windows_commit_headroom().map(|c| c.available_gb()),
+    }
+}
+
+/// Returns the canonical sidecar path (`<log_path>.doctor.json`) right beside a log file.
+pub fn sidecar_path_for_log(log_path: &Path) -> PathBuf {
+    let mut os = log_path.as_os_str().to_os_string();
+    os.push(".doctor.json");
+    PathBuf::from(os)
+}
+
+/// Reads a cached `<log_path>.doctor.json` sidecar if it exists and parses cleanly.
+pub fn read_cached_doctor_report(log_path: &Path) -> Option<DoctorReport> {
+    let sidecar = sidecar_path_for_log(log_path);
+    if !sidecar.is_file() || is_symlink_or_reparse_point(&sidecar) {
+        return None;
+    }
+    let raw = std::fs::read_to_string(&sidecar).ok()?;
+    serde_json::from_str::<DoctorReport>(&raw).ok()
+}
+
+/// Reads a compact `DoctorBadge` from `<log_path>.doctor.json` if present.
+pub fn read_doctor_badge(log_path: &Path) -> Option<DoctorBadge> {
+    let report = read_cached_doctor_report(log_path)?;
+    Some(DoctorBadge {
+        code: report.primary_code,
+        title: report.title,
+        severity: report.severity,
+    })
+}
+
+/// Persists a sanitized `DoctorReport` to `<log_path>.doctor.json`.
+pub fn write_doctor_sidecar(
+    log_path: &Path,
+    report: &DoctorReport,
+    sanitize_ctx: &SanitizeContext,
+) -> Result<PathBuf> {
+    if has_parent_traversal(log_path) || is_symlink_or_reparse_point(log_path) {
+        bail!("Refusing to write doctor sidecar for unsafe log path.");
+    }
+    let sanitized = sanitize_doctor_report(report, sanitize_ctx);
+    let sidecar = sidecar_path_for_log(log_path);
+    let json = serde_json::to_string_pretty(&sanitized)
+        .context("serializing DoctorReport to JSON")?;
+    std::fs::write(&sidecar, json)
+        .with_context(|| format!("writing doctor sidecar {}", sidecar.display()))?;
+    Ok(sidecar)
+}
+
+pub fn sanitize_doctor_report(report: &DoctorReport, ctx: &SanitizeContext) -> DoctorReport {
+    let clean = |s: &str| sanitize_text(s, ctx).text;
+    let file_only = Path::new(&report.log_file)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| report.log_file.clone());
+    DoctorReport {
+        schema_version: report.schema_version,
+        generated_at: report.generated_at.clone(),
+        log_file: clean(&file_only),
+        exit_code: report.exit_code,
+        build_version: report.build_version.clone(),
+        primary_code: report.primary_code.clone(),
+        severity: report.severity.clone(),
+        title: clean(&report.title),
+        summary: clean(&report.summary),
+        likely_causes: report.likely_causes.iter().map(|s| clean(s)).collect(),
+        fix_steps: report.fix_steps.iter().map(|s| clean(s)).collect(),
+        quick_actions: report.quick_actions.clone(),
+        evidence_lines: report.evidence_lines.iter().map(|s| clean(s)).collect(),
+        secondary_codes: report.secondary_codes.clone(),
+    }
+}
+
+fn is_abnormal_exit(exit_code: Option<i32>) -> bool {
+    match exit_code {
+        None | Some(0) | Some(SILENT_RESTART_EXIT_CODE) => false,
+        Some(_) => true,
+    }
+}
+
+fn is_rdna4_gpu(gpu_name: &str) -> bool {
+    let lower = gpu_name.to_ascii_lowercase();
+    lower.contains("rx 90") || lower.contains("rx 9") || lower.contains("rdna 4") || lower.contains("rdna4")
+}
+
+struct RuleMatch {
+    code: String,
+    priority: u16,
+    severity: &'static str,
+    evidence: Vec<String>,
+}
+
+fn push_evidence(target: &mut Vec<String>, line: &str) {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let clipped = if trimmed.len() > 260 {
+        format!("{}...", &trimmed[..260])
+    } else {
+        trimmed.to_owned()
+    };
+    if target.len() < 8 && !target.iter().any(|e| e == &clipped) {
+        target.push(clipped);
+    }
+}
+
+fn rule_priority(code: &str) -> u16 {
+    match code {
+        "MXS-101" => 10,
+        "MXS-102" => 20,
+        "MXS-201" => 30,
+        "MXS-202" => 40,
+        "MXS-203" => 50,
+        "MXS-301" => 60,
+        "MXS-302" => 70,
+        "MXS-401" => 80,
+        "MXS-402" => 90,
+        "MXS-501" => 100,
+        _ => 95, // Unknown future [MXS-XXX] tag beats generic MXS-501 fallback
+    }
+}
+
+/// Core priority-ordered diagnostic analyzer.
+///
+/// Root causes strictly outrank downstream cascades — in particular `MXS-101` (Windows pagefile /
+/// virtual commit exhaustion) ALWAYS takes priority over downstream `MXS-401` (`dstorage`) or
+/// `MXS-203` (`nvwgf2umx.dll`) crashes so players fix the real cause first.
+pub fn diagnose_log_content(
+    log_text: &str,
+    log_file_name: &str,
+    exit_code: Option<i32>,
+    build_version: Option<&str>,
+    host: &HostContext,
+    sanitize_ctx: &SanitizeContext,
+) -> DoctorReport {
+    let detected_version = build_version
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            log_text
+                .lines()
+                .take(40)
+                .find_map(|l| build_version_re().captures(l).map(|c| c[1].to_owned()))
+        });
+
+    let mut matches: Vec<RuleMatch> = Vec::new();
+    let add_match = |matches: &mut Vec<RuleMatch>, code: &str, severity: &'static str, line: Option<&str>| {
+        let upper = code.to_ascii_uppercase();
+        if let Some(existing) = matches.iter_mut().find(|m| m.code == upper) {
+            if severity == "error" {
+                existing.severity = "error";
+            }
+            if let Some(l) = line {
+                push_evidence(&mut existing.evidence, l);
+            }
+            return;
+        }
+        let mut evidence = Vec::new();
+        if let Some(l) = line {
+            push_evidence(&mut evidence, l);
+        }
+        matches.push(RuleMatch {
+            priority: rule_priority(&upper),
+            code: upper,
+            severity,
+            evidence,
+        });
+    };
+
+    let abnormal_exit = is_abnormal_exit(exit_code);
+
+    // Exit-code-level checks (catches instant crashes before MiniXS writes any log line)
+    if exit_code == Some(-1073741515) {
+        add_match(
+            &mut matches,
+            "MXS-301",
+            "error",
+            Some("Process exited with Windows code -1073741515 (0xC0000135 STATUS_DLL_NOT_FOUND)."),
+        );
+    }
+
+    for line in log_text.lines() {
+        let lower = line.to_ascii_lowercase();
+
+        // 0. Explicit `[MXS-XXX]` tags emitted directly by MiniXS builds
+        for cap in explicit_mxs_tag_re().captures_iter(line) {
+            let tag = cap[1].to_ascii_uppercase();
+            add_match(&mut matches, &tag, "error", Some(line));
+        }
+
+        // MXS-101: Windows pagefile / virtual commit exhaustion
+        let low_commit_tag = commit_headroom_re()
+            .captures(line)
+            .and_then(|c| c[1].parse::<u64>().ok())
+            .is_some_and(|mib| mib <= LOW_COMMIT_HEADROOM_MIB);
+        if lower.contains("os error 1455")
+            || lower.contains("paging file is too small")
+            || lower.contains("commit charge")
+            || lower.contains("virtual memory exhausted")
+            || low_commit_tag
+        {
+            add_match(&mut matches, "MXS-101", "error", Some(line));
+        }
+
+        // MXS-102: Disk full / cache drive out of space
+        if lower.contains("os error 112")
+            || lower.contains("not enough space on the disk")
+            || lower.contains("no space left on device")
+            || lower.contains("disk full")
+        {
+            add_match(&mut matches, "MXS-102", "error", Some(line));
+        }
+
+        // MXS-201: Out of VRAM
+        if lower.contains("0x8007000e")
+            || lower.contains("e_outofmemory")
+            || lower.contains("no room in the card's budget")
+            || lower.contains("lack of room")
+            || lower.contains("no_room")
+            || lower.contains("out of video memory")
+            || lower.contains("vram budget exceeded")
+        {
+            add_match(&mut matches, "MXS-201", "error", Some(line));
+        }
+
+        // MXS-202: GPU Driver Reset / TDR
+        if lower.contains("0x887a0005")
+            || lower.contains("0x887a0006")
+            || lower.contains("0x887a0007")
+            || lower.contains("device_removed")
+            || lower.contains("device_hung")
+            || lower.contains("device_reset")
+            || lower.contains("dxgi_error_device_removed")
+            || lower.contains("dxgi_error_device_hung")
+            || lower.contains("dxgi_error_device_reset")
+        {
+            add_match(&mut matches, "MXS-202", "error", Some(line));
+        }
+
+        // MXS-203: GPU Driver Crash (access violation / faulting module inside vendor driver DLL)
+        let has_driver_dll = lower.contains("nvwgf2umx.dll")
+            || lower.contains("amdxc64.dll")
+            || lower.contains("igd12um")
+            || lower.contains("igd12umd64.dll");
+        let has_crash_marker = lower.contains("access violation")
+            || lower.contains("0xc0000005")
+            || lower.contains("exception")
+            || lower.contains("faulting module")
+            || lower.contains("crash")
+            || lower.contains("fault");
+        if has_driver_dll && (has_crash_marker || abnormal_exit) {
+            add_match(&mut matches, "MXS-203", "error", Some(line));
+        }
+
+        // MXS-301: Missing DLL / Antivirus Quarantine
+        if lower.contains("0xc0000135")
+            || lower.contains("-1073741515")
+            || lower.contains("status_dll_not_found")
+            || lower.contains("the code execution cannot proceed because")
+            || (lower.contains("d3d12core.dll")
+                && (lower.contains("not found") || lower.contains("missing") || lower.contains("0x887e0003")))
+        {
+            add_match(&mut matches, "MXS-301", "error", Some(line));
+        }
+
+        // MXS-302: Upscaler / Frame Gen Runtime Issue (DLSS / FSR / XeSS)
+        let fg_or_upscaler = lower.contains("dlss")
+            || lower.contains("streamline")
+            || lower.contains("sl.interposer")
+            || lower.contains("fidelityfx")
+            || lower.contains("amd_fidelityfx")
+            || lower.contains("fsr")
+            || lower.contains("xess")
+            || lower.contains("libxess_fg")
+            || lower.contains("libxell")
+            || lower.contains("framegen")
+            || lower.contains("frame gen");
+        let runtime_failure = lower.contains("failed to init")
+            || lower.contains("init failed")
+            || lower.contains("failed to load")
+            || lower.contains("initialization failed")
+            || lower.contains("could not load")
+            || lower.contains("missing dll")
+            || lower.contains("no nvidia files")
+            || lower.contains("no amd fsr 3 files");
+        if fg_or_upscaler && runtime_failure {
+            add_match(
+                &mut matches,
+                "MXS-302",
+                if abnormal_exit { "error" } else { "warning" },
+                Some(line),
+            );
+        }
+
+        // MXS-401: DirectStorage / Corrupted Game Files
+        if lower.contains("dstorage: request failed")
+            || (lower.contains("dstorage") && (lower.contains("failed") || lower.contains("corrupt")))
+            || (lower.contains("directstorage") && lower.contains("failed"))
+            || lower.contains("checksum mismatch")
+        {
+            add_match(&mut matches, "MXS-401", "error", Some(line));
+        }
+
+        // MXS-402: Unsupported GPU / Outdated Driver
+        if lower.contains("sm66=false")
+            || lower.contains("no hardware d3d12 adapter")
+            || lower.contains("no suitable d3d12")
+            || (lower.contains("shader model") && (lower.contains("6.6") || lower.contains("refused")))
+            || (lower.contains("mesh shader") && lower.contains("unsupported"))
+        {
+            add_match(&mut matches, "MXS-402", "error", Some(line));
+        }
+
+        // MXS-501: Rust panic / generic internal crash
+        if lower.contains("panicked at")
+            || lower.contains("fatal error:")
+            || lower.contains("0xc0000409")
+            || lower.contains("0x80000003")
+        {
+            add_match(&mut matches, "MXS-501", "error", Some(line));
+        }
+    }
+
+    // Live host checks:
+    // - Low disk space on cache drive (< 15 GB)
+    if let Some(free_gb) = host.cache_drive_free_gb {
+        if free_gb < LOW_DISK_WARNING_GB {
+            let sev = if abnormal_exit { "error" } else { "warning" };
+            let note = format!(
+                "Cache drive currently has only {free_gb:.1} GB free (recommended >= 15 GB)."
+            );
+            add_match(&mut matches, "MXS-102", sev, Some(&note));
+        }
+    }
+    // - Critically low Windows commit headroom during a crash
+    if abnormal_exit {
+        if let Some(avail_gb) = host.commit_available_gb {
+            if avail_gb < 2.0 {
+                let note = format!(
+                    "Live Windows commit headroom is critically low ({avail_gb:.1} GB available)."
+                );
+                add_match(&mut matches, "MXS-101", "error", Some(&note));
+            }
+        }
+    }
+
+    // Fallback MXS-501 if process exited abnormally with no specific match
+    if matches.is_empty() && abnormal_exit {
+        let code_val = exit_code.unwrap_or(-1);
+        let fallback_line = log_text
+            .lines()
+            .rev()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .map(|l| format!("Last log line before exit ({code_val}): {l}"))
+            .unwrap_or_else(|| format!("MiniXS exited unexpectedly with code {code_val}."));
+        add_match(&mut matches, "MXS-501", "error", Some(&fallback_line));
+    }
+
+    matches.sort_by_key(|m| m.priority);
+
+    let generated_at = chrono::Utc::now().to_rfc3339();
+    let base_report = if let Some(primary) = matches.first() {
+        let secondary_codes: Vec<String> = matches
+            .iter()
+            .skip(1)
+            .map(|m| m.code.clone())
+            .collect();
+        let mut evidence_lines = primary.evidence.clone();
+        // Include up to 2 lines from secondary cascade matches for context
+        for sec in matches.iter().skip(1) {
+            if let Some(line) = sec.evidence.first() {
+                if evidence_lines.len() < 10 && !evidence_lines.contains(line) {
+                    evidence_lines.push(line.clone());
+                }
+            }
+        }
+        build_report_for_code(
+            &primary.code,
+            primary.severity,
+            generated_at,
+            log_file_name,
+            exit_code,
+            detected_version,
+            host,
+            evidence_lines,
+            secondary_codes,
+        )
+    } else {
+        DoctorReport {
+            schema_version: DOCTOR_SCHEMA_VERSION,
+            generated_at,
+            log_file: log_file_name.to_owned(),
+            exit_code,
+            build_version: detected_version,
+            primary_code: "MXS-000".to_owned(),
+            severity: "info".to_owned(),
+            title: "No Crash Detected".to_owned(),
+            summary: "No crash signatures, OOM errors, or critical warnings were found in this log."
+                .to_owned(),
+            likely_causes: vec![],
+            fix_steps: vec![
+                "If you experienced an issue not captured in this log, click Send Log Report to share a sanitized copy for review."
+                    .to_owned(),
+            ],
+            quick_actions: vec!["send_report".to_owned()],
+            evidence_lines: vec![],
+            secondary_codes: vec![],
+        }
+    };
+
+    sanitize_doctor_report(&base_report, sanitize_ctx)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_report_for_code(
+    code: &str,
+    severity: &str,
+    generated_at: String,
+    log_file: &str,
+    exit_code: Option<i32>,
+    build_version: Option<String>,
+    host: &HostContext,
+    evidence_lines: Vec<String>,
+    secondary_codes: Vec<String>,
+) -> DoctorReport {
+    let ram_gb = (host.total_ram_mb as f64 / 1024.0).round() as u64;
+    let vram_gb = (host.gpu_vram_mb as f64 / 1024.0).round() as u64;
+    let disk_note = host
+        .cache_drive_free_gb
+        .map(|gb| format!("{gb:.1} GB free on cache drive"))
+        .unwrap_or_else(|| "cache drive free space unknown".to_owned());
+
+    let (title, summary, likely_causes, fix_steps, quick_actions) = match code {
+        "MXS-101" => (
+            "Windows Pagefile / Commit Memory Exhausted",
+            format!(
+                "Windows ran out of virtual commit memory (os error 1455 / low commit headroom; {ram_gb} GB RAM, {disk_note}). When commit fills up during cold shader/pipeline builds, downstream DirectStorage or GPU driver crashes often follow — fixing commit memory resolves the root cause."
+            ),
+            vec![
+                "Windows pagefile is too small or fixed-size, or C:\\ does not have enough free space to expand it.".to_owned(),
+                "First-run shader/pipeline compilation temporarily spikes virtual commit usage.".to_owned(),
+                "Browser tabs or background apps are holding large commit allocations alongside MiniXS.".to_owned(),
+            ],
+            vec![
+                "Free up disk space on your C:\\ / cache drive (aim for at least 25–30 GB free).".to_owned(),
+                "Click Clean Old Cache (Keep Pipeline List) below to delete stale shaders & pipelines\\blobs while keeping used-pipelines.txt.".to_owned(),
+                "Set Windows Virtual Memory (Pagefile) to System Managed or a 24–32 GB manual size on an SSD, then reboot.".to_owned(),
+                "After a cold pipeline build finishes, restart MiniXS once so gameplay starts with a clean commit footprint.".to_owned(),
+            ],
+            vec![
+                "clean_stale_cache".to_owned(),
+                "open_cache_folder".to_owned(),
+                "send_report".to_owned(),
+            ],
+        ),
+        "MXS-102" => (
+            "Low Disk Space on Cache Drive",
+            format!(
+                "Your shader/pipeline cache drive is running critically low on free space ({disk_note}). MiniXS needs room to write compiled pipeline blobs and Windows needs room for the pagefile."
+            ),
+            vec![
+                "Less than 15 GB of free disk space remains on the drive storing %LOCALAPPDATA%\\larp\\cache.".to_owned(),
+                "Old shader/pipeline caches from previous MiniXS builds are consuming gigabytes of space.".to_owned(),
+            ],
+            vec![
+                "Click Clean Old Cache (Keep Pipeline List) below to reclaim space safely while keeping used-pipelines.txt.".to_owned(),
+                "Free at least 15–25 GB on C:\\, or move the Cache Folder in Settings -> Storage & Saves to another SSD.".to_owned(),
+            ],
+            vec!["clean_stale_cache".to_owned(), "open_cache_folder".to_owned()],
+        ),
+        "MXS-201" => (
+            "Out of Video Memory (VRAM)",
+            format!(
+                "Your GPU ({}, ~{vram_gb} GB VRAM) ran out of graphics memory budget (0x8007000E / E_OUTOFMEMORY / no room in budget).",
+                host.gpu_name
+            ),
+            vec![
+                "Resolution, Hardware Ray Tracing, or Frame Generation (+1.5–2 GB VRAM) exceeded available VRAM.".to_owned(),
+                "Background apps (Chrome, Discord, OBS, wallpaper apps) reserved 1+ GB of VRAM.".to_owned(),
+                "A manual --stream-budget override was set too high (keep Stream Budget on Auto on MiniXS v2.1+).".to_owned(),
+            ],
+            vec![
+                "Click Switch to Safe Preset below (Series S mode, safe resolution, Auto Stream Budget).".to_owned(),
+                "Disable Frame Generation (saves ~1.5–2 GB VRAM) and lower resolution or disable Hardware RT if on a 6–8 GB GPU.".to_owned(),
+                "Close browsers/overlays using hardware acceleration and keep Stream Budget on Auto.".to_owned(),
+            ],
+            vec!["switch_safe_preset".to_owned(), "send_report".to_owned()],
+        ),
+        "MXS-202" => {
+            let mut steps = vec![
+                "Disable any GPU overclock/undervolt and close overlays (MSI Afterburner, RTSS, Discord, GeForce overlay).".to_owned(),
+                "Update your GPU driver cleanly (NVIDIA users: 621.47+ recommended, clear %LOCALAPPDATA%\\NVIDIA\\DXCache, and apply Shader Heap Fix in Setup).".to_owned(),
+            ];
+            if host.gpu_vendor == "amd" || is_rdna4_gpu(&host.gpu_name) {
+                steps.push(
+                    "AMD RX 9000 (RDNA 4) / Radeon tip: use FSR 3.1 Frame Generation (avoid 720p + FSR) and update to the latest Adrenalin driver.".to_owned(),
+                );
+            }
+            steps.push(
+                "If crashes persist on 8 GB cards, try Switch to Safe Preset to reduce peak GPU/VRAM pressure.".to_owned(),
+            );
+            (
+                "GPU Driver Reset / TDR (Device Removed)",
+                format!(
+                    "Windows reset the graphics driver on {} (DXGI_ERROR_DEVICE_REMOVED / HUNG / RESET).",
+                    host.gpu_name
+                ),
+                vec![
+                    "Unstable GPU overclock/undervolt or overlay hook caused a GPU timeout (TDR).".to_owned(),
+                    "Outdated or corrupted GPU shader cache / driver (or default 512 MB NVIDIA shader heap).".to_owned(),
+                    "Heavy transient VRAM/shader spike triggered a driver reset.".to_owned(),
+                ],
+                steps,
+                vec![
+                    "open_setup".to_owned(),
+                    "switch_safe_preset".to_owned(),
+                    "send_report".to_owned(),
+                ],
+            )
+        }
+        "MXS-203" => (
+            "GPU Driver Crash",
+            format!(
+                "An access violation occurred inside your graphics driver DLL ({}) rather than MiniXS itself.",
+                host.gpu_name
+            ),
+            vec![
+                "Stale or corrupted shader/pipeline cache incompatible with your current driver version.".to_owned(),
+                "Outdated graphics driver or third-party overlay/hook injecting into Direct3D 12.".to_owned(),
+            ],
+            vec![
+                "Click Clean Old Cache (Keep Pipeline List) so pipelines rebuild cleanly against your current driver.".to_owned(),
+                "Update (or clean-reinstall) your GPU driver and disable overlays (RTSS, Afterburner, ReShade, stray d3d12.dll).".to_owned(),
+                "Verify D3D12 Agility SDK status in Setup & Health.".to_owned(),
+            ],
+            vec![
+                "clean_stale_cache".to_owned(),
+                "open_setup".to_owned(),
+                "send_report".to_owned(),
+            ],
+        ),
+        "MXS-301" => (
+            "Missing DLL or Antivirus Quarantine",
+            "Windows could not start MiniXS because a required DLL was missing or blocked (0xC0000135 / STATUS_DLL_NOT_FOUND)."
+                .to_owned(),
+            vec![
+                "Windows Security or third-party antivirus quarantined MiniXS.exe or D3D12Core.dll.".to_owned(),
+                "D3D12 Agility SDK 1.620+ or Visual C++ 2015–2022 Redistributable (x64) is missing.".to_owned(),
+                "A stray d3d12.dll (e.g. ReShade/SpecialK) next to MiniXS.exe is conflicting with D3D12.".to_owned(),
+            ],
+            vec![
+                "Open Windows Security -> Protection History and restore any quarantined MiniXS / D3D12 files.".to_owned(),
+                "Open Setup & Health and click Install/Repair on D3D12 Agility SDK.".to_owned(),
+                "Check the build folder for any stray d3d12.dll / dxgi.dll proxy and remove it.".to_owned(),
+            ],
+            vec!["open_setup".to_owned(), "send_report".to_owned()],
+        ),
+        "MXS-302" => (
+            "Upscaler / Frame Gen Runtime Issue",
+            "A DLSS, FSR 3, or Intel XeSS Frame Generation runtime library failed to initialize."
+                .to_owned(),
+            vec![
+                "Required SDK DLLs (NVIDIA Streamline, AMD FidelityFX, or Intel XeSS 3.0 libxess_fg.dll + libxell.dll) are missing or corrupt.".to_owned(),
+                "The selected Frame Gen backend is unsupported on your GPU (e.g. DLSS FG requires RTX 40/50; use Backend: Auto or FSR 3 / XeSS).".to_owned(),
+            ],
+            vec![
+                "Open Setup & Health to install or repair NVIDIA DLSS / AMD FSR 3 SDK DLLs (or drop XeSS SDK 3.0 DLLs into <exe>\\xess\\).".to_owned(),
+                "In Settings -> Graphics, set Frame Gen Backend to Auto (or turn Frame Generation Off to isolate).".to_owned(),
+            ],
+            vec!["open_setup".to_owned(), "switch_safe_preset".to_owned()],
+        ),
+        "MXS-401" => (
+            "DirectStorage / Corrupted Game Files",
+            "DirectStorage reported a failed asset read (`dstorage: request failed`), which usually points to incomplete/corrupted game files or storage I/O errors."
+                .to_owned(),
+            vec![
+                "Incomplete, corrupted, or modified files inside your game folder.".to_owned(),
+                "Game folder is on a slow/failing external drive, network share, or antivirus blocked a read.".to_owned(),
+            ],
+            vec![
+                "Verify your game folder is on a healthy local SSD and re-verify the integrity of your game files.".to_owned(),
+                "Ensure antivirus / Controlled Folder Access is not blocking MiniXS from reading the game folder.".to_owned(),
+                "Check Setup & Health to confirm your Game Folder path points to the root containing MicrosoftGame.config.".to_owned(),
+            ],
+            vec!["open_setup".to_owned(), "send_report".to_owned()],
+        ),
+        "MXS-402" => (
+            "Unsupported GPU or Outdated D3D12 Driver",
+            format!(
+                "MiniXS could not find a Direct3D 12 hardware adapter supporting Shader Model 6.6 / required features on {}.",
+                host.gpu_name
+            ),
+            vec![
+                "Graphics driver is too old for D3D12 Shader Model 6.6 / Mesh Shaders (Feature Level 12_2).".to_owned(),
+                "Windows selected an integrated GPU instead of your dedicated GPU, or D3D12 Agility SDK is missing.".to_owned(),
+            ],
+            vec![
+                "Install the latest graphics driver from NVIDIA, AMD, or Intel.".to_owned(),
+                "Open Setup & Health and install/repair D3D12 Agility SDK, and pick your dedicated GPU in Settings -> GPU Adapter.".to_owned(),
+            ],
+            vec!["open_setup".to_owned()],
+        ),
+        "MXS-501" => (
+            "MiniXS Internal Crash",
+            format!(
+                "MiniXS exited unexpectedly{} without matching a known hardware/system error code.",
+                exit_code
+                    .map(|c| format!(" (exit code {c})"))
+                    .unwrap_or_default()
+            ),
+            vec![
+                "Unhandled internal panic or bug in this MiniXS build.".to_owned(),
+                "Incompatible mod (.dll / .asi) in mods\\ or custom environment variable override.".to_owned(),
+            ],
+            vec![
+                "If you have mods installed, try disabling them in the Mods tab to test vanilla behavior.".to_owned(),
+                "Click Send Log Report (or Copy Doctor Summary) to share the sanitized crash details in #help-and-bugs.".to_owned(),
+                "Check Play -> Updates & Builds for a newer MiniXS build.".to_owned(),
+            ],
+            vec!["send_report".to_owned(), "open_cache_folder".to_owned()],
+        ),
+        other => (
+            "Diagnostic Code Reported by MiniXS",
+            format!(
+                "MiniXS emitted diagnostic tag [{other}] in the session log. Review the matched log lines below or share a sanitized report."
+            ),
+            vec![format!("Reported directly by MiniXS runtime ({other}).")],
+            vec![
+                "Inspect the matched log lines below for specific guidance from MiniXS.".to_owned(),
+                "Click Copy Doctor Summary or Send Log Report to share with #help-and-bugs.".to_owned(),
+            ],
+            vec!["send_report".to_owned()],
+        ),
+    };
+
+    DoctorReport {
+        schema_version: DOCTOR_SCHEMA_VERSION,
+        generated_at,
+        log_file: log_file.to_owned(),
+        exit_code,
+        build_version,
+        primary_code: code.to_owned(),
+        severity: severity.to_owned(),
+        title: title.to_owned(),
+        summary,
+        likely_causes,
+        fix_steps,
+        quick_actions,
+        evidence_lines,
+        secondary_codes,
+    }
+}
+
+/// Diagnoses an existing log file on disk, returning its cached `<log>.doctor.json` sidecar if
+/// `force_recheck == false` and a sidecar already exists, or running the analyzer and persisting
+/// the sanitized sidecar otherwise.
+pub fn diagnose_log_file(
+    log_path: &Path,
+    exit_code: Option<i32>,
+    build_version: Option<&str>,
+    host: &HostContext,
+    sanitize_ctx: &SanitizeContext,
+    force_recheck: bool,
+) -> Result<DoctorReport> {
+    if !force_recheck {
+        if let Some(cached) = read_cached_doctor_report(log_path) {
+            return Ok(cached);
+        }
+    }
+    let content = read_log_for_analysis(log_path)
+        .with_context(|| format!("reading log file {}", log_path.display()))?;
+    let file_name = log_path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "session.log".to_owned());
+    let report = diagnose_log_content(
+        &content,
+        &file_name,
+        exit_code,
+        build_version,
+        host,
+        sanitize_ctx,
+    );
+    let _ = write_doctor_sidecar(log_path, &report, sanitize_ctx);
+    Ok(report)
+}
+
+fn dir_size_bytes(path: &Path) -> u64 {
+    if is_symlink_or_reparse_point(path) {
+        return 0;
+    }
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if meta.file_type().is_file() {
+        return meta.len();
+    }
+    if !meta.file_type().is_dir() {
+        return 0;
+    }
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        total = total.saturating_add(dir_size_bytes(&entry.path()));
+    }
+    total
+}
+
+/// Safely removes stale compiled shader/pipeline caches (`<cache_dir>\shaders` and
+/// `<cache_dir>\pipelines\blobs` / `pipelines\blobs-*`) while strictly PRESERVING pipeline lists
+/// (`used-pipelines.txt`, `quad-pipelines.txt`, `early-pipelines.txt`).
+///
+/// Refuses symlinks/NTFS junctions, `..` traversal, game roots, and OS/browser directories.
+pub fn clear_stale_shader_cache_in(
+    cache_dir: &Path,
+    is_custom_override: bool,
+) -> Result<StaleCacheCleanResult> {
+    if has_parent_traversal(cache_dir) {
+        bail!("Refusing cache path containing '..' traversal.");
+    }
+    if !cache_dir.exists() {
+        return Ok(StaleCacheCleanResult {
+            cache_dir: cache_dir.to_string_lossy().into_owned(),
+            freed_bytes: 0,
+            freed_mb: 0.0,
+            removed_paths: Vec::new(),
+            preserved_files: Vec::new(),
+        });
+    }
+    if is_symlink_or_reparse_point(cache_dir) || !cache_dir.is_dir() {
+        bail!("Refusing to clean non-directory or symlinked cache path.");
+    }
+
+    let canon = std::fs::canonicalize(cache_dir)
+        .with_context(|| format!("resolving cache dir {}", cache_dir.display()))?;
+    let Some(parent) = canon.parent() else {
+        bail!("Refusing to clean filesystem root.");
+    };
+    if parent.parent().is_none() {
+        bail!("Refusing to clean top-level directory.");
+    }
+    if canon.join("MicrosoftGame.Config").is_file() || canon.join("MicrosoftGame.config").is_file() {
+        bail!("Refusing to clean a game install directory.");
+    }
+    let norm = canon
+        .to_string_lossy()
+        .replace('/', "\\")
+        .to_ascii_lowercase();
+    for bad in [
+        r"\google\chrome",
+        r"\microsoft\edge",
+        r"\mozilla\firefox",
+        r"\windows\",
+        r"\program files",
+    ] {
+        if norm.contains(bad) {
+            bail!("Refusing to clean protected system or browser directory.");
+        }
+    }
+    if !is_custom_override {
+        let leaf_ok = canon
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("cache"));
+        let parent_ok = parent
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("larp") || n.eq_ignore_ascii_case("victory"));
+        if !leaf_ok || !parent_ok {
+            bail!("Refusing to clean unexpected default cache directory.");
+        }
+    }
+
+    let mut freed_bytes = 0u64;
+    let mut removed_paths = Vec::new();
+    let mut preserved_files = Vec::new();
+
+    // 1. Delete `<cache_dir>\shaders` if present and not a symlink
+    let shaders_dir = canon.join("shaders");
+    if shaders_dir.is_dir() && !is_symlink_or_reparse_point(&shaders_dir) {
+        let bytes = dir_size_bytes(&shaders_dir);
+        std::fs::remove_dir_all(&shaders_dir)
+            .with_context(|| format!("removing {}", shaders_dir.display()))?;
+        freed_bytes = freed_bytes.saturating_add(bytes);
+        removed_paths.push("shaders".to_owned());
+    }
+
+    // 2. Inside `<cache_dir>\pipelines`: delete `blobs` / `blobs-*` subdirs (and stale warm-manifest),
+    //    while strictly preserving `used-pipelines.txt`, `quad-pipelines.txt`, and `early-pipelines.txt`.
+    let pipelines_dir = canon.join("pipelines");
+    if pipelines_dir.is_dir() && !is_symlink_or_reparse_point(&pipelines_dir) {
+        if let Ok(entries) = std::fs::read_dir(&pipelines_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if is_symlink_or_reparse_point(&p) {
+                    continue;
+                }
+                let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                let lower = name.to_ascii_lowercase();
+                if lower == "used-pipelines.txt"
+                    || lower == "quad-pipelines.txt"
+                    || lower == "early-pipelines.txt"
+                {
+                    preserved_files.push(format!("pipelines\\{name}"));
+                    continue;
+                }
+                let is_blob_dir = p.is_dir() && (lower == "blobs" || lower.starts_with("blobs-"));
+                let is_warm_manifest = p.is_file() && lower.starts_with("warm-manifest-");
+                if is_blob_dir {
+                    let bytes = dir_size_bytes(&p);
+                    std::fs::remove_dir_all(&p)
+                        .with_context(|| format!("removing {}", p.display()))?;
+                    freed_bytes = freed_bytes.saturating_add(bytes);
+                    removed_paths.push(format!("pipelines\\{name}"));
+                } else if is_warm_manifest {
+                    let bytes = dir_size_bytes(&p);
+                    std::fs::remove_file(&p)
+                        .with_context(|| format!("removing {}", p.display()))?;
+                    freed_bytes = freed_bytes.saturating_add(bytes);
+                    removed_paths.push(format!("pipelines\\{name}"));
+                }
+            }
+        }
+    }
+
+    let freed_mb = ((freed_bytes as f64) / (1024.0 * 1024.0) * 10.0).round() / 10.0;
+    Ok(StaleCacheCleanResult {
+        cache_dir: cache_dir.to_string_lossy().into_owned(),
+        freed_bytes,
+        freed_mb,
+        removed_paths,
+        preserved_files,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_host(free_gb: f64) -> HostContext {
+        HostContext {
+            cache_drive_free_gb: Some(free_gb),
+            total_ram_mb: 16384,
+            gpu_name: "NVIDIA GeForce RTX 4060 Ti".to_owned(),
+            gpu_vram_mb: 8192,
+            gpu_vendor: "nvidia".to_owned(),
+            commit_available_gb: Some(12.0),
+        }
+    }
+
+    fn sample_sanitize() -> SanitizeContext {
+        SanitizeContext {
+            title_dir: Some(r"D:\SecretGameDir".to_owned()),
+            build_exe: None,
+            cache_dir: None,
+            data_dir: None,
+            custom_terms: vec![],
+            username: Some("SecretAlice".to_owned()),
+            computer_name: None,
+        }
+    }
+
+    #[test]
+    fn mxs_101_takes_priority_over_downstream_dstorage_and_nvwgf2umx() {
+        let log = "\
+# version=v2.1.1-rc.4 console=series-x build=release
+[INFO] commit_headroom_mib=512
+[ERROR] failed to map buffer: The paging file is too small for this operation to complete. (os error 1455)
+[ERROR] dstorage: request failed (hr=0x8007000e)
+[FATAL] Access violation (0xC0000005) in nvwgf2umx.dll at C:\\Users\\SecretAlice\\AppData\\Local\\larp
+";
+        let report = diagnose_log_content(
+            log,
+            "minixs-play-2026-12-09.log",
+            Some(-1073741819),
+            Some("v2.1.1-rc.4"),
+            &sample_host(40.0),
+            &sample_sanitize(),
+        );
+        assert_eq!(report.primary_code, "MXS-101");
+        assert_eq!(report.severity, "error");
+        assert!(report.secondary_codes.contains(&"MXS-203".to_owned()));
+        assert!(report.secondary_codes.contains(&"MXS-401".to_owned()));
+        assert!(report.quick_actions.contains(&"clean_stale_cache".to_owned()));
+        // Verify username sanitization on evidence lines
+        assert!(
+            report
+                .evidence_lines
+                .iter()
+                .all(|l| !l.contains("SecretAlice")),
+            "username leaked into doctor evidence: {:?}",
+            report.evidence_lines
+        );
+    }
+
+    #[test]
+    fn diagnoses_mxs_201_out_of_vram() {
+        let log = "[ERROR] CreateCommittedResource failed: 0x8007000E (E_OUTOFMEMORY) — no room in the card's budget";
+        let report = diagnose_log_content(
+            log,
+            "minixs-play-vram.log",
+            Some(1),
+            Some("v2.1.0"),
+            &sample_host(50.0),
+            &sample_sanitize(),
+        );
+        assert_eq!(report.primary_code, "MXS-201");
+        assert_eq!(report.severity, "error");
+        assert!(report.quick_actions.contains(&"switch_safe_preset".to_owned()));
+    }
+
+    #[test]
+    fn diagnoses_mxs_202_device_removed_and_mentions_rdna4_fsr31() {
+        let mut host = sample_host(50.0);
+        host.gpu_name = "AMD Radeon RX 9070 XT".to_owned();
+        host.gpu_vendor = "amd".to_owned();
+        let log = "[ERROR] Present failed: DXGI_ERROR_DEVICE_REMOVED (0x887A0005)";
+        let report = diagnose_log_content(
+            log,
+            "minixs-play-tdr.log",
+            Some(1),
+            Some("v2.1.0"),
+            &host,
+            &sample_sanitize(),
+        );
+        assert_eq!(report.primary_code, "MXS-202");
+        assert!(report
+            .fix_steps
+            .iter()
+            .any(|s| s.contains("FSR 3.1") && s.contains("RDNA 4")));
+    }
+
+    #[test]
+    fn diagnoses_mxs_301_missing_dll_from_exit_code_even_with_empty_log() {
+        let report = diagnose_log_content(
+            "",
+            "minixs-play-dll.log",
+            Some(-1073741515),
+            Some("v2.1.0"),
+            &sample_host(50.0),
+            &sample_sanitize(),
+        );
+        assert_eq!(report.primary_code, "MXS-301");
+        assert_eq!(report.severity, "error");
+    }
+
+    #[test]
+    fn diagnoses_mxs_501_panic_and_unknown_crash_fallback() {
+        let panic_log = "thread 'main' panicked at 'index out of bounds: len is 0'";
+        let r1 = diagnose_log_content(
+            panic_log,
+            "minixs-play-panic.log",
+            Some(101),
+            Some("v2.1.0"),
+            &sample_host(50.0),
+            &sample_sanitize(),
+        );
+        assert_eq!(r1.primary_code, "MXS-501");
+        assert!(r1.quick_actions.contains(&"send_report".to_owned()));
+
+        let unknown_log = "starting session...\nloaded 10 files";
+        let r2 = diagnose_log_content(
+            unknown_log,
+            "minixs-play-unknown.log",
+            Some(-1),
+            Some("v2.1.0"),
+            &sample_host(50.0),
+            &sample_sanitize(),
+        );
+        assert_eq!(r2.primary_code, "MXS-501");
+    }
+
+    #[test]
+    fn recognizes_explicit_mxs_tag_and_persists_sanitized_sidecar() {
+        let root = std::env::temp_dir().join(format!(
+            "minixs-doctor-sidecar-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let log_path = root.join("minixs-play-2026-12-09.log");
+        std::fs::write(
+            &log_path,
+            "[ERROR] [MXS-402] Adapter does not support SM 6.6 at C:\\Users\\SecretAlice\\bin\n",
+        )
+        .unwrap();
+
+        let report = diagnose_log_file(
+            &log_path,
+            Some(1),
+            Some("v2.1.1"),
+            &sample_host(60.0),
+            &sample_sanitize(),
+            true,
+        )
+        .unwrap();
+        assert_eq!(report.primary_code, "MXS-402");
+
+        let sidecar = sidecar_path_for_log(&log_path);
+        assert!(sidecar.is_file());
+        let raw_sidecar = std::fs::read_to_string(&sidecar).unwrap();
+        assert!(!raw_sidecar.contains("SecretAlice"));
+
+        // Cached read + badge helper both load cleanly from sidecar
+        let cached = read_cached_doctor_report(&log_path).unwrap();
+        assert_eq!(cached.primary_code, "MXS-402");
+        let badge = read_doctor_badge(&log_path).unwrap();
+        assert_eq!(badge.code, "MXS-402");
+        assert_eq!(badge.severity, "error");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn clear_stale_shader_cache_deletes_shaders_and_blobs_but_keeps_pipeline_lists() {
+        let root = std::env::temp_dir().join(format!(
+            "minixs-doctor-cache-clean-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let larp_cache = root.join("larp").join("cache");
+        let shaders_dir = larp_cache.join("shaders");
+        let blobs_plain = larp_cache.join("pipelines").join("blobs");
+        let blobs_ver = larp_cache.join("pipelines").join("blobs-windows-v1-test");
+        std::fs::create_dir_all(&shaders_dir).unwrap();
+        std::fs::create_dir_all(&blobs_plain).unwrap();
+        std::fs::create_dir_all(&blobs_ver).unwrap();
+
+        std::fs::write(shaders_dir.join("a.dxil"), vec![1u8; 4096]).unwrap();
+        std::fs::write(blobs_plain.join("p1.bin"), vec![2u8; 8192]).unwrap();
+        std::fs::write(blobs_ver.join("p2.bin"), vec![3u8; 16384]).unwrap();
+        let used_list = larp_cache.join("pipelines").join("used-pipelines.txt");
+        let quad_list = larp_cache.join("pipelines").join("quad-pipelines.txt");
+        std::fs::write(&used_list, b"hash1\nhash2\n").unwrap();
+        std::fs::write(&quad_list, b"quad1\n").unwrap();
+
+        let res = clear_stale_shader_cache_in(&larp_cache, false).unwrap();
+        assert_eq!(res.freed_bytes, 4096 + 8192 + 16384);
+        assert!(!shaders_dir.exists());
+        assert!(!blobs_plain.exists());
+        assert!(!blobs_ver.exists());
+        assert!(used_list.is_file());
+        assert!(quad_list.is_file());
+        assert_eq!(std::fs::read(&used_list).unwrap(), b"hash1\nhash2\n");
+        assert_eq!(std::fs::read(&quad_list).unwrap(), b"quad1\n");
+        assert_eq!(res.preserved_files.len(), 2);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
