@@ -24,6 +24,8 @@ import type {
   MiniViReleaseInfo,
   ModsState,
   PerfLogPromptCandidate,
+  PipelineSyncResult,
+  PipelineSyncStatus,
   PlayLogTimeSeries,
   PreflightReport,
   PreloadProgressPayload,
@@ -76,6 +78,12 @@ export const api = {
     invoke<DoctorReport>("diagnose_log", { logPath, force }),
   getLogDoctorBadge: (logPath: string) =>
     invoke<DoctorBadge | null>("get_log_doctor_badge", { logPath }),
+  setSharePipelineHashes: (enabled: boolean) =>
+    invoke<LauncherConfig>("set_share_pipeline_hashes", { enabled }),
+  getPipelineSyncStatus: () =>
+    invoke<PipelineSyncStatus>("get_pipeline_sync_status"),
+  syncPipelineCatalogNow: () =>
+    invoke<PipelineSyncResult>("sync_pipeline_catalog_now"),
   listMods: () => invoke<ModsState>("list_mods"),
   openModsFolder: () => invoke<string>("open_mods_folder"),
   toggleMod: (path: string, enabled: boolean) =>

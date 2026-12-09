@@ -187,7 +187,7 @@ export function parseWhatsNewBullets(
 }
 
 export const FALLBACK_LAUNCHER_HIGHLIGHTS: string[] = [
-  "Hardened Mods deletion safety: strictly canonicalizes paths, rejects '..' traversal, symlinks/NTFS junctions, non-mods folders, game roots, and system/browser directories, and shows the exact resolved folder & file in the delete confirmation dialog.",
-  "Updated v2.0+ Cache Folder display & actions in Settings: MiniXS v2.0+ builds now display and manage %LOCALAPPDATA%\\larp\\cache (with Open Folder, safe Clear Cache, and optional legacy victory\\cache cleanup when present).",
-  "Added Intel XeSS Frame Generation (XeFG) support for MiniXS v2.1.1-rc.4+: pick Backend: XeSS (XeFG) with 2x–4x Frame Gen (--fg-type xess --framegen <2|3|4>), with automatic detection of xess\\libxess_fg.dll + xess\\libxell.dll (or LARP_XESS_PATH) and an inline setup hint when missing.",
+  "MiniXS Doctor (automatic post-crash diagnostics): automatically analyzes crashes and abnormal exits with priority-ordered root-cause codes (MXS-101 pagefile/commit exhaustion prioritized over downstream dstorage/GPU driver crashes, MXS-201 VRAM, MXS-202 TDR, MXS-301 missing DLL, etc.), saves sanitized per-log sidecar reports, and adds badges + View/Run Doctor to every log in the Logs tab.",
+  "Crowdsourced Pipeline Hash Sync: automatically downloads the community pipeline hash catalogue before Play (zero-quota static CDN with ETag caching, set-union merged safely into used-pipelines.txt & quad-pipelines.txt) and adds an opt-in delta hash sharing toggle + Sync Now button in Settings to reduce shader stutter for everyone.",
+  "One-click stale shader cache cleaner inside MiniXS Doctor: safely clears old shaders & pipelines\\blobs while preserving used-pipelines.txt and quad-pipelines.txt, reporting freed MB immediately.",
 ];

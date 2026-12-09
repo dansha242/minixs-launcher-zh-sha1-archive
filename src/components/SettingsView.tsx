@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ArrowRight, ChevronDown, ChevronRight, FolderOpen, Puzzle, Save, Trash2, X } from "lucide-react";
+import { ArrowRight, ChevronDown, ChevronRight, FolderOpen, Puzzle, RefreshCw, Save, Trash2, X } from "lucide-react";
 
 import type {
   EnvOverride,
@@ -7,6 +7,7 @@ import type {
   HardwareRecommendation,
   LaunchProfile,
   LaunchSettings,
+  PipelineSyncStatus,
   PresentMonStatus,
   TelemetryPreview,
 } from "../types/launcher";
@@ -45,6 +46,11 @@ interface SettingsViewProps {
   onUpdateReleaseFeedUrl: (url: string | null) => void;
   presenceOptIn: boolean;
   telemetryOptIn: boolean;
+  sharePipelineHashes?: boolean;
+  pipelineSyncStatus?: PipelineSyncStatus | null;
+  syncingPipelines?: boolean;
+  onToggleSharePipelineHashes?: (enabled: boolean) => void;
+  onSyncPipelineCatalogNow?: () => void;
   telemetryInstallId: string;
   telemetryEndpointUrl: string | null;
   telemetryPreview: TelemetryPreview | null;
@@ -186,6 +192,11 @@ export function SettingsView({
   onUpdateReleaseFeedUrl,
   presenceOptIn,
   telemetryOptIn,
+  sharePipelineHashes = false,
+  pipelineSyncStatus = null,
+  syncingPipelines = false,
+  onToggleSharePipelineHashes,
+  onSyncPipelineCatalogNow,
   telemetryInstallId,
   telemetryEndpointUrl,
   telemetryPreview,
@@ -1760,6 +1771,52 @@ export function SettingsView({
                     telemetryEndpointUrl
                   )
                 }
+              />
+              <span className="switch-track"><span className="switch-thumb" /></span>
+            </label>
+          </div>
+
+          <div className="flat-row" style={{ alignItems: "flex-start" }}>
+            <div className="flat-row-main">
+              <span className="flat-row-title">
+                Share anonymous pipeline hashes to reduce shader stutter (hashes only — never game files or shaders)
+              </span>
+              <span className="flat-row-sub">
+                Downloads the community pipeline hash catalogue before Play so shaders pre-warm faster, and optionally shares unseen 32-character hashes after clean exits (max once per 24h; zero game files, bytecode, or PII).
+              </span>
+              <div
+                style={{
+                  marginTop: 6,
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 8,
+                  flexWrap: "wrap",
+                }}
+              >
+                <span className="flat-row-sub mono" style={{ margin: 0 }}>
+                  {pipelineSyncStatus && pipelineSyncStatus.catalog_total_count > 0
+                    ? `Pipeline catalogue: ${pipelineSyncStatus.catalog_total_count.toLocaleString()} hashes synced`
+                    : "Pipeline catalogue: not synced yet (auto-syncs before Play)"}
+                </span>
+                {onSyncPipelineCatalogNow && (
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ height: 24, padding: "0 9px", fontSize: 11.5 }}
+                    disabled={syncingPipelines}
+                    onClick={onSyncPipelineCatalogNow}
+                  >
+                    <RefreshCw size={11} />
+                    <span>{syncingPipelines ? "Syncing..." : "Sync Now"}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+            <label className="switch">
+              <input
+                type="checkbox"
+                checked={sharePipelineHashes}
+                onChange={(e) => onToggleSharePipelineHashes?.(e.target.checked)}
               />
               <span className="switch-track"><span className="switch-thumb" /></span>
             </label>

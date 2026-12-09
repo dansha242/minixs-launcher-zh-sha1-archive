@@ -253,6 +253,10 @@ pub struct LauncherConfig {
     pub pre_lab_profile_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pre_lab_settings: Option<LaunchSettings>,
+    /// Opt-in crowdsourced pipeline hash sharing (32-char hashes only — never game files/shaders).
+    /// `None` defaults to `true` when `telemetry_opt_in == Some(true)`, and `false` otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share_pipeline_hashes: Option<bool>,
 }
 
 /// Records a Play launch on `minivi_version` and automatically marks `last_warmed_minivi_version`
@@ -326,6 +330,7 @@ impl Default for LauncherConfig {
             nv_shader_heap_applied_mb: None,
             pre_lab_profile_id: None,
             pre_lab_settings: None,
+            share_pipeline_hashes: None,
         }
     }
 }

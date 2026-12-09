@@ -2541,6 +2541,15 @@ async fn finalize_finished_play_session(
             );
         }
 
+        // Crowdsourced pipeline hash delta contribution: strictly opt-in, clean exit only,
+        // runs asynchronously with 5s timeout and 24h cooldown.
+        if !session.killed_by_user && exit_code == Some(0) {
+            let cfg_for_pipelines = latest_cfg.clone();
+            tokio::spawn(async move {
+                crate::pipelines::contribute_delta_after_clean_exit(&cfg_for_pipelines).await;
+            });
+        }
+
         let session_log_path = finalized_lab_record
             .as_ref()
             .and_then(|r| r.log_path.clone())

@@ -4,6 +4,7 @@ pub mod hardware;
 pub mod lab_runs;
 pub mod logs;
 pub mod mods;
+pub mod pipelines;
 pub mod preflight;
 pub mod presentmon;
 pub mod report;
@@ -132,6 +133,7 @@ pub struct BootstrapState {
     pub legacy_cache_dir: Option<String>,
     pub default_data_dir: String,
     pub save_folders: Vec<SaveFolderInfo>,
+    pub pipeline_sync_status: crate::pipelines::PipelineSyncStatus,
     pub launcher_version: String,
     pub initial_tab: Option<String>,
     pub relaunched_after_update: bool,
@@ -332,6 +334,7 @@ async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapStat
             .to_string_lossy()
             .into_owned(),
         save_folders,
+        pipeline_sync_status: crate::pipelines::read_current_sync_status(),
         launcher_version: env!("CARGO_PKG_VERSION").to_owned(),
         initial_tab,
         relaunched_after_update,
@@ -542,6 +545,32 @@ async fn clear_cache_folder(
         legacy_cache_dir: existing_legacy_victory_cache_dir(&runtime_home, is_v2)
             .map(|p| p.to_string_lossy().into_owned()),
     })
+}
+
+#[tauri::command]
+async fn set_share_pipeline_hashes(
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<LauncherConfig, String> {
+    let mut cfg = state.config.lock().await;
+    cfg.share_pipeline_hashes = Some(enabled);
+    save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+    Ok(cfg.clone())
+}
+
+#[tauri::command]
+async fn get_pipeline_sync_status() -> Result<crate::pipelines::PipelineSyncStatus, String> {
+    Ok(crate::pipelines::read_current_sync_status())
+}
+
+#[tauri::command]
+async fn sync_pipeline_catalog_now(
+    state: State<'_, AppState>,
+) -> Result<crate::pipelines::PipelineSyncResult, String> {
+    let cfg = state.config.lock().await.clone();
+    let cache_dir = crate::doctor::resolve_active_cache_dir(&cfg);
+    let state_path = crate::pipelines::pipeline_sync_state_path();
+    Ok(crate::pipelines::sync_pipeline_catalog(&cache_dir, &state_path, true).await)
 }
 
 #[tauri::command]
@@ -1465,6 +1494,9 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
         guard.active_lab_run_id = lab_run_id;
         guard.active_play_session = Some(play_session);
     }
+
+    // Crowdsourced pipeline hash sync: non-blocking, throttled to 6h, 5s timeout, never fails launch.
+    crate::pipelines::sync_before_launch_non_blocking(&cfg).await;
 
     let phase = if cfg.launch_settings.preload_before_launch {
         ProcessPhase::Preloading
@@ -3670,6 +3702,9 @@ pub fn run() {
             clear_stale_shader_cache,
             diagnose_log,
             get_log_doctor_badge,
+            set_share_pipeline_hashes,
+            get_pipeline_sync_status,
+            sync_pipeline_catalog_now,
             list_mods,
             open_mods_folder,
             toggle_mod,

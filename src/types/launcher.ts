@@ -170,6 +170,7 @@ export interface LauncherConfig {
   hide_prerelease_warning?: boolean;
   nv_shader_heap_applied_exe?: string | null;
   nv_shader_heap_applied_mb?: number | null;
+  share_pipeline_hashes?: boolean | null;
 }
 
 export type CheckStatus = "ok" | "warning" | "missing" | "corrupt" | "optional";
@@ -398,6 +399,23 @@ export interface SourceBuildProgress {
   message: string;
 }
 
+export interface PipelineSyncStatus {
+  catalog_used_count: number;
+  catalog_quad_count: number;
+  catalog_total_count: number;
+  last_sync_at: number | null;
+  last_upload_at: number | null;
+  etag: string | null;
+}
+
+export interface PipelineSyncResult {
+  outcome: "updated" | "not_modified" | "throttled" | "error" | string;
+  added_used: number;
+  added_quad: number;
+  status: PipelineSyncStatus;
+  message: string;
+}
+
 export interface BootstrapState {
   hardware: HardwareInfo;
   recommendation: HardwareRecommendation;
@@ -414,6 +432,7 @@ export interface BootstrapState {
   legacy_cache_dir?: string | null;
   default_data_dir: string;
   save_folders: SaveFolderInfo[];
+  pipeline_sync_status?: PipelineSyncStatus;
   launcher_version: string;
   initial_tab: NavTab | null;
   relaunched_after_update: boolean;

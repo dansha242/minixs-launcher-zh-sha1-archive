@@ -81,6 +81,7 @@ export default function App() {
   const [faqOpen, setFaqOpen] = useState(false);
   const [doctorReport, setDoctorReport] = useState<DoctorReport | null>(null);
   const [doctorBusyPath, setDoctorBusyPath] = useState<string | null>(null);
+  const [syncingPipelines, setSyncingPipelines] = useState(false);
   const [advisories, setAdvisories] = useState<LauncherAdvisories | null>(null);
   const [launcherUpdateProgress, setLauncherUpdateProgress] =
     useState<LauncherUpdateProgress | null>(null);
@@ -1943,6 +1944,41 @@ export default function App() {
               }}
               presenceOptIn={Boolean(state.config.presence_opt_in)}
               telemetryOptIn={Boolean(state.config.telemetry_opt_in)}
+              sharePipelineHashes={
+                state.config.share_pipeline_hashes ?? Boolean(state.config.telemetry_opt_in)
+              }
+              pipelineSyncStatus={state.pipeline_sync_status ?? null}
+              syncingPipelines={syncingPipelines}
+              onToggleSharePipelineHashes={async (enabled) => {
+                try {
+                  const config = await api.setSharePipelineHashes(enabled);
+                  setState((prev) => (prev ? { ...prev, config } : prev));
+                  showToast(
+                    enabled
+                      ? "Anonymous pipeline hash sharing enabled."
+                      : "Anonymous pipeline hash sharing disabled (catalogue downloads still work)."
+                  );
+                } catch (e) {
+                  showToast(`Could not update pipeline hash setting: ${e}`, "error");
+                }
+              }}
+              onSyncPipelineCatalogNow={async () => {
+                setSyncingPipelines(true);
+                try {
+                  const res = await api.syncPipelineCatalogNow();
+                  setState((prev) =>
+                    prev ? { ...prev, pipeline_sync_status: res.status } : prev
+                  );
+                  showToast(
+                    res.message,
+                    res.outcome === "error" ? "error" : "info"
+                  );
+                } catch (e) {
+                  showToast(`Pipeline sync failed: ${e}`, "error");
+                } finally {
+                  setSyncingPipelines(false);
+                }
+              }}
               telemetryInstallId={state.config.telemetry_install_id}
               telemetryEndpointUrl={state.config.telemetry_endpoint_url}
               telemetryPreview={telemetryPreview}
