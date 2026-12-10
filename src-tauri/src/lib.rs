@@ -1873,12 +1873,14 @@ async fn run_helper(
 
     let (args, phase, label) = match action.as_str() {
         "prewarm-exit" => {
-            let title_exe =
-                resolve_title_executable(cfg.title_dir.as_deref(), cfg.title_exe.as_deref())
-                    .ok_or_else(|| {
-                        "Pick your game folder or game .exe in Setup before pre-warming pipelines."
-                            .to_owned()
-                    })?;
+            let title_exe = crate::config::resolve_title_executable(
+                cfg.title_dir.as_deref(),
+                cfg.title_exe.as_deref(),
+            )
+            .ok_or_else(|| {
+                "Pick your game folder or game .exe in Setup before pre-warming pipelines."
+                    .to_owned()
+            })?;
             let is_v2 = is_minivi_v2_version(Some(&build.version));
             let prefix = effective_env_prefix(&cfg.launch_settings, &runtime_home);
             let mut prewarm_settings = cfg.launch_settings.clone();
