@@ -189,6 +189,7 @@ export function parseWhatsNewBullets(
 export const FALLBACK_LAUNCHER_HIGHLIGHTS: string[] = [
   "Zero-config MFG Unlocker (RTX 20 / 30 / 40) in Settings: 1-click toggle emits LARP_MFG_UNLOCKER=1 + LARP_FG_BACKEND=streamline, preserves --fg-type dlss on RTX 20/30, auto-detects MFGUnlocker.dll + sl.interposer.dll, and offers 1-click Install MFG / Install DLSS SDK buttons.",
   "MiniXS v2.1.2 QoL controls in Settings: Performance Overlay Mode (Off / Full / Mini) + Corner picker (Top-Left / Top-Right / Bottom-Left / Bottom-Right), Hide Mouse Cursor on Gamepad toggle, and opt-in Dynamic Weather & Season Fix (LARP_WEATHER_FIX=1).",
+  "Fixed legacy v1 / raw container save imports so folders like 00000000-0000-0000-0000-00007952987a or raw SARC* / Player* containers land under 7952987A\\saves\\0009000000000001\\00000000-0000-0000-0000-00007952987a\\ where MiniXS v2 loads them.",
   "Live Estimated VRAM & RAM Budget Bar (calibrated to v2.1.1-rc.8) and Play tab UX polish (Hero-first layout, high-contrast Updates Available bar, clickable Status pill, unified Build | What's New control).",
   "Linux Support (Beta — Wine & Proton) by @arthurvanl and Kelvaroq (https://kelvaroq.eu) credits.",
 ];

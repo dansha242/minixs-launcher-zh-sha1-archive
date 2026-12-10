@@ -2066,20 +2066,49 @@ fn find_child_dir_ci(parent: &Path, target_name: &str) -> Option<PathBuf> {
     None
 }
 
+/// Default MiniXS v2 offline Xbox User ID (XUID) folder under `7952987A/saves/`.
+pub const DEFAULT_V2_SAVE_XUID: &str = "0009000000000001";
+
 fn looks_like_xuid_dir_name(name: &str) -> bool {
     let trimmed = name.trim();
     trimmed.len() == 16 && trimmed.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+fn v2_default_scid_slot_dir(target_saves_slot: &Path) -> PathBuf {
+    target_saves_slot
+        .join(DEFAULT_V2_SAVE_XUID)
+        .join(LEGACY_V1_SAVE_STORAGE_SUBDIR)
+}
+
+fn contains_raw_xgamesave_containers(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let p = entry.path();
+        if !p.is_dir() {
+            return false;
+        }
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| {
+                let lower = n.to_ascii_lowercase();
+                lower.starts_with("sarc") || lower.starts_with("player")
+            })
+    })
+}
+
 /// Normalizes whichever level of a save tree the user picked (`data`, `7952987A`,
-/// `7952987A/saves`, an XUID folder like `0009000000000001`, or legacy `00000000-...`) into
-/// `(effective_src_dir, effective_dst_dir)` so imported saves ALWAYS land cleanly in
-/// `<active_data_dir>/7952987A/saves/` without double-nesting (`saves/saves/...`).
+/// `7952987A/saves`, an XUID folder like `0009000000000001`, legacy `00000000-...`, or a folder
+/// directly containing raw `SARC*` / `Player*` XGameSave containers) into
+/// `(effective_src_dir, effective_dst_dir)` so imported saves ALWAYS land cleanly under
+/// `<active_data_dir>/7952987A/saves/` without double-nesting (`saves/saves/...`) and with the
+/// required `<xuid>/<scid>` hierarchy for MiniXS v2.
 pub fn normalize_import_save_source(
     source_dir: &Path,
     target_saves_slot: &Path,
 ) -> (PathBuf, PathBuf) {
-    // 1. User picked `data` (or a folder containing `7952987A/saves`)
+    // 1. User picked `data` (or a folder containing `7952987A/saves`) -> preserve XUID/SCID tree
     if let Some(title_dir) = find_child_dir_ci(source_dir, "7952987A") {
         if let Some(saves_dir) = find_child_dir_ci(&title_dir, "saves") {
             return (saves_dir, target_saves_slot.to_path_buf());
@@ -2087,7 +2116,7 @@ pub fn normalize_import_save_source(
         return (title_dir, target_saves_slot.to_path_buf());
     }
 
-    // 2. User picked `7952987A` (folder containing `saves` directly)
+    // 2. User picked `7952987A` (folder containing `saves` directly) -> preserve XUID/SCID tree
     let leaf = source_dir
         .file_name()
         .and_then(|n| n.to_str())
@@ -2098,12 +2127,12 @@ pub fn normalize_import_save_source(
         }
     }
 
-    // 3. User picked `7952987A/saves` directly -> copy contents straight into `target_saves_slot`
-    if leaf.eq_ignore_ascii_case("saves") {
+    // 3. User picked `7952987A/saves` directly (with XUID subdirs) -> copy straight into `target_saves_slot`
+    if leaf.eq_ignore_ascii_case("saves") && !contains_raw_xgamesave_containers(source_dir) {
         return (source_dir.to_path_buf(), target_saves_slot.to_path_buf());
     }
 
-    // 4. User picked an XUID directory directly (e.g. `0009000000000001`) -> preserve XUID folder
+    // 4. User picked an XUID directory directly (e.g. `0009000000000001`) -> preserve XUID/SCID
     if looks_like_xuid_dir_name(leaf) {
         return (
             source_dir.to_path_buf(),
@@ -2111,12 +2140,29 @@ pub fn normalize_import_save_source(
         );
     }
 
-    // 5. User picked a parent containing legacy MiniVI v1 `00000000-0000-0000-0000-00007952987a`
-    if let Some(legacy) = find_child_dir_ci(source_dir, LEGACY_V1_SAVE_STORAGE_SUBDIR) {
-        return (legacy, target_saves_slot.to_path_buf());
+    // 5. User picked a legacy v1 folder directly (`00000000-0000-0000-0000-00007952987a`) ->
+    //    place under `7952987A/saves/0009000000000001/00000000-0000-0000-0000-00007952987a/`
+    if leaf.eq_ignore_ascii_case(LEGACY_V1_SAVE_STORAGE_SUBDIR) {
+        return (
+            source_dir.to_path_buf(),
+            v2_default_scid_slot_dir(target_saves_slot),
+        );
     }
 
-    // 6. Fallback: copy directory contents directly into `7952987A/saves`
+    // 6. User picked a parent containing legacy MiniVI v1 `00000000-0000-0000-0000-00007952987a`
+    if let Some(legacy) = find_child_dir_ci(source_dir, LEGACY_V1_SAVE_STORAGE_SUBDIR) {
+        return (legacy, v2_default_scid_slot_dir(target_saves_slot));
+    }
+
+    // 7. User picked a folder directly containing raw `SARC*` / `Player*` XGameSave containers
+    if contains_raw_xgamesave_containers(source_dir) {
+        return (
+            source_dir.to_path_buf(),
+            v2_default_scid_slot_dir(target_saves_slot),
+        );
+    }
+
+    // 8. Fallback: copy directory contents directly into `7952987A/saves`
     (source_dir.to_path_buf(), target_saves_slot.to_path_buf())
 }
 
@@ -4308,6 +4354,59 @@ mod tests {
         std::fs::write(&expected_blob, b"modified-after-backup").unwrap();
         restore_save_backup(&victory_home, &active_data, &b.id).unwrap();
         assert_eq!(std::fs::read(&expected_blob).unwrap(), b"deep-xgamesave-v2");
+    }
+
+    #[test]
+    fn legacy_v1_and_raw_container_import_lands_under_v2_xuid_scid_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let victory_home = dir.path().join("victory");
+        let active_data = victory_home.join("data");
+
+        let expected_scid_root = v2_saves_slot_dir(&active_data)
+            .join(DEFAULT_V2_SAVE_XUID)
+            .join(LEGACY_V1_SAVE_STORAGE_SUBDIR);
+
+        // Case A: parent containing legacy v1 `00000000-0000-0000-0000-00007952987a`
+        let legacy_parent = dir.path().join("legacy-parent");
+        let legacy_scid = legacy_parent.join(LEGACY_V1_SAVE_STORAGE_SUBDIR);
+        let sarc_v1 = legacy_scid.join("SARC_AutoSave_001").join("v1");
+        std::fs::create_dir_all(&sarc_v1).unwrap();
+        std::fs::write(sarc_v1.join("0"), b"legacy-sarc-save").unwrap();
+
+        let (copied_a, _) =
+            import_save_folder(&victory_home, &active_data, &legacy_parent, None).unwrap();
+        assert_eq!(copied_a, 1);
+        assert_eq!(
+            std::fs::read(expected_scid_root.join("SARC_AutoSave_001").join("v1").join("0"))
+                .unwrap(),
+            b"legacy-sarc-save"
+        );
+
+        // Case B: selecting the `00000000-0000-0000-0000-00007952987a` leaf folder directly
+        std::fs::remove_dir_all(&active_data).unwrap();
+        let (copied_b, _) =
+            import_save_folder(&victory_home, &active_data, &legacy_scid, None).unwrap();
+        assert_eq!(copied_b, 1);
+        assert_eq!(
+            std::fs::read(expected_scid_root.join("SARC_AutoSave_001").join("v1").join("0"))
+                .unwrap(),
+            b"legacy-sarc-save"
+        );
+
+        // Case C: raw folder directly containing `Player*` / `SARC*` containers
+        std::fs::remove_dir_all(&active_data).unwrap();
+        let raw_dir = dir.path().join("my-exported-containers");
+        let player_v1 = raw_dir.join("PlayerProfile").join("v2");
+        std::fs::create_dir_all(&player_v1).unwrap();
+        std::fs::write(player_v1.join("0"), b"raw-player-save").unwrap();
+
+        let (copied_c, _) =
+            import_save_folder(&victory_home, &active_data, &raw_dir, None).unwrap();
+        assert_eq!(copied_c, 1);
+        assert_eq!(
+            std::fs::read(expected_scid_root.join("PlayerProfile").join("v2").join("0")).unwrap(),
+            b"raw-player-save"
+        );
     }
 
     #[test]
