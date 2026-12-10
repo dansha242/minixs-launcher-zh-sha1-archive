@@ -1,6 +1,8 @@
 import { useState, type ReactNode } from "react";
 import { ArrowRight, ChevronDown, ChevronRight, FolderOpen, Puzzle, RefreshCw, Save, Trash2, X } from "lucide-react";
 
+import { MemoryBudgetBar } from "./MemoryBudgetBar";
+
 import type {
   EnvOverride,
   HardwareInfo,
@@ -901,6 +903,19 @@ export function SettingsView({
           flags). Leave in-game <span className="mono">F10</span> Graphics on default so overrides
           don&apos;t stick across restarts.
         </p>
+
+        <MemoryBudgetBar
+          settings={settings}
+          hardware={hardware}
+          isWindows={isWindows}
+          variant="settings"
+          onApplySeriesS1080={
+            !isPortWatchLab
+              ? () => patch({ console_profile: "series-s", series_s_res: "1080" })
+              : undefined
+          }
+        />
+
         <div className="flat-list">
           <div className="flat-row">
             <div className="flat-row-main">

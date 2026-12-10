@@ -18,6 +18,7 @@ import {
   X,
 } from "lucide-react";
 
+import { MemoryBudgetBar } from "./MemoryBudgetBar";
 import { PreloadProgressBar } from "./PreloadProgressBar";
 import {
   extractReleaseSummaryLine,
@@ -1401,6 +1402,13 @@ export function PlayView({
             <span>Local Exe</span>
           </button>
         </div>
+
+        <MemoryBudgetBar
+          settings={config.launch_settings}
+          hardware={hardware}
+          isWindows={isWindows}
+          variant="compact"
+        />
 
         <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
           {!isBusy && !activeBuild && (
