@@ -1788,6 +1788,96 @@ async fn run_helper(
         };
     }
 
+    #[cfg(not(windows))]
+    if action == "get-mfg" {
+        let task_label = "Install MFG Unlocker v1.7.2".to_owned();
+        let emit_status = |phase: ProcessPhase, exit_code: Option<i32>, message: &str| {
+            let _ = app.emit(
+                "process-status",
+                ProcessStatusPayload {
+                    phase,
+                    task_label: task_label.clone(),
+                    exit_code,
+                    message: message.to_owned(),
+                },
+            );
+        };
+        let emit_log = |text: String| {
+            let entry = ProcessLogLine {
+                timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
+                stream: "launcher".to_owned(),
+                text,
+            };
+            let _ = app.emit("process-log", &entry);
+        };
+
+        let runner_cfg = crate::wine::active_runner();
+        if crate::wine::is_proton(&runner_cfg)
+            && crate::wine::resolve_local_appdata(&runner_cfg).is_none()
+        {
+            emit_status(
+                ProcessPhase::HelperRunning,
+                None,
+                "Creating the Proton prefix (first start only)...",
+            );
+            tokio::task::spawn_blocking(move || {
+                crate::wine::create_missing_proton_prefix(&runner_cfg, &crate::wine::which_on_path)
+            })
+            .await
+            .map_err(|e| format!("Proton prefix creation failed: {e}"))??;
+        }
+
+        let home = victory_home_dir();
+        emit_log(format!(
+            "[launcher] Downloading MFG Unlocker v1.7.2 into {}/mfg-unlocker...",
+            home.display()
+        ));
+        let res = linux_deps::install_mfg(&home, |msg| {
+            emit_status(ProcessPhase::HelperRunning, None, msg);
+        })
+        .await;
+
+        return match res {
+            Ok(extracted) => {
+                let msg = format!(
+                    "Installed MFG Unlocker v1.7.2 ({}).",
+                    extracted.join(", ")
+                );
+                emit_log(format!("[launcher] {msg}"));
+                emit_status(ProcessPhase::ExitedOk, Some(0), &msg);
+                Ok(())
+            }
+            Err(err) => {
+                emit_log(format!("[launcher] MFG Unlocker install failed: {err}"));
+                emit_status(ProcessPhase::ExitedWithError, Some(1), &err);
+                Err(err)
+            }
+        };
+    }
+
+    #[cfg(not(windows))]
+    if action == "get-d3d12" {
+        // Under Wine/Proton, Direct3D 12 is provided natively by vkd3d-proton; Windows Agility SDK
+        // is not used and invoking `MiniXS.exe get-d3d12` under Proton would fail on powershell.exe.
+        let msg = "Skipped on Linux: Direct3D 12 is provided natively by vkd3d-proton (Windows Agility SDK is not needed).";
+        let entry = ProcessLogLine {
+            timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
+            stream: "launcher".to_owned(),
+            text: format!("[launcher] {msg}"),
+        };
+        let _ = app.emit("process-log", &entry);
+        let _ = app.emit(
+            "process-status",
+            ProcessStatusPayload {
+                phase: ProcessPhase::ExitedOk,
+                task_label: "D3D12 Runtime (vkd3d-proton)".to_owned(),
+                exit_code: Some(0),
+                message: msg.to_owned(),
+            },
+        );
+        return Ok(());
+    }
+
     let runtime_home = victory_home_dir();
     let extra_env = build_play_env(&runtime_home, &cfg.launch_settings);
 
