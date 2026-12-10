@@ -1681,7 +1681,10 @@ async fn run_helper(
         .to_owned();
 
     #[cfg(not(windows))]
-    if matches!(action.as_str(), "preload" | "full-preload" | "get-fsr") {
+    if matches!(
+        action.as_str(),
+        "preload" | "full-preload" | "prewarm-exit" | "get-fsr"
+    ) {
         ensure_linux_deps(&app, &build_exe).await?;
         if action == "get-fsr" {
             return Ok(());
@@ -1869,6 +1872,32 @@ async fn run_helper(
     }
 
     let (args, phase, label) = match action.as_str() {
+        "prewarm-exit" => {
+            let title_exe =
+                resolve_title_executable(cfg.title_dir.as_deref(), cfg.title_exe.as_deref())
+                    .ok_or_else(|| {
+                        "Pick your game folder or game .exe in Setup before pre-warming pipelines."
+                            .to_owned()
+                    })?;
+            let is_v2 = is_minivi_v2_version(Some(&build.version));
+            let prefix = effective_env_prefix(&cfg.launch_settings, &runtime_home);
+            let mut prewarm_settings = cfg.launch_settings.clone();
+            prewarm_settings.preload_before_launch = true;
+            prewarm_settings.frame_gen_type = effective_frame_gen_type(
+                &prewarm_settings.frame_gen_type,
+                state.hardware.gpu.supports_dlss_fg,
+                prewarm_settings.mfg_unlocker
+                    && state.hardware.gpu.vendor == crate::hardware::GpuVendor::Nvidia,
+            )
+            .to_owned();
+            let play_args =
+                build_play_args_for_build(&title_exe, &prewarm_settings, prefix, is_v2);
+            (
+                play_args,
+                ProcessPhase::Preloading,
+                "Pre-warm Pipelines & Exit (play --preload)".to_owned(),
+            )
+        }
         "full-preload" => {
             let title_dir = cfg
                 .title_dir

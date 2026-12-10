@@ -1416,11 +1416,15 @@ pub fn run_preflight_full_inner(
             "No preloaded cache yet (recommended before first launch)".to_owned()
         },
         detail: if needs_agility_620 {
-            "MiniXS v2.0+ compiles and caches GPU pipelines automatically on demand in %LOCALAPPDATA%\\larp\\cache\\pipelines\\blobs-* (2–3 min of background compilation on a new build is normal).".to_owned()
+            "MiniXS v2.1 compiles pipelines automatically on first Play (~5–15 min once) and caches them in %LOCALAPPDATA%\\larp\\cache.".to_owned()
         } else {
             "Runs fast MiniVI.exe shaders + warm --used (~4 min) to translate shaders and warm used pipelines upfront.".to_owned()
         },
-        helper_action: Some("preload".to_owned()),
+        helper_action: if needs_agility_620 {
+            None
+        } else {
+            Some("preload".to_owned())
+        },
     });
 
     // 6b. NVIDIA Shader Heap driver profile helper (NVIDIA GPUs + MiniXS v2.0 builds)
@@ -2165,6 +2169,10 @@ mod tests {
         );
         let before_item = before.items.iter().find(|i| i.id == "shader_preload").unwrap();
         assert_eq!(before_item.status, CheckStatus::Optional);
+        assert_eq!(before_item.helper_action, None);
+        assert!(before_item
+            .detail
+            .contains("MiniXS v2.1 compiles pipelines automatically on first Play"));
 
         // Write MiniXS v2.1+ warm manifest under sibling `larp/cache/pipelines/blobs-*`
         let larp_blobs = temp

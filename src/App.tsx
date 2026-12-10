@@ -2119,6 +2119,10 @@ export default function App() {
                 await handleRunHelper("full-preload");
                 setActiveTab("setup");
               }}
+              onRunPrewarmExit={async () => {
+                await handleRunHelper("prewarm-exit");
+                setActiveTab("setup");
+              }}
               onApplySafeNvProfile={() => handleRunHelper("nv-profile-1024")}
               onInstallFsrSdk={async () => {
                 await handleRunHelper("get-fsr");

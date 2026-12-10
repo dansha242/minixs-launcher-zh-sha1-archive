@@ -80,6 +80,7 @@ interface SettingsViewProps {
   onInstallPresentMon: () => void;
   onGrantPresentMonEtw: () => void;
   onRunFullOfflinePreload: () => void;
+  onRunPrewarmExit?: () => void;
   fullPreloadDisabled: boolean;
   onApplySafeNvProfile?: () => void;
   onInstallFsrSdk?: () => void;
@@ -259,6 +260,7 @@ export function SettingsView({
   onInstallPresentMon,
   onGrantPresentMonEtw,
   onRunFullOfflinePreload,
+  onRunPrewarmExit,
   fullPreloadDisabled,
   onApplySafeNvProfile,
   onInstallFsrSdk,
@@ -1987,39 +1989,53 @@ export function SettingsView({
             </select>
           </div>
 
-          <div className="flat-row">
-            <div className="flat-row-main">
-              <span className="flat-row-title">Auto-Warm Shaders on New Builds (Recommended)</span>
-              <span className="flat-row-sub">
-                On by default. Runs a one-time shader &amp; used-pipeline warmup whenever you install or update MiniXS so models, terrain, and cutscenes load cleanly (repeat launches on the same build start in ~25s).
-              </span>
+          {isV2Build ? (
+            <div className="flat-row">
+              <div className="flat-row-main">
+                <span className="flat-row-title">Shader &amp; Pipeline Cache</span>
+                <span className="flat-row-sub">
+                  MiniXS v2.1 compiles pipelines automatically on first Play (~5&ndash;15 min once)
+                  and caches them in <span className="mono">%LOCALAPPDATA%\larp\cache</span>.
+                </span>
+              </div>
             </div>
-            <label className="switch">
-              <input
-                type="checkbox"
-                checked={settings.auto_preload_first_run}
-                onChange={(e) => patch({ auto_preload_first_run: e.target.checked })}
-              />
-              <span className="switch-track"><span className="switch-thumb" /></span>
-            </label>
-          </div>
+          ) : (
+            <>
+              <div className="flat-row">
+                <div className="flat-row-main">
+                  <span className="flat-row-title">Auto-Warm Shaders on New Builds (Recommended)</span>
+                  <span className="flat-row-sub">
+                    On by default. Runs a one-time shader &amp; used-pipeline warmup whenever you install or update MiniXS so models, terrain, and cutscenes load cleanly (repeat launches on the same build start in ~25s).
+                  </span>
+                </div>
+                <label className="switch">
+                  <input
+                    type="checkbox"
+                    checked={settings.auto_preload_first_run}
+                    onChange={(e) => patch({ auto_preload_first_run: e.target.checked })}
+                  />
+                  <span className="switch-track"><span className="switch-thumb" /></span>
+                </label>
+              </div>
 
-          <div className="flat-row">
-            <div className="flat-row-main">
-              <span className="flat-row-title">Preload Shaders Before Launch</span>
-              <span className="flat-row-sub">
-                Passes <span className="mono">--preload</span> directly to the runtime on every launch (not needed when Auto-Warm Shaders on New Builds above is enabled).
-              </span>
-            </div>
-            <label className="switch">
-              <input
-                type="checkbox"
-                checked={settings.preload_before_launch}
-                onChange={(e) => patch({ preload_before_launch: e.target.checked })}
-              />
-              <span className="switch-track"><span className="switch-thumb" /></span>
-            </label>
-          </div>
+              <div className="flat-row">
+                <div className="flat-row-main">
+                  <span className="flat-row-title">Preload Shaders Before Launch</span>
+                  <span className="flat-row-sub">
+                    Passes <span className="mono">--preload</span> directly to the runtime on every launch (not needed when Auto-Warm Shaders on New Builds above is enabled).
+                  </span>
+                </div>
+                <label className="switch">
+                  <input
+                    type="checkbox"
+                    checked={settings.preload_before_launch}
+                    onChange={(e) => patch({ preload_before_launch: e.target.checked })}
+                  />
+                  <span className="switch-track"><span className="switch-thumb" /></span>
+                </label>
+              </div>
+            </>
+          )}
 
           <div className="flat-row">
             <div className="flat-row-main">
@@ -2637,25 +2653,47 @@ export function SettingsView({
             </div>
 
             <div className="flat-list">
-              <div className="flat-row">
-                <div className="flat-row-main">
-                  <span className="flat-row-title">Full Offline Preload (Slow, 1–2h)</span>
-                  <span className="flat-row-sub">
-                    Runs exhaustive <span className="mono">MiniXS.exe preload</span> across all
-                    88,000+ pipelines. Only needed for full offline caching — normal Play warmup
-                    uses fast <span className="mono">shaders</span> +{" "}
-                    <span className="mono">warm --used</span> (~4 min).
-                  </span>
+              {isV2Build ? (
+                <div className="flat-row">
+                  <div className="flat-row-main">
+                    <span className="flat-row-title">
+                      Pre-warm Pipelines &amp; Exit (<span className="mono">play --preload</span>)
+                    </span>
+                    <span className="flat-row-sub">
+                      Optional AFK pre-warm: compiles known pipelines using your current settings
+                      and exits automatically without staying in-game.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={fullPreloadDisabled || !onRunPrewarmExit}
+                    onClick={onRunPrewarmExit}
+                  >
+                    Pre-warm Pipelines &amp; Exit (play --preload)
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  className="btn"
-                  disabled={fullPreloadDisabled}
-                  onClick={onRunFullOfflinePreload}
-                >
-                  Full Offline Preload (Slow, 1–2h)
-                </button>
-              </div>
+              ) : (
+                <div className="flat-row">
+                  <div className="flat-row-main">
+                    <span className="flat-row-title">Full Offline Preload (Slow, 1–2h)</span>
+                    <span className="flat-row-sub">
+                      Runs exhaustive <span className="mono">MiniVI.exe preload</span> across all
+                      88,000+ pipelines. Only needed for legacy v1 full offline caching — normal
+                      Play warmup uses fast <span className="mono">shaders</span> +{" "}
+                      <span className="mono">warm --used</span> (~4 min).
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={fullPreloadDisabled}
+                    onClick={onRunFullOfflinePreload}
+                  >
+                    Full Offline Preload (Slow, 1–2h)
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         )}
