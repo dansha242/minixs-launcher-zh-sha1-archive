@@ -1242,23 +1242,43 @@ pub fn build_telemetry_preview(
     }
 }
 
-/// Heartbeat interval (90 seconds) — keeps live online presence fresh on Cloudflare Workers Paid
-/// while staying well inside the Worker's 5-minute (300s) ONLINE NOW window.
-pub const TELEMETRY_HEARTBEAT_INTERVAL_SECS: u64 = 90;
-/// Standalone `GET /online` fallback interval (60 seconds) — used only when opted out & window visible.
-pub const ONLINE_POLL_INTERVAL_SECS: u64 = 60;
+/// Heartbeat interval (270 seconds / 4.5 min) — keeps live online presence fresh inside the
+/// Worker's 6-minute (360s) `ONLINE_WINDOW_SECS` window while reducing Cloudflare Worker load.
+pub const TELEMETRY_HEARTBEAT_INTERVAL_SECS: u64 = 270;
+/// Lower/upper bounds for server-provided `next_heartbeat_secs` pacing overrides.
+pub const TELEMETRY_HEARTBEAT_MIN_SECS: u64 = 60;
+pub const TELEMETRY_HEARTBEAT_MAX_SECS: u64 = 600;
+/// Standalone `GET /online` fallback interval (300 seconds / 5 min) — used only when opted out & window visible.
+pub const ONLINE_POLL_INTERVAL_SECS: u64 = 300;
 
-#[derive(Debug, Clone, Deserialize)]
-struct PingResponse {
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct PingResponse {
     #[serde(default)]
-    online: Option<u64>,
+    pub online: Option<u64>,
+    #[serde(default)]
+    pub next_heartbeat_secs: Option<u64>,
+}
+
+/// Parses an optional `POST /ping` JSON response body (e.g. `{"ok": true, "online": 25,
+/// "next_heartbeat_secs": 300}`). Gracefully returns `None` on invalid JSON so older Worker
+/// deployments remain 100% backwards-compatible.
+pub fn parse_ping_response(body: &str) -> Option<PingResponse> {
+    serde_json::from_str::<PingResponse>(body).ok()
 }
 
 /// Extracts an optional piggybacked `online` integer from a `POST /ping` JSON response body
 /// (e.g. `{"ok": true, "online": 25}`). Gracefully returns `None` when absent, null, or invalid
 /// JSON so older Worker deployments remain 100% backwards-compatible.
 pub fn parse_ping_response_online(body: &str) -> Option<u64> {
-    serde_json::from_str::<PingResponse>(body).ok()?.online
+    parse_ping_response(body)?.online
+}
+
+/// Clamps an optional server-provided `next_heartbeat_secs` to `60..=600` seconds, falling back
+/// to `TELEMETRY_HEARTBEAT_INTERVAL_SECS` (270s) when absent.
+pub fn resolve_next_heartbeat_secs(server_hint: Option<u64>) -> u64 {
+    server_hint
+        .map(|s| s.clamp(TELEMETRY_HEARTBEAT_MIN_SECS, TELEMETRY_HEARTBEAT_MAX_SECS))
+        .unwrap_or(TELEMETRY_HEARTBEAT_INTERVAL_SECS)
 }
 
 /// Returns `true` only when a standalone `GET /online` poll tick should run:
@@ -1275,13 +1295,13 @@ pub fn should_poll_standalone_online(
 }
 
 /// Sends a single authorized telemetry/presence `POST /ping` (3-second timeout) and returns
-/// the piggybacked `online` count if the Worker included one in its JSON response.
-pub async fn send_telemetry_ping(
+/// the parsed `PingResponse` (`online` + optional `next_heartbeat_secs`) if available.
+pub async fn send_telemetry_ping_full(
     cfg: &LauncherConfig,
     hw: &HardwareInfo,
     app_version: &str,
     event: TelemetryEventKind,
-) -> Option<u64> {
+) -> Option<PingResponse> {
     let endpoint = resolve_telemetry_endpoint(cfg)?;
     let payload = build_authorized_payload(cfg, hw, app_version, event)?;
 
@@ -1301,7 +1321,20 @@ pub async fn send_telemetry_ping(
         return None;
     }
     let body = resp.text().await.ok()?;
-    parse_ping_response_online(&body)
+    parse_ping_response(&body)
+}
+
+/// Sends a single authorized telemetry/presence `POST /ping` (3-second timeout) and returns
+/// the piggybacked `online` count if the Worker included one in its JSON response.
+pub async fn send_telemetry_ping(
+    cfg: &LauncherConfig,
+    hw: &HardwareInfo,
+    app_version: &str,
+    event: TelemetryEventKind,
+) -> Option<u64> {
+    send_telemetry_ping_full(cfg, hw, app_version, event)
+        .await
+        .and_then(|r| r.online)
 }
 
 /// Fire-and-forget async `POST /ping` with 3-second timeout. Silent on offline/errors; never blocks
@@ -1363,7 +1396,7 @@ pub async fn fetch_online_count(cfg: &LauncherConfig, app_version: &str) -> Opti
 
 /// Minimum gameplay duration (in seconds) for the polite post-run performance log prompt (5 min).
 pub const PERF_LOG_PROMPT_MIN_SECS: u64 = 300;
-const PERF_LOG_UPLOAD_TIMEOUT_SECS: u64 = 15;
+const PERF_LOG_UPLOAD_TIMEOUT_SECS: u64 = 30;
 
 /// Candidate metadata emitted to the frontend after a gameplay session finishes so the user can
 /// optionally share a redacted diagnostic log with 1 click.
@@ -1809,7 +1842,16 @@ pub async fn upload_performance_log_report(
         .json(payload)
         .send()
         .await
-        .map_err(|e| anyhow::anyhow!("Could not reach log server (network error): {e}"))?;
+        .map_err(|e| {
+            let detail = if e.is_timeout() {
+                format!("timed out after {PERF_LOG_UPLOAD_TIMEOUT_SECS}s")
+            } else if e.is_connect() {
+                "connection failed (DNS/TLS/firewall or offline)".to_owned()
+            } else {
+                "network error".to_owned()
+            };
+            anyhow::anyhow!("Could not reach log server ({detail}): {e}")
+        })?;
     let status = resp.status();
     let status_code = status.as_u16();
     let bytes_sent = payload.log_text.len();
@@ -4356,9 +4398,24 @@ mod tests {
         assert_eq!(parse_ping_response_online(""), None);
         assert_eq!(parse_ping_response_online("not-json"), None);
 
-        // 3. Interval constants keep live online count fresh inside Worker 300s online window
-        assert_eq!(TELEMETRY_HEARTBEAT_INTERVAL_SECS, 90);
-        assert_eq!(ONLINE_POLL_INTERVAL_SECS, 60);
+        // 3. Interval constants stay inside Worker 360s ONLINE_WINDOW_SECS while lowering Worker quota usage
+        assert_eq!(TELEMETRY_HEARTBEAT_INTERVAL_SECS, 270);
+        assert_eq!(ONLINE_POLL_INTERVAL_SECS, 300);
+        assert_eq!(PERF_LOG_UPLOAD_TIMEOUT_SECS, 30);
+
+        // 3b. Optional server-side `next_heartbeat_secs` parsing & clamping to 60..=600s
+        let parsed =
+            parse_ping_response(r#"{"ok": true, "online": 42, "next_heartbeat_secs": 330}"#)
+                .unwrap();
+        assert_eq!(parsed.online, Some(42));
+        assert_eq!(parsed.next_heartbeat_secs, Some(330));
+        assert_eq!(resolve_next_heartbeat_secs(None), 270);
+        assert_eq!(resolve_next_heartbeat_secs(Some(0)), 60);
+        assert_eq!(resolve_next_heartbeat_secs(Some(30)), 60);
+        assert_eq!(resolve_next_heartbeat_secs(Some(60)), 60);
+        assert_eq!(resolve_next_heartbeat_secs(Some(330)), 330);
+        assert_eq!(resolve_next_heartbeat_secs(Some(600)), 600);
+        assert_eq!(resolve_next_heartbeat_secs(Some(3600)), 600);
 
         // 4. Standalone GET /online tick skips opted-in users and hidden/minimized windows
         let mut cfg = LauncherConfig::default();

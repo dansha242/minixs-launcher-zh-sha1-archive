@@ -95,14 +95,14 @@ use crate::telemetry::{
     canonical_perf_log_key, claim_tester_key_remote, classify_exit_status, dispatch_telemetry_ping,
     ensure_telemetry_install_id, extract_crash_diagnostics, extract_lab_run_metadata,
     extract_selected_log_metadata, fetch_my_tester_reports_remote, fetch_online_count,
-    fetch_public_qa_feed_remote, generate_uuid_v4, send_telemetry_ping,
+    fetch_public_qa_feed_remote, generate_uuid_v4, resolve_next_heartbeat_secs,
+    send_telemetry_ping_full,
     should_poll_standalone_online, submit_tester_application_remote, submit_tester_feedback_remote,
     update_tester_name_remote, upload_performance_log_report, verify_tester_key_remote,
     FeedbackLogChoice, PerfLogPromptCandidate, PublicQaFeedResult, SelectedRunMetadata,
     SharePerfLogResult, TelemetryEventKind, TelemetryPreview, TesterApplicationInput,
     TesterApplicationResult, TesterClaimResult, TesterFeedbackInput, TesterFeedbackSubmitResult,
     TesterMyReportsResult, TesterVerifyResult, ONLINE_POLL_INTERVAL_SECS,
-    TELEMETRY_HEARTBEAT_INTERVAL_SECS,
 };
 use crate::updater::{
     check_build_toolchain, check_launcher_update, check_release_install_allowed,
@@ -3734,45 +3734,40 @@ pub fn run() {
                 }
             }
 
-            // Fire-and-forget app_open presence/telemetry ping (only if user opted in).
-            // Piggybacks `online` from the POST /ping response when available.
+            // Fire-and-forget app_open presence/telemetry ping followed by the heartbeat loop
+            // (only sends when opted in). Respects optional server-side `next_heartbeat_secs`
+            // (clamped 60..=600s, defaulting to 270s inside the Worker's 360s ONLINE_WINDOW_SECS)
+            // and piggybacks the live `online` count from POST /ping with zero extra GET /online calls.
             let startup_hw_hb = startup_hw.clone();
-            let startup_app_handle = app.handle().clone();
+            let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                if let Some(count) = send_telemetry_ping(
+                let initial_resp = send_telemetry_ping_full(
                     &startup_cfg,
                     &startup_hw,
                     env!("CARGO_PKG_VERSION"),
                     TelemetryEventKind::AppOpen,
                 )
-                .await
-                {
-                    let _ = startup_app_handle.emit("online-count-updated", count);
+                .await;
+                if let Some(count) = initial_resp.as_ref().and_then(|r| r.online) {
+                    let _ = handle.emit("online-count-updated", count);
                 }
-            });
-
-            // Lightweight 4-minute (240s) heartbeat while the launcher is open (only sends when
-            // opted in) — safely inside the Worker's 5-minute (300s) ONLINE NOW window, and
-            // piggybacks the live `online` count from POST /ping with zero extra GET /online calls.
-            let handle = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                let mut ticker = tokio::time::interval(std::time::Duration::from_secs(
-                    TELEMETRY_HEARTBEAT_INTERVAL_SECS,
-                ));
-                ticker.tick().await; // skip immediate tick (covered by AppOpen above)
+                let mut next_sleep_secs =
+                    resolve_next_heartbeat_secs(initial_resp.and_then(|r| r.next_heartbeat_secs));
                 loop {
-                    ticker.tick().await;
+                    tokio::time::sleep(std::time::Duration::from_secs(next_sleep_secs)).await;
                     let cfg_snapshot = handle.state::<AppState>().config.lock().await.clone();
-                    if let Some(count) = send_telemetry_ping(
+                    let resp = send_telemetry_ping_full(
                         &cfg_snapshot,
                         &startup_hw_hb,
                         env!("CARGO_PKG_VERSION"),
                         TelemetryEventKind::Heartbeat,
                     )
-                    .await
-                    {
+                    .await;
+                    if let Some(count) = resp.as_ref().and_then(|r| r.online) {
                         let _ = handle.emit("online-count-updated", count);
                     }
+                    next_sleep_secs =
+                        resolve_next_heartbeat_secs(resp.and_then(|r| r.next_heartbeat_secs));
                 }
             });
 
