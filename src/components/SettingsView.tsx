@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { ArrowRight, ChevronDown, ChevronRight, FolderOpen, Puzzle, RefreshCw, Save, Trash2, X } from "lucide-react";
 
+import { ControlsKeybindsSection } from "./ControlsKeybindsSection";
 import { MemoryBudgetBar } from "./MemoryBudgetBar";
 import { resolveSelectedGpu } from "../utils/memoryEstimate";
 
@@ -89,6 +90,8 @@ interface SettingsViewProps {
   onInstallDlssSdk?: () => void;
   onOpenSetupTab?: () => void;
   installingFsrSdk?: boolean;
+  dismissedBannersCount?: number;
+  onResetDismissedBanners?: () => void;
   isWindows: boolean;
   linuxRunnerSection: ReactNode;
 }
@@ -181,6 +184,29 @@ function versionSupportsV212Features(version: string | null): boolean {
   if (minor !== 1) return minor > 1;
   return patch >= 2;
 }
+
+function versionSupportsF10TwoWaySync(version: string | null): boolean {
+  const raw = (version ?? "").trim().toLowerCase();
+  if (!raw || raw === "local" || raw.startsWith("source") || raw === "dev") return true;
+  const match = raw.match(/^v?(\d+)\.(\d+)\.(\d+)(?:-(.+))?$/);
+  if (!match) return false;
+  const major = Number.parseInt(match[1], 10);
+  const minor = Number.parseInt(match[2], 10);
+  const patch = Number.parseInt(match[3], 10);
+  const pre = match[4] ?? "";
+  if (major >= 2000) return false;
+  if (major !== 2) return major > 2;
+  if (minor !== 1) return minor > 1;
+  if (patch !== 2) return patch > 2;
+  if (!pre) return true;
+  const rcMatch = pre.match(/^rc\.(\d+)/);
+  if (rcMatch) {
+    return Number.parseInt(rcMatch[1], 10) >= 5;
+  }
+  return false;
+}
+
+const FOV_STEPS = [80, 85, 90, 95, 100, 105, 110, 115, 120] as const;
 
 function isV1OnlyOverrideKey(key: string): boolean {
   const upper = key.trim().toUpperCase();
@@ -286,9 +312,13 @@ export function SettingsView({
   onInstallDlssSdk,
   onOpenSetupTab,
   installingFsrSdk = false,
+  dismissedBannersCount = 0,
+  onResetDismissedBanners,
 }: SettingsViewProps) {
   const [advancedGraphicsOpen, setAdvancedGraphicsOpen] = useState(false);
+  const [telemetryOpen, setTelemetryOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [copiedCli, setCopiedCli] = useState(false);
   const [telemetryPreviewOpen, setTelemetryPreviewOpen] = useState(false);
   const [newKey, setNewKey] = useState("VICTORY_");
   const [newVal, setNewVal] = useState("1");
@@ -368,6 +398,7 @@ export function SettingsView({
 
   const isV2Build = Boolean(activeBuildIsV2) || isMiniViV2VersionTag(activeBuildVersion);
   const supportsV212 = isV2Build && versionSupportsV212Features(activeBuildVersion);
+  const supportsF10Sync = isV2Build && versionSupportsF10TwoWaySync(activeBuildVersion);
 
   const effectiveDefaultCacheDir = (() => {
     if (isV2Build && /[\\/]victory[\\/]cache$/i.test(defaultCacheDir)) {
@@ -611,6 +642,30 @@ export function SettingsView({
     if (supportsV212 && settings.weather_fix && !hasActiveExtraVar("LARP_WEATHER_FIX")) {
       parts.push("--set LARP_WEATHER_FIX=1");
     }
+    if (supportsV212) {
+      const kbLayout = (settings.keyboard_layout ?? "auto").trim().toLowerCase();
+      if (
+        (kbLayout === "qwerty" || kbLayout === "azerty" || kbLayout === "qwertz") &&
+        !hasActiveExtraVar("LARP_KEYBOARD_LAYOUT")
+      ) {
+        parts.push(`--set LARP_KEYBOARD_LAYOUT=${kbLayout}`);
+      }
+      if (settings.scroll_scope_zoom != null && !hasActiveExtraVar("LARP_SCROLL_SCOPE_ZOOM")) {
+        parts.push(`--set LARP_SCROLL_SCOPE_ZOOM=${settings.scroll_scope_zoom ? "1" : "0"}`);
+      }
+      if (settings.fov_third_on_foot != null && !hasActiveExtraVar("LARP_SET_FOV_THIRD_ON_FOOT")) {
+        parts.push(`--set LARP_SET_FOV_THIRD_ON_FOOT=${settings.fov_third_on_foot}`);
+      }
+      if (settings.fov_third_vehicle != null && !hasActiveExtraVar("LARP_SET_FOV_THIRD_VEHICLE")) {
+        parts.push(`--set LARP_SET_FOV_THIRD_VEHICLE=${settings.fov_third_vehicle}`);
+      }
+      if (settings.fov_first_on_foot != null && !hasActiveExtraVar("LARP_SET_FOV_FIRST_ON_FOOT")) {
+        parts.push(`--set LARP_SET_FOV_FIRST_ON_FOOT=${settings.fov_first_on_foot}`);
+      }
+      if (settings.fov_first_vehicle != null && !hasActiveExtraVar("LARP_SET_FOV_FIRST_VEHICLE")) {
+        parts.push(`--set LARP_SET_FOV_FIRST_VEHICLE=${settings.fov_first_vehicle}`);
+      }
+    }
     if (settings.dred_mode !== "off") {
       parts.push(
         isV2Build
@@ -695,6 +750,35 @@ export function SettingsView({
     settings.dred_mode === "off" &&
     (isPortWatchRt ? effectiveRtMode !== "off" : effectiveRtMode === "off");
 
+  const profileQuickSummary = (() => {
+    const consolePart = settings.console_profile === "series-s" ? "Series S" : "Series X";
+    const resPart =
+      settings.console_profile === "series-s"
+        ? settings.series_s_res === "native"
+          ? "Native"
+          : `${settings.series_s_res}p`
+        : settings.resolution === "native"
+        ? "Native"
+        : settings.resolution === "4k"
+        ? "4K"
+        : settings.resolution === "1080to1440"
+        ? "1080p->1440p"
+        : `${settings.resolution}p`;
+    const upscalerPart =
+      settings.upscaler === "dlss"
+        ? `DLSS ${settings.dlss_mode.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())}`
+        : settings.upscaler === "fsr"
+        ? "FSR"
+        : "No Upscaler";
+    const rtPart =
+      effectiveRtMode === "hw"
+        ? "Hardware RT"
+        : effectiveRtMode === "sw"
+        ? "Software RT"
+        : "RT Off";
+    return `${consolePart} · ${resPart} · ${upscalerPart} · ${rtPart}`;
+  })();
+
   return (
     <div className="view-pad">
       <div className="view-head">
@@ -702,64 +786,86 @@ export function SettingsView({
           <h1 className="view-title">Settings</h1>
           <p className="view-sub">{recommendation.headline}</p>
         </div>
-        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-          <select
-            aria-label="Active profile"
-            className="select"
-            value={activeProfileId}
-            onChange={(e) => {
-              setEditingProfile(false);
-              onSelectProfile(e.target.value);
-            }}
-          >
-            {profiles.map((p) => (
-              <option key={p.id} value={p.id}>
-                Profile: {p.name}
-              </option>
-            ))}
-          </select>
-          {isCustomProfile && (
+        <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 4 }}>
+          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+            <select
+              aria-label="Active profile"
+              className="select"
+              value={activeProfileId}
+              onChange={(e) => {
+                setEditingProfile(false);
+                onSelectProfile(e.target.value);
+              }}
+            >
+              {profiles.map((p) => (
+                <option key={p.id} value={p.id}>
+                  Profile: {p.name}
+                </option>
+              ))}
+            </select>
+            {isCustomProfile && (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  setAddingProfile(false);
+                  setEditProfileName(activeProfile?.name ?? "");
+                  setEditingProfile((v) => !v);
+                }}
+                title="Changes auto-save to this custom profile — click to rename or save explicitly"
+              >
+                <Save size={13} />
+                <span>Update Profile</span>
+              </button>
+            )}
             <button
               type="button"
               className="btn"
               onClick={() => {
-                setAddingProfile(false);
-                setEditProfileName(activeProfile?.name ?? "");
-                setEditingProfile((v) => !v);
-              }}
-              title="Changes auto-save to this custom profile — click to rename or save explicitly"
-            >
-              <Save size={13} />
-              <span>Update Profile</span>
-            </button>
-          )}
-          <button
-            type="button"
-            className="btn"
-            onClick={() => {
-              setEditingProfile(false);
-              setAddingProfile((v) => !v);
-            }}
-          >
-            New Profile
-          </button>
-          {isCustomProfile && (
-            <button
-              type="button"
-              className="icon-btn"
-              onClick={() => {
                 setEditingProfile(false);
-                onDeleteProfile(activeProfileId);
+                setAddingProfile((v) => !v);
               }}
-              title="Delete active profile"
             >
-              <Trash2 size={14} />
+              New Profile
             </button>
-          )}
-          <button type="button" className="btn" onClick={onResetRecommended}>
-            {isPortWatchLab ? "Restore Lab Specs" : "Reset Auto"}
-          </button>
+            {isCustomProfile && (
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => {
+                  setEditingProfile(false);
+                  onDeleteProfile(activeProfileId);
+                }}
+                title="Delete active profile"
+              >
+                <Trash2 size={14} />
+              </button>
+            )}
+            <button type="button" className="btn" onClick={onResetRecommended}>
+              {isPortWatchLab ? "Restore Lab Specs" : "Reset Auto"}
+            </button>
+          </div>
+          <span
+            className="mono"
+            style={{ fontSize: 11.5, color: "var(--text-muted)" }}
+            title="Active profile summary"
+          >
+            {profileQuickSummary}
+          </span>
         </div>
+      </div>
+
+      {/* Launcher <-> In-game F10 Settings Clarity (KittyCat Rev 2 §1.5) */}
+      <div
+        className="notice-strip"
+        role="note"
+        style={{ fontSize: 12, color: "var(--text-secondary)", padding: "7px 12px" }}
+      >
+        <span>
+          {supportsF10Sync
+            ? "These settings apply at launch, and changes you make in-game (F1 / F10) sync back here automatically on exit."
+            : "These settings apply at launch and override the graphics options inside the game."}
+        </span>
       </div>
 
       {!isCustomProfile && settingsDifferFromActiveProfile && (
@@ -1006,21 +1112,9 @@ export function SettingsView({
 
       {linuxRunnerSection}
 
-      {/* Graphics */}
+      {/* Core Graphics */}
       <section className="section-block">
-        <h2 className="section-heading">Graphics</h2>
-        <p
-          style={{
-            margin: "0 0 8px",
-            fontSize: 12,
-            color: "var(--text-muted)",
-            lineHeight: 1.45,
-          }}
-        >
-          Adjust Profile, Resolution, DLSS/FSR, Ray Tracing, and FPS Cap here (clean per-launch
-          flags). Leave in-game <span className="mono">F10</span> Graphics on default so overrides
-          don&apos;t stick across restarts.
-        </p>
+        <h2 className="section-heading">Core Graphics</h2>
 
         <MemoryBudgetBar
           settings={settings}
@@ -1039,7 +1133,7 @@ export function SettingsView({
             <div className="flat-row-main">
               <span className="flat-row-title">Console Profile</span>
               <span className="flat-row-sub">
-                Series X for 10 GB+ VRAM; Series S for 8 GB headroom and faster frame pacing.
+                Series S is recommended for 6&ndash;8 GB cards; Series X works best on 10&ndash;12+ GB cards.
               </span>
             </div>
             <div className="seg">
@@ -1780,6 +1874,51 @@ export function SettingsView({
                       <span className="switch-track"><span className="switch-thumb" /></span>
                     </label>
                   </div>
+
+                  {/* Camera Field of View Overrides (MiniXS v2.1.2-rc.7+, live-editable in F10) */}
+                  {(
+                    [
+                      ["fov_third_on_foot", "FOV: 3rd-Person On Foot", "LARP_SET_FOV_THIRD_ON_FOOT"],
+                      ["fov_third_vehicle", "FOV: 3rd-Person Vehicle", "LARP_SET_FOV_THIRD_VEHICLE"],
+                      ["fov_first_on_foot", "FOV: 1st-Person On Foot", "LARP_SET_FOV_FIRST_ON_FOOT"],
+                      ["fov_first_vehicle", "FOV: 1st-Person Vehicle", "LARP_SET_FOV_FIRST_VEHICLE"],
+                    ] as const
+                  ).map(([field, label, envName]) => {
+                    const currentVal = settings[field] ?? null;
+                    return (
+                      <div key={field} className="flat-row">
+                        <div className="flat-row-main">
+                          <span className="flat-row-title" style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
+                            <span>{label}</span>
+                            <span className="muted-pill">v2.1.2-rc.7+</span>
+                          </span>
+                          <span className="flat-row-sub">
+                            Camera field of view (80&ndash;120&deg; in steps of 5, synced with F10;{" "}
+                            <span className="mono">{envName}</span>).
+                          </span>
+                        </div>
+                        <select
+                          aria-label={label}
+                          className="select mono"
+                          disabled={!supportsV212}
+                          title={!supportsV212 ? "Requires MiniXS v2.1.2-rc.7+" : undefined}
+                          value={currentVal == null ? "default" : String(currentVal)}
+                          onChange={(e) =>
+                            patch({
+                              [field]: e.target.value === "default" ? null : Number(e.target.value),
+                            })
+                          }
+                        >
+                          <option value="default">Default</option>
+                          {FOV_STEPS.map((deg) => (
+                            <option key={deg} value={String(deg)}>
+                              {deg}&deg;
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -1854,6 +1993,14 @@ export function SettingsView({
             </div>
           )}
 
+          {isV2Build && (
+            <ControlsKeybindsSection
+              dataDirKey={settings.data_dir ?? defaultDataDir}
+              onLayoutSynced={(layout) => patch({ keyboard_layout: layout })}
+              onScrollZoomSynced={(enabled) => patch({ scroll_scope_zoom: enabled })}
+            />
+          )}
+
           <div className="flat-row">
             <div className="flat-row-main">
               <span className="flat-row-title">Skip Intro Videos</span>
@@ -1905,10 +2052,12 @@ export function SettingsView({
           <div className="flat-row" style={{ alignItems: "flex-start" }}>
             <div className="flat-row-main">
               <span className="flat-row-title">
-                Cache Folder ({isV2Build ? "LARP_CACHE_DIR" : "VICTORY_CACHE_DIR / LARP_CACHE_DIR"})
+                Shader &amp; Pipeline Cache ({isV2Build ? "LARP_CACHE_DIR" : "VICTORY_CACHE_DIR"})
               </span>
               <span className="flat-row-sub">
-                Translated shaders and pipeline caches. Move to another drive if C: is low on space.
+                Clear this if textures look wrong or visuals glitch (causes a{" "}
+                <strong className="shader-wait-accent">5&ndash;30 min</strong> recompile on next
+                boot). Move to another drive if C: is low on space.
               </span>
               <span className="flat-row-sub mono" style={{ marginTop: 2 }}>
                 {settings.cache_dir ?? `${effectiveDefaultCacheDir} (default)`}
@@ -1924,8 +2073,8 @@ export function SettingsView({
                   }}
                 >
                   <span className="flat-row-sub" style={{ margin: 0 }}>
-                    Legacy v1 cache also present at{" "}
-                    <span className="mono">{legacyCacheDir}</span>
+                    <strong>Legacy cache:</strong> Older v1 / pre-migration files, safe to clear (
+                    <span className="mono">{legacyCacheDir}</span>)
                   </span>
                   {onOpenCacheFolder && (
                     <button
@@ -2251,6 +2400,22 @@ export function SettingsView({
             </label>
           </div>
 
+          {dismissedBannersCount > 0 && onResetDismissedBanners && (
+            <div className="flat-row">
+              <div className="flat-row-main">
+                <span className="flat-row-title">Dismissed Play Notifications</span>
+                <span className="flat-row-sub">
+                  {dismissedBannersCount} notification{" "}
+                  {dismissedBannersCount === 1 ? "banner is" : "banners are"} currently hidden on
+                  the Play tab.
+                </span>
+              </div>
+              <button type="button" className="btn" onClick={onResetDismissedBanners}>
+                Restore Banners
+              </button>
+            </div>
+          )}
+
           <div className="flat-row">
             <div className="flat-row-main">
               <span className="flat-row-title">Auto-Send Sanitized Reports After Runs (Opt-In)</span>
@@ -2354,15 +2519,43 @@ export function SettingsView({
         </div>
       </section>
 
-      {/* Privacy: Separate Active-User Presence & Anonymous Telemetry Toggles */}
+      {/* Privacy: Separate Active-User Presence & Anonymous Telemetry Toggles (Collapsed by Default) */}
       <section className="section-block">
-        <div className="section-heading">
-          <span>Active-User Presence &amp; Anonymous Telemetry (Opt-In)</span>
-          <span className="mono" style={{ fontWeight: 400 }}>
-            Zero IP · Zero PII · Selected options remembered across updates
+        <button
+          type="button"
+          onClick={() => setTelemetryOpen((v) => !v)}
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            width: "100%",
+            background: "transparent",
+            border: "none",
+            borderTop: "1px solid var(--border)",
+            padding: "12px 0 4px",
+            color: "var(--text-primary)",
+            cursor: "pointer",
+            fontWeight: 600,
+            fontSize: 13,
+          }}
+        >
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            {telemetryOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+            <span>Active-User Presence &amp; Anonymous Telemetry (Opt-In)</span>
           </span>
-        </div>
-        <div className="flat-list">
+          <span className="mono" style={{ fontSize: 11.5, color: "var(--text-muted)", fontWeight: 400 }}>
+            {[
+              presenceOptIn ? "Presence On" : null,
+              telemetryOptIn ? "Telemetry On" : null,
+              sharePipelineHashes ? "Pipeline Sync On" : null,
+            ]
+              .filter(Boolean)
+              .join(" · ") || "Off · Zero IP · Zero PII"}
+          </span>
+        </button>
+
+        {telemetryOpen && (
+        <div className="flat-list" style={{ paddingTop: 6 }}>
           <div className="flat-row">
             <div className="flat-row-main">
               <span className="flat-row-title">Active User Presence (Online Count Only)</span>
@@ -2590,6 +2783,7 @@ export function SettingsView({
             </div>
           </div>
         </div>
+        )}
       </section>
 
       {/* Collapsible Advanced Switches */}
@@ -2844,8 +3038,16 @@ export function SettingsView({
               >
                 {cliPreview}
               </code>
-              <button type="button" className="btn" onClick={() => onCopyCommand(cliPreview)}>
-                Copy CLI
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  onCopyCommand(cliPreview);
+                  setCopiedCli(true);
+                  window.setTimeout(() => setCopiedCli(false), 1800);
+                }}
+              >
+                {copiedCli ? "Copied!" : "Copy CLI"}
               </button>
             </div>
 
@@ -2875,7 +3077,7 @@ export function SettingsView({
                   <div className="flat-row-main">
                     <span className="flat-row-title">Full Offline Preload (Slow, 1–2h)</span>
                     <span className="flat-row-sub">
-                      Runs exhaustive <span className="mono">MiniVI.exe preload</span> across all
+                      Runs exhaustive <span className="mono">MiniXS.exe preload</span> across all
                       88,000+ pipelines. Only needed for legacy v1 full offline caching — normal
                       Play warmup uses fast <span className="mono">shaders</span> +{" "}
                       <span className="mono">warm --used</span> (~4 min).

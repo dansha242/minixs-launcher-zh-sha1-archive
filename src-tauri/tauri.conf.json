@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "MiniXS Launcher",
-  "version": "0.2.16",
+  "version": "0.2.17",
   "identifier": "io.github.androtim.minivi-launcher",
   "build": {
     "beforeDevCommand": "npm.cmd run dev",
@@ -25,7 +25,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: asset: https:"
+      "csp": "default-src 'self'; connect-src 'self' https://api.minixs.dev; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: asset: https:"
     }
   },
   "bundle": {

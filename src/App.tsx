@@ -92,6 +92,8 @@ export default function App() {
   const [whatsNewTab, setWhatsNewTab] = useState<WhatsNewTab | null>(null);
   const [faqOpen, setFaqOpen] = useState(false);
   const [doctorReport, setDoctorReport] = useState<DoctorReport | null>(null);
+  const [lastCrashDoctor, setLastCrashDoctor] = useState<DoctorReport | null>(null);
+  const [sdkRestartNotice, setSdkRestartNotice] = useState<string | null>(null);
   const [doctorBusyPath, setDoctorBusyPath] = useState<string | null>(null);
   const [syncingPipelines, setSyncingPipelines] = useState(false);
   const [advisories, setAdvisories] = useState<LauncherAdvisories | null>(null);
@@ -443,6 +445,26 @@ export default function App() {
               )
               .catch(() => {});
 
+            // Post-SDK install restart confirmation (KittyCat Rev 2 §1.4)
+            const labelLower = status.task_label.toLowerCase();
+            if (
+              status.phase === "exited_ok" &&
+              (labelLower.includes("get-mfg") ||
+                labelLower.includes("get-dlss") ||
+                labelLower.includes("get-fsr") ||
+                labelLower.includes("get-xess") ||
+                labelLower.includes("get-d3d12") ||
+                labelLower.includes("agility") ||
+                labelLower.includes("mfg") ||
+                labelLower.includes("dlss") ||
+                labelLower.includes("fsr") ||
+                labelLower.includes("xess"))
+            ) {
+              const msg = "Installed. Restart the game (or launcher) for it to take effect.";
+              setSdkRestartNotice(`${status.task_label}: ${msg}`);
+              showToast(msg);
+            }
+
             // Opt-in automatic sanitized report submission after gameplay runs exit
             const isHelper =
               status.task_label.includes("get-") ||
@@ -603,6 +625,7 @@ export default function App() {
       unlisteners.push(
         await api.onDoctorReportReady((report) => {
           setDoctorReport(report);
+          setLastCrashDoctor(report);
           api
             .listLogs()
             .then((victory_logs) =>
@@ -1057,6 +1080,7 @@ export default function App() {
     try {
       setLastPerfCandidate(null);
       setLiveSessionUploaded(false);
+      setLastCrashDoctor(null);
       await api.launchPlay();
       setState((prev) => {
         if (!prev) return prev;
@@ -1712,8 +1736,8 @@ export default function App() {
                     </div>
                     <p className="tester-claim-sub">
                       Your tester invite key was automatically saved and v2.0 pre-releases are now
-                      unlocked. DM <strong className="mono">MiniVI_Bot</strong> with{" "}
-                      <span className="mono">!verify &lt;key&gt;</span> to get your Discord/Fluxer
+                      unlocked. DM <strong className="mono">MiniXS_Bot</strong> with{" "}
+                      <span className="mono">!verify &lt;key&gt;</span> to get your Fluxer
                       tester role.
                     </p>
                   </div>
@@ -1727,7 +1751,7 @@ export default function App() {
                         .writeText(`!verify ${claimedApproval.key}`)
                         .then(() => {
                           setCopiedClaimKind("verify");
-                          showToast("Copied !verify command — paste it in a DM to MiniVI_Bot.");
+                          showToast("Copied !verify command — paste it in a DM to MiniXS_Bot.");
                         })
                         .catch(() => {
                           showToast("Could not copy to clipboard.", "error");
@@ -1893,6 +1917,45 @@ export default function App() {
                   setModsBusy(false);
                 }
               }}
+              onDismissBanner={async (bannerId) => {
+                setState((prev) => {
+                  if (!prev) return prev;
+                  const existing = prev.config.dismissed_banner_ids ?? [];
+                  if (existing.includes(bannerId)) return prev;
+                  return {
+                    ...prev,
+                    config: {
+                      ...prev.config,
+                      dismissed_banner_ids: [...existing, bannerId],
+                    },
+                  };
+                });
+                try {
+                  const config = await api.dismissBanner(bannerId);
+                  setState((prev) => (prev ? { ...prev, config } : prev));
+                } catch {
+                  // Optimistic state already applied; ignore transient disk error.
+                }
+              }}
+              sessionLogs={state.session_logs}
+              lastCrashDoctor={lastCrashDoctor}
+              onOpenDoctorReport={(report) => setDoctorReport(report)}
+              onDismissLastCrashDoctor={() => setLastCrashDoctor(null)}
+              onCopyDoctorReport={async (report) => {
+                const lines = [
+                  `**MiniXS Doctor: ${report.primary_code} — ${report.title}**`,
+                  `- **Summary:** ${report.summary}`,
+                  `- **Build:** ${report.build_version ?? "Unknown"}`,
+                  `- **GPU:** ${state.hardware.gpu.name} (${state.hardware.gpu.vram_gb_label})`,
+                  `- **RAM:** ${state.hardware.system_ram_gb_label}`,
+                ];
+                if (report.evidence_lines.length > 0) {
+                  lines.push("```", ...report.evidence_lines.slice(0, 5), "```");
+                }
+                await navigator.clipboard.writeText(lines.join("\n"));
+                showToast("Copied!");
+              }}
+              onExportReportZip={handleExportZip}
             />
           )}
 
@@ -1906,6 +1969,8 @@ export default function App() {
               processStatus={state.process_status}
               preloadProgress={state.preload_progress}
               sessionLogs={state.session_logs}
+              sdkRestartNotice={sdkRestartNotice}
+              onDismissSdkRestartNotice={() => setSdkRestartNotice(null)}
               onPickTitleDir={handlePickTitleDir}
               onPickTitleExe={handlePickTitleExe}
               gameFolderError={gameFolderError}
@@ -2201,6 +2266,16 @@ export default function App() {
                 state.process_status.phase === "preloading" ||
                 state.process_status.phase === "helper_running"
               }
+              dismissedBannersCount={state.config.dismissed_banner_ids?.length ?? 0}
+              onResetDismissedBanners={async () => {
+                try {
+                  const config = await api.resetDismissedBanners();
+                  setState((prev) => (prev ? { ...prev, config } : prev));
+                  showToast("Restored dismissed Play tab banners.");
+                } catch (e) {
+                  showToast(`Could not restore banners: ${e}`, "error");
+                }
+              }}
             />
           )}
 
@@ -2548,6 +2623,8 @@ export default function App() {
                 });
               }}
               onViewRunCharts={handleOpenRunCharts}
+              onOpenDoctorReport={(report) => setDoctorReport(report)}
+              onExportReportZip={handleExportZip}
               onDeleteRun={async (runId) => {
                 try {
                   const next = await api.deleteLabRun(runId);
@@ -2701,7 +2778,7 @@ export default function App() {
                 }
                 try {
                   await navigator.clipboard.writeText(`!verify ${savedKey}`);
-                  showToast("Copied !verify command — DM MiniVI_Bot on Fluxer to unlock #testers.");
+                  showToast("Copied !verify command — DM MiniXS_Bot on Fluxer to unlock #testers.");
                   return true;
                 } catch {
                   showToast("Could not copy !verify command to clipboard.", "error");
@@ -2811,7 +2888,7 @@ export default function App() {
               Choose Your Input Method
             </h2>
             <p className="modal-desc">
-              MiniVI uses either <strong>Controller</strong> or <strong>Keyboard + Mouse</strong>{" "}
+              MiniXS uses either <strong>Controller</strong> or <strong>Keyboard + Mouse</strong>{" "}
               mode — when Keyboard + Mouse is enabled, controllers will not respond until you switch
               back. Pick how you plan to play:
             </p>
@@ -2926,7 +3003,7 @@ export default function App() {
                       Active-User Presence (Online Count Only)
                     </span>
                     <span className="consent-option-sub">
-                      Counts this install as active without sending hardware specs, MiniVI version,
+                      Counts this install as active without sending hardware specs, MiniXS version,
                       or settings — sends only a random resettable install ID and launcher version.
                     </span>
                   </span>
@@ -2945,7 +3022,7 @@ export default function App() {
                       Anonymous Build, Hardware &amp; Session Performance Telemetry
                     </span>
                     <span className="consent-option-sub">
-                      Shares zero-PII MiniVI build tag, GPU/VRAM, CPU, RAM, OS/driver, preset, and
+                      Shares zero-PII MiniXS build tag, GPU/VRAM, CPU, RAM, OS/driver, preset, and
                       post-session summary metrics (duration, avg/min/max FPS, frametime, peak
                       VRAM/RAM, exit/DRED/crash counts, and on crashes only a sanitized crash bucket
                       + module/code signature). Never includes IPs, logs, file paths, usernames, or

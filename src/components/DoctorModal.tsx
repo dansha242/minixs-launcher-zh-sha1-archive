@@ -556,7 +556,7 @@ export function DoctorModal({
               title="Copy formatted Markdown summary for #help-and-bugs"
             >
               {copied ? <Check size={13} style={{ color: "var(--ok)" }} /> : <Copy size={13} />}
-              <span>{copied ? "Copied Doctor Summary" : "Copy Doctor Summary"}</span>
+              <span>{copied ? "Copied!" : "Copy Doctor Summary"}</span>
             </button>
             <button
               type="button"

@@ -87,12 +87,10 @@ export function UpdaterSplashCard({
                 shapeRendering="geometricPrecision"
                 aria-hidden="true"
               >
-                <polygon
-                  points="5.8,7 9.8,7 13.0,19.4 16.2,7 20.2,7 15.0,25 11.0,25"
-                  fill="#ececf4"
-                />
-                <polygon points="21.8,7 25.6,7 25.6,10.8 21.8,14.0" fill="#6cb1f6" />
-                <polygon points="21.8,15.8 25.6,12.6 25.6,25 21.8,25" fill="#2a7cfa" />
+                <polygon points="4.8,7 8.4,7 15.8,25 12.2,25" fill="#ececf4" />
+                <polygon points="12.2,7 15.8,7 8.4,25 4.8,25" fill="#ececf4" />
+                <path d="M17.6 7 H27.6 V10.2 H20.8 V14.4 H25.2 L23.2 17.6 H17.6 Z" fill="#6cb1f6" />
+                <path d="M25.9 14.4 H27.6 V25 H17.6 V21.8 H24.4 V17.6 H23.9 Z" fill="#2a7cfa" />
               </svg>
             )}
           </div>

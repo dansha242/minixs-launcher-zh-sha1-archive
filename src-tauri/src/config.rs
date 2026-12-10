@@ -117,6 +117,31 @@ pub struct LaunchSettings {
     /// (`LARP_KEYBOARD_DRIVING=1` on MiniXS v2.0+).
     #[serde(default)]
     pub keyboard_driving: bool,
+    /// Keyboard layout mode on MiniXS v2.1.2-rc.7+: `"auto"` (physical scancodes — works
+    /// automatically on QWERTY/AZERTY/QWERTZ), `"qwerty"`, `"azerty"`, or `"qwertz"`
+    /// (`LARP_KEYBOARD_LAYOUT`, omitted when `"auto"`).
+    #[serde(default = "default_auto")]
+    pub keyboard_layout: String,
+    /// Sniper/marksman scroll-wheel zoom (`controls.ini` `scroll_scope_zoom` / `LARP_SCROLL_SCOPE_ZOOM`).
+    /// `None` defers to engine default; `Some(true)` = `1`, `Some(false)` = `0`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scroll_scope_zoom: Option<bool>,
+    /// Third-person on-foot FOV override (`None` = engine default, or `80..=120` step 5 ->
+    /// `LARP_SET_FOV_THIRD_ON_FOOT` on MiniXS v2.1.2-rc.7+).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fov_third_on_foot: Option<u32>,
+    /// Third-person vehicle FOV override (`None` = engine default, or `80..=120` step 5 ->
+    /// `LARP_SET_FOV_THIRD_VEHICLE` on MiniXS v2.1.2-rc.7+).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fov_third_vehicle: Option<u32>,
+    /// First-person on-foot FOV override (`None` = engine default, or `80..=120` step 5 ->
+    /// `LARP_SET_FOV_FIRST_ON_FOOT` on MiniXS v2.1.2-rc.7+).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fov_first_on_foot: Option<u32>,
+    /// First-person vehicle FOV override (`None` = engine default, or `80..=120` step 5 ->
+    /// `LARP_SET_FOV_FIRST_VEHICLE` on MiniXS v2.1.2-rc.7+).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fov_first_vehicle: Option<u32>,
     /// Optional custom shader/image cache directory (`VICTORY_CACHE_DIR`). `None` = `%LOCALAPPDATA%\victory\cache`.
     pub cache_dir: Option<String>,
     /// Optional custom saves/data directory (`VICTORY_DATA_DIR`). `None` = `%LOCALAPPDATA%\victory\data`.
@@ -181,6 +206,33 @@ pub fn normalize_preload_threads(raw: &str) -> &'static str {
     }
 }
 
+pub fn normalize_keyboard_layout(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "qwerty" => "qwerty",
+        "azerty" => "azerty",
+        "qwertz" => "qwertz",
+        _ => "auto",
+    }
+}
+
+/// Normalizes an optional FOV override into `80..=120` in steps of 5 (or `None` for default).
+pub fn normalize_fov_override(raw: Option<u32>) -> Option<u32> {
+    raw.map(|v| {
+        let clamped = v.clamp(80, 120);
+        ((clamped + 2) / 5) * 5
+    })
+}
+
+fn parse_f10_fov_value(v: &str) -> Option<Option<u32>> {
+    if v.is_empty() || v == "default" || v == "auto" {
+        return Some(None);
+    }
+    v.parse::<u32>()
+        .ok()
+        .filter(|&n| (60..=140).contains(&n))
+        .map(|n| normalize_fov_override(Some(n)))
+}
+
 impl Default for LaunchSettings {
     fn default() -> Self {
         Self {
@@ -218,6 +270,12 @@ impl Default for LaunchSettings {
             skip_intro: false,
             mouse_keyboard: false,
             keyboard_driving: false,
+            keyboard_layout: "auto".to_owned(),
+            scroll_scope_zoom: None,
+            fov_third_on_foot: None,
+            fov_third_vehicle: None,
+            fov_first_on_foot: None,
+            fov_first_vehicle: None,
             cache_dir: None,
             data_dir: None,
             env_prefix: "auto".to_owned(),
@@ -377,6 +435,26 @@ pub struct LauncherConfig {
     /// Linux Wine/umu/Proton runner configuration (ignored on Windows).
     #[serde(default)]
     pub linux_runner: crate::wine::LinuxRunnerConfig,
+    /// Notification/advisory banner IDs explicitly dismissed by the user (persisted across restarts).
+    #[serde(default)]
+    pub dismissed_banner_ids: Vec<String>,
+}
+
+/// Persists `banner_id` in `cfg.dismissed_banner_ids` (deduplicated, capped to 128 most recent).
+pub fn record_dismissed_banner(cfg: &mut LauncherConfig, banner_id: &str) -> bool {
+    let trimmed = banner_id.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if cfg.dismissed_banner_ids.iter().any(|id| id == trimmed) {
+        return false;
+    }
+    cfg.dismissed_banner_ids.push(trimmed.to_owned());
+    if cfg.dismissed_banner_ids.len() > 128 {
+        let excess = cfg.dismissed_banner_ids.len() - 128;
+        cfg.dismissed_banner_ids.drain(0..excess);
+    }
+    true
 }
 
 /// Records a Play launch on `minivi_version` and automatically marks `last_warmed_minivi_version`
@@ -452,6 +530,7 @@ impl Default for LauncherConfig {
             pre_lab_settings: None,
             share_pipeline_hashes: None,
             linux_runner: crate::wine::LinuxRunnerConfig::default(),
+            dismissed_banner_ids: Vec::new(),
         }
     }
 }
@@ -2247,6 +2326,66 @@ pub fn apply_f10_sync_changes(
                     }
                 }
             }
+            "keyboard_layout" => {
+                let mapped = match v.as_str() {
+                    "" | "default" | "auto" => Some("auto"),
+                    "qwerty" => Some("qwerty"),
+                    "azerty" => Some("azerty"),
+                    "qwertz" => Some("qwertz"),
+                    _ => None,
+                };
+                if let Some(layout) = mapped {
+                    if normalize_keyboard_layout(&settings.keyboard_layout) != layout {
+                        settings.keyboard_layout = layout.to_owned();
+                        changed_keys.push("keyboard_layout".to_owned());
+                    }
+                }
+            }
+            "scroll_scope_zoom" => {
+                let mapped = match v.as_str() {
+                    "1" | "true" | "on" => Some(true),
+                    "0" | "false" | "off" => Some(false),
+                    _ => None,
+                };
+                if let Some(on) = mapped {
+                    if settings.scroll_scope_zoom != Some(on) {
+                        settings.scroll_scope_zoom = Some(on);
+                        changed_keys.push("scroll_scope_zoom".to_owned());
+                    }
+                }
+            }
+            "fov_third_on_foot" => {
+                if let Some(fov) = parse_f10_fov_value(&v) {
+                    if normalize_fov_override(settings.fov_third_on_foot) != fov {
+                        settings.fov_third_on_foot = fov;
+                        changed_keys.push("fov_third_on_foot".to_owned());
+                    }
+                }
+            }
+            "fov_third_vehicle" => {
+                if let Some(fov) = parse_f10_fov_value(&v) {
+                    if normalize_fov_override(settings.fov_third_vehicle) != fov {
+                        settings.fov_third_vehicle = fov;
+                        changed_keys.push("fov_third_vehicle".to_owned());
+                    }
+                }
+            }
+            "fov_first_on_foot" => {
+                if let Some(fov) = parse_f10_fov_value(&v) {
+                    if normalize_fov_override(settings.fov_first_on_foot) != fov {
+                        settings.fov_first_on_foot = fov;
+                        changed_keys.push("fov_first_on_foot".to_owned());
+                    }
+                }
+            }
+            "fov_first_vehicle" => {
+                if let Some(fov) = parse_f10_fov_value(&v) {
+                    if normalize_fov_override(settings.fov_first_vehicle) != fov {
+                        settings.fov_first_vehicle = fov;
+                        changed_keys.push("fov_first_vehicle".to_owned());
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -3587,6 +3726,38 @@ pub fn build_play_args_for_build_version(
         push_larp(&mut args, "PROMPTS", "keys");
         if settings.keyboard_driving {
             push_larp(&mut args, "KEYBOARD_DRIVING", "1");
+        }
+    }
+
+    if supports_v212 {
+        let kb_layout = normalize_keyboard_layout(&settings.keyboard_layout);
+        if kb_layout != "auto" && !has_extra_var_key(settings, "LARP_KEYBOARD_LAYOUT") {
+            push_larp(&mut args, "KEYBOARD_LAYOUT", kb_layout);
+        }
+        if let Some(zoom) = settings.scroll_scope_zoom {
+            if !has_extra_var_key(settings, "LARP_SCROLL_SCOPE_ZOOM") {
+                push_larp(&mut args, "SCROLL_SCOPE_ZOOM", if zoom { "1" } else { "0" });
+            }
+        }
+        if let Some(fov) = normalize_fov_override(settings.fov_third_on_foot) {
+            if !has_extra_var_key(settings, "LARP_SET_FOV_THIRD_ON_FOOT") {
+                push_larp(&mut args, "SET_FOV_THIRD_ON_FOOT", &fov.to_string());
+            }
+        }
+        if let Some(fov) = normalize_fov_override(settings.fov_third_vehicle) {
+            if !has_extra_var_key(settings, "LARP_SET_FOV_THIRD_VEHICLE") {
+                push_larp(&mut args, "SET_FOV_THIRD_VEHICLE", &fov.to_string());
+            }
+        }
+        if let Some(fov) = normalize_fov_override(settings.fov_first_on_foot) {
+            if !has_extra_var_key(settings, "LARP_SET_FOV_FIRST_ON_FOOT") {
+                push_larp(&mut args, "SET_FOV_FIRST_ON_FOOT", &fov.to_string());
+            }
+        }
+        if let Some(fov) = normalize_fov_override(settings.fov_first_vehicle) {
+            if !has_extra_var_key(settings, "LARP_SET_FOV_FIRST_VEHICLE") {
+                push_larp(&mut args, "SET_FOV_FIRST_VEHICLE", &fov.to_string());
+            }
         }
     }
 
@@ -5886,5 +6057,133 @@ mod tests {
         assert_eq!(cfg.launch_settings.fsr_fg_version, "auto");
         assert!(cfg.launch_settings.reflex_sleep);
         assert_eq!(payload2.changed_keys.len(), 5);
+    }
+
+    #[test]
+    fn dismissed_banner_ids_defaults_empty_deduplicates_and_persists() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let legacy: LauncherConfig = serde_json::from_str("{}").unwrap();
+        assert!(legacy.dismissed_banner_ids.is_empty());
+
+        let mut cfg = LauncherConfig::default();
+        assert!(record_dismissed_banner(&mut cfg, "builtin:portwatch-lab-v2"));
+        assert!(!record_dismissed_banner(&mut cfg, "builtin:portwatch-lab-v2"));
+        assert!(record_dismissed_banner(&mut cfg, "inline:playability-live"));
+        save_config_to(&path, &cfg).unwrap();
+
+        let loaded = load_config_from(&path);
+        assert_eq!(
+            loaded.dismissed_banner_ids,
+            vec![
+                "builtin:portwatch-lab-v2".to_owned(),
+                "inline:playability-live".to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn v212_rc7_keyboard_layout_scroll_zoom_and_fov_emit_and_f10_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let sync_path = dir.path().join("f10-sync.json");
+
+        let mut cfg = LauncherConfig::default();
+        assert_eq!(cfg.launch_settings.keyboard_layout, "auto");
+        assert_eq!(cfg.launch_settings.scroll_scope_zoom, None);
+        assert_eq!(cfg.launch_settings.fov_third_on_foot, None);
+
+        // Default emits none of the rc7 env vars
+        let default_args = build_play_args_for_build_version(
+            Path::new(r"C:\Game"),
+            &cfg.launch_settings,
+            "VICTORY_",
+            true,
+            Some("v2.1.2-rc.7"),
+        );
+        for key in [
+            "LARP_KEYBOARD_LAYOUT=",
+            "LARP_SCROLL_SCOPE_ZOOM=",
+            "LARP_SET_FOV_THIRD_ON_FOOT=",
+            "LARP_SET_FOV_THIRD_VEHICLE=",
+            "LARP_SET_FOV_FIRST_ON_FOOT=",
+            "LARP_SET_FOV_FIRST_VEHICLE=",
+        ] {
+            assert!(!default_args.iter().any(|a| a.starts_with(key)), "unexpected {key}");
+        }
+
+        // Sync all 6 rc7 keys from f10-sync.json
+        std::fs::write(
+            &sync_path,
+            r#"{
+              "version": 1,
+              "updated_unix_ms": 1796999999999,
+              "changes": {
+                "keyboard_layout": "azerty",
+                "scroll_scope_zoom": "0",
+                "fov_third_on_foot": "95",
+                "fov_third_vehicle": "105",
+                "fov_first_on_foot": "110",
+                "fov_first_vehicle": "100"
+              }
+            }"#,
+        )
+        .unwrap();
+        let payload = consume_f10_sync_file(&sync_path, &mut cfg)
+            .unwrap()
+            .expect("should apply rc7 f10 sync");
+        assert_eq!(payload.changed_keys.len(), 6);
+        assert_eq!(cfg.launch_settings.keyboard_layout, "azerty");
+        assert_eq!(cfg.launch_settings.scroll_scope_zoom, Some(false));
+        assert_eq!(cfg.launch_settings.fov_third_on_foot, Some(95));
+        assert_eq!(cfg.launch_settings.fov_third_vehicle, Some(105));
+        assert_eq!(cfg.launch_settings.fov_first_on_foot, Some(110));
+        assert_eq!(cfg.launch_settings.fov_first_vehicle, Some(100));
+
+        // Emit on v2.1.2-rc.7
+        let rc7_args = build_play_args_for_build_version(
+            Path::new(r"C:\Game"),
+            &cfg.launch_settings,
+            "VICTORY_",
+            true,
+            Some("v2.1.2-rc.7"),
+        );
+        assert!(rc7_args.windows(2).any(|w| w == ["--set", "LARP_KEYBOARD_LAYOUT=azerty"]));
+        assert!(rc7_args.windows(2).any(|w| w == ["--set", "LARP_SCROLL_SCOPE_ZOOM=0"]));
+        assert!(rc7_args.windows(2).any(|w| w == ["--set", "LARP_SET_FOV_THIRD_ON_FOOT=95"]));
+        assert!(rc7_args.windows(2).any(|w| w == ["--set", "LARP_SET_FOV_THIRD_VEHICLE=105"]));
+        assert!(rc7_args.windows(2).any(|w| w == ["--set", "LARP_SET_FOV_FIRST_ON_FOOT=110"]));
+        assert!(rc7_args.windows(2).any(|w| w == ["--set", "LARP_SET_FOV_FIRST_VEHICLE=100"]));
+
+        // Omitted on pre-v2.1.2 builds
+        let v211_args = build_play_args_for_build_version(
+            Path::new(r"C:\Game"),
+            &cfg.launch_settings,
+            "VICTORY_",
+            true,
+            Some("v2.1.1"),
+        );
+        assert!(!v211_args.iter().any(|a| a.starts_with("LARP_SET_FOV_")));
+        assert!(!v211_args.iter().any(|a| a.starts_with("LARP_KEYBOARD_LAYOUT=")));
+
+        // Reset FOV back to default via f10-sync.json
+        std::fs::write(
+            &sync_path,
+            r#"{
+              "version": 1,
+              "changes": {
+                "keyboard_layout": "auto",
+                "scroll_scope_zoom": "1",
+                "fov_third_on_foot": "default"
+              }
+            }"#,
+        )
+        .unwrap();
+        let payload2 = consume_f10_sync_file(&sync_path, &mut cfg)
+            .unwrap()
+            .expect("should reset via f10 sync");
+        assert_eq!(payload2.changed_keys.len(), 3);
+        assert_eq!(cfg.launch_settings.keyboard_layout, "auto");
+        assert_eq!(cfg.launch_settings.scroll_scope_zoom, Some(true));
+        assert_eq!(cfg.launch_settings.fov_third_on_foot, None);
     }
 }

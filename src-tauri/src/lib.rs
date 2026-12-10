@@ -1,4 +1,5 @@
 pub mod config;
+pub mod controls;
 pub mod doctor;
 pub mod linux_deps;
 pub mod hardware;
@@ -2141,6 +2142,114 @@ async fn run_helper(
 }
 
 #[tauri::command]
+async fn dismiss_banner(
+    banner_id: String,
+    state: State<'_, AppState>,
+) -> Result<LauncherConfig, String> {
+    let mut cfg = state.config.lock().await;
+    if crate::config::record_dismissed_banner(&mut cfg, &banner_id) {
+        save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+    }
+    Ok(cfg.clone())
+}
+
+#[tauri::command]
+async fn reset_dismissed_banners(state: State<'_, AppState>) -> Result<LauncherConfig, String> {
+    let mut cfg = state.config.lock().await;
+    if !cfg.dismissed_banner_ids.is_empty() {
+        cfg.dismissed_banner_ids.clear();
+        save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+    }
+    Ok(cfg.clone())
+}
+
+#[tauri::command]
+async fn get_controls_ini(
+    state: State<'_, AppState>,
+) -> Result<crate::controls::ControlsIniState, String> {
+    let cfg = state.config.lock().await.clone();
+    let path = crate::controls::resolve_controls_ini_path(&victory_home_dir(), &cfg.launch_settings);
+    Ok(crate::controls::read_controls_ini_at(&path))
+}
+
+#[tauri::command]
+async fn set_control_binding(
+    key: String,
+    value: String,
+    state: State<'_, AppState>,
+) -> Result<crate::controls::ControlsIniState, String> {
+    let cfg = state.config.lock().await.clone();
+    let path = crate::controls::resolve_controls_ini_path(&victory_home_dir(), &cfg.launch_settings);
+    crate::controls::set_control_binding_at(&path, &key, &value)
+}
+
+#[tauri::command]
+async fn apply_controls_layout(
+    layout: String,
+    state: State<'_, AppState>,
+) -> Result<crate::controls::ControlsIniState, String> {
+    let mut cfg = state.config.lock().await;
+    let norm = crate::config::normalize_keyboard_layout(&layout);
+    if cfg.launch_settings.keyboard_layout != norm {
+        let mut next = cfg.launch_settings.clone();
+        next.keyboard_layout = norm.to_owned();
+        crate::config::apply_launch_settings_to_config(&mut cfg, next);
+        let _ = save_config_to(&config_file_path(), &cfg);
+    }
+    let path = crate::controls::resolve_controls_ini_path(&victory_home_dir(), &cfg.launch_settings);
+    crate::controls::apply_controls_layout_at(&path, norm)
+}
+
+#[tauri::command]
+async fn set_controls_scroll_scope_zoom(
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<crate::controls::ControlsIniState, String> {
+    let mut cfg = state.config.lock().await;
+    if cfg.launch_settings.scroll_scope_zoom != Some(enabled) {
+        let mut next = cfg.launch_settings.clone();
+        next.scroll_scope_zoom = Some(enabled);
+        crate::config::apply_launch_settings_to_config(&mut cfg, next);
+        let _ = save_config_to(&config_file_path(), &cfg);
+    }
+    let path = crate::controls::resolve_controls_ini_path(&victory_home_dir(), &cfg.launch_settings);
+    crate::controls::set_scroll_scope_zoom_at(&path, enabled)
+}
+
+#[tauri::command]
+async fn reset_controls_preset(
+    preset: String,
+    layout: String,
+    state: State<'_, AppState>,
+) -> Result<crate::controls::ControlsIniState, String> {
+    let mut cfg = state.config.lock().await;
+    let norm = crate::config::normalize_keyboard_layout(&layout);
+    if cfg.launch_settings.keyboard_layout != norm {
+        let mut next = cfg.launch_settings.clone();
+        next.keyboard_layout = norm.to_owned();
+        crate::config::apply_launch_settings_to_config(&mut cfg, next);
+        let _ = save_config_to(&config_file_path(), &cfg);
+    }
+    let path = crate::controls::resolve_controls_ini_path(&victory_home_dir(), &cfg.launch_settings);
+    crate::controls::reset_controls_preset_at(&path, &preset, norm)
+}
+
+#[tauri::command]
+async fn open_controls_ini_folder(state: State<'_, AppState>) -> Result<(), String> {
+    let cfg = state.config.lock().await.clone();
+    let path = crate::controls::resolve_controls_ini_path(&victory_home_dir(), &cfg.launch_settings);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+        if path.is_file() {
+            open_in_file_manager(&path, true);
+        } else {
+            open_in_file_manager(parent, false);
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
 async fn sync_f10_settings(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -3345,7 +3454,7 @@ async fn list_feedback_log_choices(
         let ver = meta
             .minivi_version
             .clone()
-            .unwrap_or_else(|| "MiniVI".to_owned());
+            .unwrap_or_else(|| "MiniXS".to_owned());
         let res_part = meta
             .res
             .as_deref()
@@ -4044,6 +4153,14 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_bootstrap_state,
+            dismiss_banner,
+            reset_dismissed_banners,
+            get_controls_ini,
+            set_control_binding,
+            apply_controls_layout,
+            set_controls_scroll_scope_zoom,
+            reset_controls_preset,
+            open_controls_ini_folder,
             sync_f10_settings,
             list_save_folders,
             list_migratable_save_sources,

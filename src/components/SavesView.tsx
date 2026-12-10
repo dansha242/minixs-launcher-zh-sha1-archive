@@ -1,4 +1,5 @@
-import { FolderOpen, RefreshCw, RotateCcw, Save, Trash2, Upload } from "lucide-react";
+import { useState } from "react";
+import { ChevronDown, ChevronRight, FolderOpen, Info, RefreshCw, RotateCcw, Save, Trash2, Upload } from "lucide-react";
 
 import type {
   LaunchSettings,
@@ -56,6 +57,7 @@ export function SavesView({
   onDeleteSaveBackup,
   onOpenSavesFolder,
 }: SavesViewProps) {
+  const [comingFromPortOpen, setComingFromPortOpen] = useState(false);
   const activePath = settings.data_dir ?? defaultDataDir;
   const activeFolder = saveFolders.find(
     (f) => f.path.toLowerCase() === activePath.toLowerCase()
@@ -119,6 +121,53 @@ export function SavesView({
             <span>Rescan</span>
           </button>
         </div>
+      </div>
+
+      {/* Coming from another build or port? (KittyCat Rev 2 §1.3 & §3) */}
+      <div
+        className="notice-strip"
+        role="note"
+        style={{
+          flexDirection: "column",
+          alignItems: "stretch",
+          gap: 6,
+          marginBottom: 14,
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flex: 1, minWidth: 260 }}>
+            <Info size={15} strokeWidth={1.9} style={{ color: "var(--accent)", flexShrink: 0 }} />
+            <span style={{ fontSize: 12.5, color: "var(--text-primary)", lineHeight: 1.45 }}>
+              <strong>Coming from another build or port?</strong> Use{" "}
+              <strong>Import Folder</strong> to bring over saves &mdash; your current saves are
+              backed up automatically.
+            </span>
+          </div>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            style={{ height: 24, padding: "0 8px", fontSize: 11.5, flexShrink: 0 }}
+            onClick={() => setComingFromPortOpen((v) => !v)}
+          >
+            {comingFromPortOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+            <span>{comingFromPortOpen ? "Hide steps" : "Import steps"}</span>
+          </button>
+        </div>
+        {comingFromPortOpen && (
+          <div style={{ paddingLeft: 23, fontSize: 12, color: "var(--text-secondary)", lineHeight: 1.5 }}>
+            <div>
+              1. Click <strong>Import Folder...</strong> above and select your existing{" "}
+              <span className="mono">data</span>, <span className="mono">7952987A</span>,{" "}
+              <span className="mono">7952987A\saves</span>, or legacy v1{" "}
+              <span className="mono">00000000-...</span> folder.
+            </div>
+            <div>
+              2. MiniXS Launcher automatically creates a safety backup of your current saves first
+              and places the imported containers cleanly into{" "}
+              <span className="mono">{activePath}\7952987A\saves</span>.
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Active Save Directory */}

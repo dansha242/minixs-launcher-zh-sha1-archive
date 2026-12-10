@@ -79,6 +79,12 @@ export interface LaunchSettings {
   skip_intro: boolean;
   mouse_keyboard: boolean;
   keyboard_driving?: boolean;
+  keyboard_layout?: "auto" | "qwerty" | "azerty" | "qwertz" | string;
+  scroll_scope_zoom?: boolean | null;
+  fov_third_on_foot?: number | null;
+  fov_third_vehicle?: number | null;
+  fov_first_on_foot?: number | null;
+  fov_first_vehicle?: number | null;
   cache_dir: string | null;
   data_dir: string | null;
   env_prefix: "auto" | "VICTORY_" | "MINIVI_" | string;
@@ -212,6 +218,7 @@ export interface LauncherConfig {
   nv_shader_heap_applied_exe?: string | null;
   nv_shader_heap_applied_mb?: number | null;
   share_pipeline_hashes?: boolean | null;
+  dismissed_banner_ids?: string[];
 }
 
 export type CheckStatus = "ok" | "warning" | "missing" | "corrupt" | "optional";
@@ -403,6 +410,7 @@ export interface LauncherUpdateProgress {
 }
 
 export interface AdvisoryBanner {
+  id?: string;
   severity: "info" | "warn" | "error" | string;
   title: string;
   message: string;
@@ -458,6 +466,15 @@ export interface PipelineSyncResult {
   added_quad: number;
   status: PipelineSyncStatus;
   message: string;
+}
+
+export interface ControlsIniState {
+  path: string;
+  exists: boolean;
+  profile: "modern" | "classic" | "custom" | string;
+  layout: "auto" | "qwerty" | "azerty" | "qwertz" | string;
+  scroll_scope_zoom: boolean;
+  bindings: Record<string, string>;
 }
 
 export interface F10SettingsSyncedPayload {

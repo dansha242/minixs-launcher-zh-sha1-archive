@@ -7,14 +7,17 @@ import {
   ChevronRight,
   Copy,
   ExternalLink,
+  FileArchive,
   FileSpreadsheet,
   FolderOpen,
   RefreshCw,
   Send,
+  Stethoscope,
   Trash2,
 } from "lucide-react";
 
-import type { LabRunRecord, PresentMonStatus } from "../types/launcher";
+import { api } from "../api/tauri";
+import type { DoctorReport, LabRunRecord, PresentMonStatus } from "../types/launcher";
 
 const PORTWATCH_REPORT_URL = "https://portwatch-vi.xyz/lab/#report";
 const PORTWATCH_MIN_FRAMES = 300;
@@ -52,6 +55,8 @@ interface LabRunsViewProps {
   sharingPerfLog: boolean;
   onSharePerfLog: (run: LabRunRecord) => void;
   onViewRunCharts?: (logPath: string) => void;
+  onOpenDoctorReport?: (report: DoctorReport) => void;
+  onExportReportZip?: () => void;
   onDeleteRun: (runId: string) => void;
 }
 
@@ -191,12 +196,16 @@ export function LabRunsView({
   sharingPerfLog,
   onSharePerfLog,
   onViewRunCharts,
+  onOpenDoctorReport,
+  onExportReportZip,
   onDeleteRun,
 }: LabRunsViewProps) {
   const [selectedId, setSelectedId] = useState<string>(() => runs[0]?.id ?? "");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [copiedReport, setCopiedReport] = useState(false);
   const [rawDetailsOpen, setRawDetailsOpen] = useState(false);
+  const [ruleDetailsOpen, setRuleDetailsOpen] = useState(false);
+  const [doctorByLogPath, setDoctorByLogPath] = useState<Record<string, DoctorReport | null>>({});
 
   useEffect(() => {
     if (focusRunId && runs.some((r) => r.id === focusRunId)) {
@@ -216,6 +225,39 @@ export function LabRunsView({
   const pw = selected ? computePortWatchFields(selected) : null;
   const selectedPm = selected ? getPresentMonCaptureState(selected) : null;
   const etwNeedsSetup = Boolean(presentMonStatus && !presentMonStatus.etw_ready);
+  const selectedLogPath = selected?.log_path?.trim() || null;
+  const selectedIsAbnormal = Boolean(
+    selected &&
+      pw &&
+      (pw.crashes > 0 ||
+        (selected.stability.exit_code != null && selected.stability.exit_code !== 0))
+  );
+  const selectedDoctor = selectedLogPath ? doctorByLogPath[selectedLogPath] ?? null : null;
+
+  useEffect(() => {
+    setRuleDetailsOpen(false);
+  }, [selectedId]);
+
+  useEffect(() => {
+    if (!selectedIsAbnormal || !selectedLogPath) return;
+    if (Object.prototype.hasOwnProperty.call(doctorByLogPath, selectedLogPath)) return;
+    let cancelled = false;
+    api
+      .diagnoseLog(selectedLogPath)
+      .then((report) => {
+        if (!cancelled) {
+          setDoctorByLogPath((prev) => ({ ...prev, [selectedLogPath]: report }));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setDoctorByLogPath((prev) => ({ ...prev, [selectedLogPath]: null }));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedIsAbnormal, selectedLogPath, doctorByLogPath]);
 
   const copyRaw = async (key: string, value: string | null) => {
     if (!value || value === "N/A") return;
@@ -422,9 +464,9 @@ export function LabRunsView({
                   <strong style={{ color: "var(--text-primary)" }}>
                     Silent PresentMon capture isn&apos;t enabled yet.
                   </strong>{" "}
-                  Add your Windows user to <span className="mono">Performance Log Users</span> once
-                  so Lab Runs auto-capture &ge; 300-frame CSVs without ever running as Admin (or
-                  press <span className="mono">F9</span> once loaded in-world).
+                  One-time setup: adds your Windows user to{" "}
+                  <span className="mono">Performance Log Users</span> so Lab Runs auto-capture
+                  &ge; 300-frame CSVs cleanly without future Admin prompts.
                 </span>
               </div>
               <button
@@ -541,7 +583,7 @@ export function LabRunsView({
                   ) : (
                     <Copy size={14} strokeWidth={1.5} />
                   )}
-                  <span>{copiedReport ? "Copied Report" : "Copy Report"}</span>
+                  <span>{copiedReport ? "Copied!" : "Copy Report"}</span>
                 </button>
                 {(() => {
                   const rawKey = selected.log_path?.trim()
@@ -595,6 +637,104 @@ export function LabRunsView({
                 </button>
               </div>
             </div>
+
+            {selectedIsAbnormal && selectedDoctor && (
+              <section
+                className="play-doctor-banner"
+                role="alert"
+                aria-label="Run crash diagnosis"
+                style={{ marginBottom: 12 }}
+              >
+                <div className="play-doctor-main">
+                  <div className="play-doctor-head">
+                    <Stethoscope size={15} strokeWidth={2} className="play-doctor-icon" />
+                    <span className="play-doctor-code mono">{selectedDoctor.primary_code}</span>
+                    <strong className="play-doctor-title">{selectedDoctor.title}</strong>
+                  </div>
+                  <p className="play-doctor-summary">{selectedDoctor.summary}</p>
+                </div>
+                <div className="play-doctor-actions">
+                  {onOpenDoctorReport && (
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      style={{ height: 27, padding: "0 10px", fontSize: 11.5 }}
+                      onClick={() => onOpenDoctorReport(selectedDoctor)}
+                    >
+                      <Stethoscope size={12} />
+                      <span>View Fix Steps</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ height: 27, padding: "0 10px", fontSize: 11.5 }}
+                    onClick={async () => {
+                      await onCopyObjectiveReport(selected.id);
+                      setCopiedReport(true);
+                      setTimeout(() => setCopiedReport(false), 1800);
+                    }}
+                  >
+                    {copiedReport ? <Check size={12} /> : <Copy size={12} />}
+                    <span>{copiedReport ? "Copied!" : "Copy Report"}</span>
+                  </button>
+                  {onExportReportZip && (
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ height: 27, padding: "0 10px", fontSize: 11.5 }}
+                      onClick={onExportReportZip}
+                    >
+                      <FileArchive size={12} />
+                      <span>Export Sanitized Zip</span>
+                    </button>
+                  )}
+                </div>
+              </section>
+            )}
+
+            {!pw.allRulesOk && (
+              <div className="lab-rule-friendly-box" role="status">
+                <div className="lab-rule-friendly-head">
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                    <AlertTriangle size={15} strokeWidth={1.9} style={{ color: "var(--warn)", flexShrink: 0 }} />
+                    <strong style={{ fontSize: 12.5, color: "var(--text-primary)" }}>
+                      This run doesn&apos;t meet official PortWatch rules (totally fine for normal play)
+                    </strong>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    style={{ height: 24, padding: "0 8px", fontSize: 11.5, flexShrink: 0 }}
+                    onClick={() => setRuleDetailsOpen((v) => !v)}
+                  >
+                    {ruleDetailsOpen ? "Hide details" : "Show reasons"}
+                  </button>
+                </div>
+                {ruleDetailsOpen && (
+                  <ul className="lab-rule-reasons">
+                    {!pw.native1440 && (
+                      <li>
+                        Resolution was <span className="mono">{selected.settings_summary.resolution}</span>{" "}
+                        (official PortWatch runs require <span className="mono">2560x1440 -&gt; 3840x2160</span>).
+                      </li>
+                    )}
+                    {!pw.upscalerOk && (
+                      <li>
+                        Upscaler was <span className="mono">{selected.settings_summary.upscaler}</span>{" "}
+                        (official PortWatch runs require DLSS or FSR Quality).
+                      </li>
+                    )}
+                    {!pw.frameGenOk && (
+                      <li>
+                        Frame Generation was <span className="mono">{selected.settings_summary.frame_gen}</span>{" "}
+                        (official PortWatch runs require Frame Generation Off).
+                      </li>
+                    )}
+                  </ul>
+                )}
+              </div>
+            )}
 
             {selected.presentmon_note && !selected.presentmon_csv_path && (
               <div className="notice-strip" style={{ justifyContent: "space-between", gap: 10 }}>
@@ -843,7 +983,7 @@ export function LabRunsView({
                             {!selectedPm.isReady
                               ? "CSV Incomplete (<300 frames)"
                               : copiedKey === "csv_path"
-                              ? "Copied Path"
+                              ? "Copied!"
                               : "Copy File Path"}
                           </span>
                         </button>

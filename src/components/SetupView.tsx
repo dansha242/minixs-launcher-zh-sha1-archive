@@ -1,6 +1,10 @@
 import { AlertTriangle, X } from "lucide-react";
 
-import { PreloadProgressBar } from "./PreloadProgressBar";
+import {
+  PreloadProgressBar,
+  ShaderCompileWaitNotice,
+  isShaderWorkActiveInLogs,
+} from "./PreloadProgressBar";
 import { resolveSelectedGpu } from "../utils/memoryEstimate";
 import type {
   CheckStatus,
@@ -21,6 +25,8 @@ interface SetupViewProps {
   processStatus: ProcessStatusPayload;
   preloadProgress: PreloadProgressPayload | null;
   sessionLogs: ProcessLogLine[];
+  sdkRestartNotice?: string | null;
+  onDismissSdkRestartNotice?: () => void;
   gameFolderError: string | null;
   onDismissGameFolderError: () => void;
   onPickTitleDir: () => void;
@@ -82,6 +88,8 @@ export function SetupView({
   processStatus,
   preloadProgress,
   sessionLogs,
+  sdkRestartNotice = null,
+  onDismissSdkRestartNotice,
   gameFolderError,
   onDismissGameFolderError,
   onPickTitleDir,
@@ -289,10 +297,40 @@ export function SetupView({
           )}
         </div>
 
+        {sdkRestartNotice && (
+          <div
+            className="notice-strip"
+            role="status"
+            style={{
+              marginTop: 10,
+              justifyContent: "space-between",
+              gap: 10,
+              borderColor: "rgba(34, 197, 94, 0.45)",
+              background: "rgba(34, 197, 94, 0.08)",
+            }}
+          >
+            <span style={{ color: "var(--text-primary)", fontSize: 12.5 }}>
+              <strong>{sdkRestartNotice}</strong>
+            </span>
+            {onDismissSdkRestartNotice && (
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={onDismissSdkRestartNotice}
+                title="Dismiss"
+                aria-label="Dismiss SDK install confirmation"
+              >
+                <X size={13} />
+              </button>
+            )}
+          </div>
+        )}
+
         <div className="notice-strip" style={{ marginTop: 10 }}>
           <span>
-            <strong>First launch tip:</strong> The very first launch compiles GPU pipelines once
-            (~5&ndash;15 min); every launch after that starts in ~25 seconds.
+            <strong>First launch tip:</strong> The very first launch (or after clearing shader
+            cache) compiles GPU pipelines once (<strong className="shader-wait-accent">5&ndash;30 minutes</strong>);
+            every launch after that starts in ~25 seconds.
           </span>
         </div>
 
@@ -326,6 +364,13 @@ export function SetupView({
               {processStatus.message}
             </span>
           </div>
+          {(preloadProgress?.active ||
+            ((processStatus.phase === "running" || processStatus.phase === "preloading") &&
+              isShaderWorkActiveInLogs(sessionLogs))) && (
+            <div style={{ marginBottom: 8 }}>
+              <ShaderCompileWaitNotice compact />
+            </div>
+          )}
           <div
             className="console-canvas"
             style={{ height: 170, borderRadius: 5, border: "1px solid var(--border)" }}

@@ -219,6 +219,8 @@ pub struct SourceBuildProgress {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AdvisoryBanner {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     #[serde(default = "default_advisory_severity")]
     pub severity: String, // "info" | "warn" | "error"
     #[serde(default)]

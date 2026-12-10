@@ -1,7 +1,7 @@
 {
   "name": "minivi-launcher",
   "private": true,
-  "version": "0.2.16",
+  "version": "0.2.17",
   "license": "GPL-3.0-or-later",
   "description": "Beginner-friendly Windows and Linux desktop launcher for MiniXS",
   "type": "module",
@@ -9,7 +9,7 @@
     "dev": "vite",
     "typecheck": "tsc --noEmit",
     "build": "tsc && vite build",
-    "test": "node --test --experimental-strip-types src/utils/memoryEstimate.test.ts",
+    "test": "node --test --experimental-strip-types src/utils/memoryEstimate.test.ts src/utils/playability.test.ts",
     "preview": "vite preview",
     "tauri": "tauri"
   },

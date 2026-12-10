@@ -355,7 +355,7 @@ export function LogsReportView({
                 onClick={handleCopyVisibleLog}
                 title="Copy the visible lines from the current log view"
               >
-                {copiedLog ? "Copied Log" : "Copy Log"}
+                {copiedLog ? "Copied!" : "Copy Log"}
               </button>
             </>
           )}
@@ -783,7 +783,7 @@ export function LogsReportView({
                       title={`Copy full-res ${shot.width}x${shot.height} image to clipboard`}
                     >
                       <Copy size={11} />
-                      <span>{isCopied ? "Copied" : "Copy Image"}</span>
+                      <span>{isCopied ? "Copied!" : "Copy Image"}</span>
                     </button>
                   </div>
                 </div>
@@ -926,7 +926,7 @@ export function LogsReportView({
             );
           })()}
           <button type="button" className="btn" onClick={handleCopy}>
-            {copied ? "Copied Summary" : "Copy Summary"}
+            {copied ? "Copied!" : "Copy Summary"}
           </button>
           <button
             type="button"

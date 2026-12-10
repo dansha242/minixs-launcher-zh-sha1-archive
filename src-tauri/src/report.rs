@@ -412,13 +412,13 @@ pub fn build_github_issue_url(
             input
                 .active_build
                 .map(|b| b.version.as_str())
-                .unwrap_or("MiniVI")
+                .unwrap_or("MiniXS")
         ),
         &input.sanitize_ctx,
     );
 
     let mut body = String::from(
-        "<!-- Please describe what happened and drag-and-drop the exported minivi-report-*.zip here if helpful. -->\n\n### What happened?\n(Describe steps to reproduce or observed behavior)\n\n",
+        "<!-- Please describe what happened and drag-and-drop the exported minixs-report-*.zip here if helpful. -->\n\n### What happened?\n(Describe steps to reproduce or observed behavior)\n\n",
     );
     body.push_str(sanitized_markdown);
 
@@ -447,7 +447,7 @@ pub fn export_report_zip(
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
 
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-    let zip_path = dir.join(format!("minivi-report-{stamp}.zip"));
+    let zip_path = dir.join(format!("minixs-report-{stamp}.zip"));
 
     let newest_log_path = newest_victory_log_path(&input.victory_home);
     let newest_log_full = newest_log_path
@@ -1090,6 +1090,16 @@ mod tests {
         };
 
         let result = export_report_zip(&input, Some(temp.path())).unwrap();
+        assert!(
+            std::path::Path::new(&result.zip_path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("minixs-report-") && n.ends_with(".zip")),
+            "expected minixs-report-*.zip filename, got {}",
+            result.zip_path
+        );
+        assert!(result.github_issue_url.contains("minixs-report-"));
+        assert!(result.github_issue_url.contains("MiniXS"));
         assert!(result.included_files.contains(&"crashes.log".to_owned()));
         assert!(!result.markdown_summary.contains("0 error line(s)"));
         assert!(!result.markdown_summary.contains("No known fatal patterns"));
@@ -1215,6 +1225,16 @@ mod tests {
         };
 
         let result = export_report_zip(&input, Some(temp.path())).unwrap();
+        assert!(
+            std::path::Path::new(&result.zip_path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("minixs-report-") && n.ends_with(".zip")),
+            "expected minixs-report-*.zip filename, got {}",
+            result.zip_path
+        );
+        assert!(result.github_issue_url.contains("minixs-report-"));
+        assert!(result.github_issue_url.contains("MiniXS"));
         assert!(result
             .included_files
             .contains(&"screenshots/minivi-shot-20261202-163000.png".to_owned()));

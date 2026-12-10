@@ -187,9 +187,9 @@ export function parseWhatsNewBullets(
 }
 
 export const FALLBACK_LAUNCHER_HIGHLIGHTS: string[] = [
-  "Two-way Launcher <-> In-Game F10 Settings Sync (MiniXS v2.1.2-rc.5+): edits made in the in-game F10 overlay automatically sync back to your active launcher settings on game exit or window focus.",
-  "New Settings controls with zero manual env vars: Dynamic Weather Fix plus a collapsible Advanced Graphics section for DLSS Frame Gen Backend (Auto / NGX / Streamline), FSR Upscaler Version (Auto / 3.1 / 4.0), FSR Frame Gen Version, and NVIDIA Reflex Sleep.",
-  "Smarter MiniXS Doctor & game folder detection: added MXS-104 (Defender/permissions/missing DLL), MXS-303 (wrong/corrupted game .exe), and MXS-502 (in-game access violation), prominent top Detected Error banner, automatic 2-level subfolder scan for game_scarlett_master.exe, and rejection of unrelated launchers like AmericasLauncher.exe.",
-  "Linux hybrid-GPU & DLSS fixes: accurate NVIDIA VRAM detection via nvidia-smi, discrete GPU primary ranking over Intel iGPUs, UI capability badges following your selected GPU Adapter, and native Linux Streamline v2.14.16 DLSS download (no Windows PowerShell required).",
-  "Fixed 32 GB RAM systems with iGPU carveout (31 GB reported) showing as green Comfortable in the Memory Budget bar.",
+  "Interactive Controls & Keybinds editor (controls.ini) in Settings: Auto physical-scancode mode + QWERTY / AZERTY / QWERTZ layout presets, click-to-rebind keyboard and mouse buttons, Scroll-Wheel Scope Zoom, and MiniXS v2.1.2-rc.7 FOV sliders (3rd/1st person on-foot & vehicle, synced with F10).",
+  "Contextual GPU Playability bar on Play: automatically checks live community results for your active GPU with direct filtered links to playability.minixs.dev (and degrades cleanly when offline or on zero-run GPUs).",
+  "KittyCat Rev 2 UX polish: high-visibility shader compilation wait notice (5–30 min on first launch/cache clear), prominent Doctor crash summary cards on Play & Lab Runs, persisted X-dismissable banners, clearer Saves/Cache labels, post-SDK install restart confirmation, Core Graphics grouping, collapsible Telemetry, and standardized Copied! feedback.",
+  "Native Linux get-mfg installer (SHA-256 verified MFGUnlocker v1.7.2 without Proton PowerShell) and clean vkd3d-proton skip for get-d3d12.",
+  "Completed MiniXS branding polish across the XS sidebar/updater monogram, MiniXS_Bot instructions, and minixs-report-*.zip bundles (with thanks to Kelvaroq at https://kelvaroq.eu and KittyCat).",
 ];
