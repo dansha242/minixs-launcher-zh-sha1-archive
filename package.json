@@ -9,7 +9,7 @@
     "dev": "vite",
     "typecheck": "tsc --noEmit",
     "build": "tsc && vite build",
-    "test": "node --test --experimental-strip-types src/utils/memoryEstimate.test.ts",
+    "test": "node --test --experimental-strip-types src/utils/memoryEstimate.test.ts src/utils/playability.test.ts",
     "preview": "vite preview",
     "tauri": "tauri"
   },

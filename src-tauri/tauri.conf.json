@@ -25,7 +25,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: asset: https:"
+      "csp": "default-src 'self'; connect-src 'self' https://api.minixs.dev; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: asset: https:"
     }
   },
   "bundle": {

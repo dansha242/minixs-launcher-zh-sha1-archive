@@ -22,6 +22,12 @@ import { MemoryBudgetBar } from "./MemoryBudgetBar";
 import { PreloadProgressBar } from "./PreloadProgressBar";
 import { resolveSelectedGpu } from "../utils/memoryEstimate";
 import {
+  fetchPlayabilityGpusSession,
+  getCachedPlayabilityGpus,
+  resolvePlayabilityAction,
+  type PlayabilityGpuEntry,
+} from "../utils/playability";
+import {
   extractReleaseSummaryLine,
   filterVisibleMiniViReleases,
   findNewerStableMiniViRelease,
@@ -288,6 +294,22 @@ export function PlayView({
   const [dismissedColdNoticeFor, setDismissedColdNoticeFor] = useState<string | null>(null);
   const [dontShowColdForVersion, setDontShowColdForVersion] = useState(false);
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
+  const [playabilityGpus, setPlayabilityGpus] = useState<PlayabilityGpuEntry[] | null>(() => {
+    const cached = getCachedPlayabilityGpus();
+    return cached ?? null;
+  });
+
+  useEffect(() => {
+    let active = true;
+    fetchPlayabilityGpusSession().then((gpus) => {
+      if (active) {
+        setPlayabilityGpus(gpus);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const dismissedBannerIds = new Set(config.dismissed_banner_ids ?? []);
   const isBannerDismissed = (id: string) => dismissedBannerIds.has(id);
@@ -517,6 +539,7 @@ export function PlayView({
   );
 
   const selectedGpu = resolveSelectedGpu(hardware, config.launch_settings.gpu_adapter);
+  const playabilityAction = resolvePlayabilityAction(selectedGpu.name, playabilityGpus);
   const gpuLacksMeshShaders = selectedGpu.supports_mesh_shaders === false;
   const compatibleAltGpu = gpuLacksMeshShaders
     ? hardware.all_gpus.find(
@@ -1462,6 +1485,54 @@ export function PlayView({
           isWindows={isWindows}
           variant="compact"
         />
+
+        <div className="playability-action-bar" role="region" aria-label="GPU Playability Results">
+          <div className="playability-action-meta">
+            <Activity size={13} strokeWidth={1.85} className="playability-action-icon" />
+            <span className="playability-action-label">Playability</span>
+            {playabilityAction.mode === "matched" ? (
+              <span className="playability-action-summary mono">
+                {playabilityAction.matched.avg_fps > 0
+                  ? `${playabilityAction.matched.avg_fps.toFixed(1)} FPS avg`
+                  : null}
+                {playabilityAction.matched.avg_fps > 0 && playabilityAction.matched.grade
+                  ? " · "
+                  : null}
+                {playabilityAction.matched.grade || null}
+              </span>
+            ) : (
+              <span className="playability-action-summary">
+                Real community FPS &amp; stability reports by GPU
+              </span>
+            )}
+          </div>
+          <div className="playability-action-buttons">
+            <button
+              type="button"
+              className="btn btn-primary playability-action-btn"
+              onClick={() => onOpenExternalUrl(playabilityAction.primaryUrl)}
+              title={
+                playabilityAction.mode === "matched"
+                  ? `View community MiniXS benchmarks for ${playabilityAction.matched.gpu}`
+                  : "Browse community MiniXS benchmarks for all GPUs"
+              }
+            >
+              <ExternalLink size={12} strokeWidth={2} />
+              <span>{playabilityAction.primaryLabel}</span>
+            </button>
+            {playabilityAction.mode === "matched" && (
+              <button
+                type="button"
+                className="btn playability-action-btn"
+                onClick={() => onOpenExternalUrl(playabilityAction.secondaryUrl)}
+                title="Browse community MiniXS benchmarks across all GPUs"
+              >
+                <ExternalLink size={12} strokeWidth={1.85} />
+                <span>{playabilityAction.secondaryLabel}</span>
+              </button>
+            )}
+          </div>
+        </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
           {!isBusy && !activeBuild && (
