@@ -2118,6 +2118,16 @@ export default function App() {
                 setActiveTab("setup");
               }}
               onApplySafeNvProfile={() => handleRunHelper("nv-profile-1024")}
+              onInstallFsrSdk={async () => {
+                await handleRunHelper("get-fsr");
+                setActiveTab("setup");
+              }}
+              installingFsrSdk={
+                !state.preflight.build_valid ||
+                state.process_status.phase === "running" ||
+                state.process_status.phase === "preloading" ||
+                state.process_status.phase === "helper_running"
+              }
             />
           )}
 

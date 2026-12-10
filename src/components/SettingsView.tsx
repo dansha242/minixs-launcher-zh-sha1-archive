@@ -80,6 +80,8 @@ interface SettingsViewProps {
   onRunFullOfflinePreload: () => void;
   fullPreloadDisabled: boolean;
   onApplySafeNvProfile?: () => void;
+  onInstallFsrSdk?: () => void;
+  installingFsrSdk?: boolean;
   isWindows: boolean;
   linuxRunnerSection: ReactNode;
 }
@@ -252,6 +254,8 @@ export function SettingsView({
   onRunFullOfflinePreload,
   fullPreloadDisabled,
   onApplySafeNvProfile,
+  onInstallFsrSdk,
+  installingFsrSdk = false,
 }: SettingsViewProps) {
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [telemetryPreviewOpen, setTelemetryPreviewOpen] = useState(false);
@@ -458,6 +462,13 @@ export function SettingsView({
         isV2Build ? `--set ${prefix}UPSCALER=6 --set LARP_UPSCALER=fsr` : `--set ${prefix}UPSCALER=6`
       );
     }
+    if (
+      isV2Build &&
+      (settings.frame_gen_type === "auto" || settings.frame_gen_type === "dlss") &&
+      (settings.dlss_fg_backend ?? "ngx") === "streamline"
+    ) {
+      parts.push("--set LARP_FG_BACKEND=streamline");
+    }
     if (effectiveRtMode === "hw") {
       parts.push(
         isV2Build
@@ -528,6 +539,9 @@ export function SettingsView({
     }
     if (isV2Build && settings.mouse_keyboard) {
       parts.push("--set LARP_CONTROLS=mnk --set LARP_PROMPTS=keys");
+      if (settings.keyboard_driving) {
+        parts.push("--set LARP_KEYBOARD_DRIVING=1");
+      }
     }
     if (settings.cache_dir) {
       parts.push(
@@ -540,7 +554,9 @@ export function SettingsView({
       );
     }
     for (const v of settings.extra_vars) {
-      if (v.enabled && v.key.trim()) parts.push(`--set ${v.key.trim()}=${v.value.trim()}`);
+      if (v.enabled && v.key.trim() && v.value.trim()) {
+        parts.push(`--set ${v.key.trim()}=${v.value.trim()}`);
+      }
     }
     return parts.join(" ");
   })();
@@ -1041,9 +1057,11 @@ export function SettingsView({
                   onChange={(e) => patch({ dlss_mode: e.target.value })}
                 >
                   <option value="dlaa">DLAA</option>
+                  <option value="ultra-quality">Ultra Quality</option>
                   <option value="quality">Quality</option>
                   <option value="balanced">Balanced</option>
                   <option value="performance">Performance</option>
+                  <option value="ultra-performance">Ultra Performance</option>
                 </select>
               )}
             </div>
@@ -1095,14 +1113,77 @@ export function SettingsView({
                 hardware.gpu.vendor !== "nvidia" &&
                 (!pcHostUpscalerInstalled ||
                   (settings.frame_gen !== "off" && settings.upscaler === "off")) && (
-                  <span
-                    className="flat-row-sub"
-                    style={{ marginTop: 4, color: "var(--warn)" }}
+                  <div
+                    style={{
+                      marginTop: 6,
+                      display: "flex",
+                      flexDirection: "column",
+                      alignItems: "flex-start",
+                      gap: 6,
+                    }}
                   >
-                    {settings.frame_gen !== "off" && settings.upscaler === "off"
-                      ? "AMD / Intel XeSS FG note: XeSS FG stays at 0 generated frames (without inputs) when Upscaler is Off — enable Upscaler: FSR (with a PC host upscaler) so MiniXS can capture depth & motion vectors."
-                      : "AMD / Intel XeSS FG note: XeSS FG loads cleanly but generates 0 frames (without inputs) unless a PC host upscaler is present — set LARP_FSR_PATH (PC amd_fidelityfx_loader_dx12.dll + amd_fidelityfx_upscaler_dx12.dll) or place amd_fidelityfx_dx12.dll in <MiniXS.exe folder>\\dittosr\\ and enable Upscaler: FSR."}
-                  </span>
+                    <span className="flat-row-sub" style={{ color: "var(--warn)" }}>
+                      {settings.frame_gen !== "off" && settings.upscaler === "off"
+                        ? "AMD / Intel XeSS FG note: XeSS FG stays at 0 generated frames (without inputs) when Upscaler is Off — enable Upscaler: FSR so MiniXS can capture depth & motion vectors."
+                        : "AMD / Intel XeSS FG needs the AMD FidelityFX PC upscaler DLLs so MiniXS can capture depth & motion vectors (auto-discovered from %LOCALAPPDATA%\\victory\\amd-fidelityfx with zero manual env vars)."}
+                    </span>
+                    {!pcHostUpscalerInstalled && onInstallFsrSdk && (
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        style={{ height: 26, padding: "0 10px", fontSize: 11.5 }}
+                        disabled={installingFsrSdk}
+                        onClick={onInstallFsrSdk}
+                      >
+                        {installingFsrSdk ? "Installing..." : "Install AMD FidelityFX SDK"}
+                      </button>
+                    )}
+                  </div>
+                )}
+              {isV2Build &&
+                hardware.gpu.vendor === "nvidia" &&
+                hardware.gpu.supports_dlss_fg &&
+                (settings.frame_gen_type === "auto" || settings.frame_gen_type === "dlss") &&
+                (settings.frame_gen !== "off" || settings.frame_gen_ready) && (
+                  <div
+                    style={{
+                      marginTop: 7,
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 10,
+                      flexWrap: "wrap",
+                    }}
+                  >
+                    <span style={{ fontSize: 11.5, fontWeight: 600, color: "var(--text-secondary)" }}>
+                      DLSS FG Backend:
+                    </span>
+                    <div className="seg">
+                      <button
+                        type="button"
+                        className={(settings.dlss_fg_backend ?? "ngx") !== "streamline" ? "active" : ""}
+                        onClick={() => patch({ dlss_fg_backend: "ngx" })}
+                      >
+                        NGX (Default)
+                      </button>
+                      <button
+                        type="button"
+                        className={(settings.dlss_fg_backend ?? "ngx") === "streamline" ? "active" : ""}
+                        onClick={() => patch({ dlss_fg_backend: "streamline" })}
+                      >
+                        Streamline
+                      </button>
+                    </div>
+                    <span className="flat-row-sub" style={{ margin: 0 }}>
+                      {(settings.dlss_fg_backend ?? "ngx") === "streamline" ? (
+                        <>
+                          Uses <span className="mono">LARP_FG_BACKEND=streamline</span> (auto-discovers
+                          Streamline DLLs from <span className="mono">%LOCALAPPDATA%\victory\nvidia-sdk</span>).
+                        </>
+                      ) : (
+                        "Default NVIDIA NGX backend; switch to Streamline if testing Streamline FG."
+                      )}
+                    </span>
+                  </div>
                 )}
             </div>
             <div style={{ display: "flex", gap: 8, flexShrink: 0 }}>
@@ -1312,6 +1393,26 @@ export function SettingsView({
               <span className="switch-track"><span className="switch-thumb" /></span>
             </label>
           </div>
+
+          {isV2Build && settings.mouse_keyboard && (
+            <div className="flat-row">
+              <div className="flat-row-main">
+                <span className="flat-row-title">Keyboard Driving (W / S)</span>
+                <span className="flat-row-sub">
+                  Drive cars/boats with W / S (instead of mouse buttons) (
+                  <span className="mono">LARP_KEYBOARD_DRIVING=1</span>).
+                </span>
+              </div>
+              <label className="switch">
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.keyboard_driving)}
+                  onChange={(e) => patch({ keyboard_driving: e.target.checked })}
+                />
+                <span className="switch-track"><span className="switch-thumb" /></span>
+              </label>
+            </div>
+          )}
 
           <div className="flat-row">
             <div className="flat-row-main">

@@ -51,7 +51,11 @@ function helperLabel(action: string, status: CheckStatus, summary?: string): str
     case "get-dlss":
       return status === "ok" ? "Reinstall" : status === "corrupt" ? "Repair" : "Install DLSS";
     case "get-fsr":
-      return status === "ok" ? "Reinstall" : status === "corrupt" ? "Repair" : "Install FSR 3";
+      return status === "ok"
+        ? "Reinstall"
+        : status === "corrupt"
+        ? "Repair"
+        : "Install FidelityFX SDK";
     case "get-d3d12":
       if (status === "ok") return "Reinstall";
       if (status === "corrupt") return "Repair";

@@ -24,12 +24,17 @@ pub struct LaunchSettings {
     pub series_s_res: String,
     /// `"dlss"`, `"fsr"`, or `"off"`
     pub upscaler: String,
-    /// `"dlaa"`, `"quality"`, `"balanced"`, `"performance"`, or `"off"`
+    /// `"dlaa"`, `"ultra-quality"`, `"quality"`, `"balanced"`, `"performance"`, `"ultra-performance"`, or `"off"`
     pub dlss_mode: String,
     /// `"off"`, `"auto"`, `"2x"`, `"3x"`, `"4x"`
     pub frame_gen: String,
-    /// `"auto"`, `"dlss"`, or `"fsr"`
+    /// `"auto"`, `"dlss"`, `"fsr"`, or `"xess"`
     pub frame_gen_type: String,
+    /// NVIDIA DLSS Frame Generation backend on MiniXS v2.0+: `"ngx"` (default) or `"streamline"`
+    /// (`--set LARP_FG_BACKEND=streamline`; MiniXS auto-discovers Streamline DLLs from
+    /// `%LOCALAPPDATA%\victory\nvidia-sdk\Streamline\bin\x64`).
+    #[serde(default = "default_dlss_fg_backend")]
+    pub dlss_fg_backend: String,
     /// Passes `--framegen-ready` so frame generation can be toggled in the F1 menu.
     pub frame_gen_ready: bool,
     /// Legacy boolean ray tracing flag kept in sync with `ray_tracing_mode` for backwards
@@ -75,6 +80,10 @@ pub struct LaunchSettings {
     /// Enable mouse and keyboard input bindings (`LARP_CONTROLS=mnk` + `LARP_PROMPTS=keys` on
     /// MiniXS v2.0+, `VICTORY_MNK=1` via `victory-settings.txt` on v1).
     pub mouse_keyboard: bool,
+    /// Drive cars/boats with W / S instead of mouse buttons when Mouse & Keyboard is enabled
+    /// (`LARP_KEYBOARD_DRIVING=1` on MiniXS v2.0+).
+    #[serde(default)]
+    pub keyboard_driving: bool,
     /// Optional custom shader/image cache directory (`VICTORY_CACHE_DIR`). `None` = `%LOCALAPPDATA%\victory\cache`.
     pub cache_dir: Option<String>,
     /// Optional custom saves/data directory (`VICTORY_DATA_DIR`). `None` = `%LOCALAPPDATA%\victory\data`.
@@ -87,6 +96,10 @@ pub struct LaunchSettings {
 
 fn default_preload_threads() -> String {
     "auto".to_owned()
+}
+
+fn default_dlss_fg_backend() -> String {
+    "ngx".to_owned()
 }
 
 pub fn normalize_preload_threads(raw: &str) -> &'static str {
@@ -109,6 +122,7 @@ impl Default for LaunchSettings {
             dlss_mode: "quality".to_owned(),
             frame_gen: "off".to_owned(),
             frame_gen_type: "auto".to_owned(),
+            dlss_fg_backend: "ngx".to_owned(),
             frame_gen_ready: false,
             ray_tracing: false,
             ray_tracing_mode: String::new(),
@@ -126,6 +140,7 @@ impl Default for LaunchSettings {
             gpu_adapter: None,
             skip_intro: false,
             mouse_keyboard: false,
+            keyboard_driving: false,
             cache_dir: None,
             data_dir: None,
             env_prefix: "auto".to_owned(),
@@ -2574,7 +2589,12 @@ pub fn build_play_args_for_build(
         "dlss" => {
             if matches!(
                 settings.dlss_mode.as_str(),
-                "dlaa" | "quality" | "balanced" | "performance"
+                "dlaa"
+                    | "ultra-quality"
+                    | "quality"
+                    | "balanced"
+                    | "performance"
+                    | "ultra-performance"
             ) {
                 settings.dlss_mode.as_str()
             } else {
@@ -2643,6 +2663,16 @@ pub fn build_play_args_for_build(
         if is_v2_build {
             push_larp(&mut args, "UPSCALER", "fsr");
         }
+    }
+
+    if is_v2_build
+        && matches!(fg_type, "auto" | "dlss")
+        && settings
+            .dlss_fg_backend
+            .trim()
+            .eq_ignore_ascii_case("streamline")
+    {
+        push_larp(&mut args, "FG_BACKEND", "streamline");
     }
 
     match effective_ray_tracing_mode(settings) {
@@ -2743,6 +2773,9 @@ pub fn build_play_args_for_build(
     if is_v2_build && settings.mouse_keyboard {
         push_larp(&mut args, "CONTROLS", "mnk");
         push_larp(&mut args, "PROMPTS", "keys");
+        if settings.keyboard_driving {
+            push_larp(&mut args, "KEYBOARD_DRIVING", "1");
+        }
     }
 
     if let Some(cache) = settings
@@ -2774,6 +2807,9 @@ pub fn build_play_args_for_build(
             continue;
         }
         if let Some((key, val)) = normalize_env_override(&ov.key, &ov.value) {
+            if val.trim().is_empty() {
+                continue;
+            }
             args.push("--set".to_owned());
             args.push(format!("{key}={val}"));
         }
@@ -4411,5 +4447,67 @@ mod tests {
             Some("sha-v210"),
             &[]
         ));
+    }
+
+    #[test]
+    fn v211_streamline_dlss_modes_keyboard_driving_and_empty_extra_vars() {
+        let mut s = LaunchSettings::default();
+        s.upscaler = "dlss".to_owned();
+        s.dlss_mode = "ultra-quality".to_owned();
+        s.frame_gen = "2x".to_owned();
+        s.frame_gen_type = "dlss".to_owned();
+        s.dlss_fg_backend = "streamline".to_owned();
+        s.mouse_keyboard = true;
+        s.keyboard_driving = true;
+        s.extra_vars = vec![
+            EnvOverride {
+                key: "LARP_FSR_PATH".to_owned(),
+                value: "   ".to_owned(),
+                enabled: true,
+            },
+            EnvOverride {
+                key: "LARP_CUSTOM_FLAG".to_owned(),
+                value: "1".to_owned(),
+                enabled: true,
+            },
+        ];
+
+        let args = build_play_args_for_build(
+            Path::new(r"D:\Title\sample_title.exe"),
+            &s,
+            "VICTORY_",
+            true,
+        );
+        assert!(args.windows(2).any(|w| w == ["--dlss", "ultra-quality"]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_FG_BACKEND=streamline"]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_KEYBOARD_DRIVING=1"]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_CUSTOM_FLAG=1"]));
+        // Empty LARP_FSR_PATH override must be skipped so auto-discovery stays intact
+        assert!(!args.iter().any(|a| a.starts_with("LARP_FSR_PATH=")));
+
+        // ultra-performance also preserved; ngx default omits LARP_FG_BACKEND; keyboard_driving requires mouse_keyboard
+        s.dlss_mode = "ultra-performance".to_owned();
+        s.dlss_fg_backend = "ngx".to_owned();
+        s.mouse_keyboard = false;
+        s.keyboard_driving = true;
+        let args2 = build_play_args_for_build(
+            Path::new(r"D:\Title\sample_title.exe"),
+            &s,
+            "VICTORY_",
+            true,
+        );
+        assert!(args2
+            .windows(2)
+            .any(|w| w == ["--dlss", "ultra-performance"]));
+        assert!(!args2.iter().any(|a| a.starts_with("LARP_FG_BACKEND=")));
+        assert!(!args2
+            .iter()
+            .any(|a| a.starts_with("LARP_KEYBOARD_DRIVING=")));
     }
 }

@@ -351,6 +351,7 @@ fn preflight_for_cfg(cfg: &LauncherConfig, hw: &HardwareInfo) -> PreflightReport
                 .map(|b| PathBuf::from(&b.exe_path))
                 .and_then(|p| p.parent().map(Path::to_path_buf));
             if crate::preflight::find_pc_host_upscaler_for_xess(
+                Some(&victory_home_dir()),
                 build_dir.as_deref(),
                 Some(custom_dir),
             )

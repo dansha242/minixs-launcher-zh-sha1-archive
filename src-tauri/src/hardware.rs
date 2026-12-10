@@ -507,7 +507,7 @@ pub fn recommend_settings_for_version(
                 );
             }
             notes.push(
-                "You can switch to Series X (1080p -> 1440p) anytime; MiniXS v2.0 automatically keeps 8 GB VRAM headroom safe."
+                "GPUs under 10 GB VRAM only have ~6.5-6.8 GB usable DXGI VRAM on Windows — sticking to Xbox Series S (1080p / 900p) is strongly recommended for smooth gameplay (Series X / 1440p / 4K works best on 10-12+ GB cards)."
                     .to_owned(),
             );
         }
@@ -515,7 +515,8 @@ pub fn recommend_settings_for_version(
             let is_6gb_or_less = gpu.vram_mb <= 6656;
             settings.console_profile = "series-s".to_owned();
             settings.resolution = "1080to1440".to_owned();
-            // Avoid incompatible 720p + FSR combo (+0x28f03e8 crash on FSR4): use 900p when FSR is selected.
+            // Never pair 720p with FSR (triggers console FSR4 1080p mismatch / +0x28f03e8 crash on RDNA 4 & AMD):
+            // use 900p whenever FSR is selected.
             settings.series_s_res = if is_6gb_or_less && settings.upscaler != "fsr" {
                 "720"
             } else {
@@ -527,10 +528,10 @@ pub fn recommend_settings_for_version(
             settings.ray_tracing = default_v2_hw_rt;
             settings.ray_tracing_mode = if default_v2_hw_rt { "hw" } else { "off" }.to_owned();
             if is_6gb_or_less {
-                notes.push(
-                    "6 GB or lower VRAM detected: Series S at 720p with Balanced upscaling and RT Off recommended for safe VRAM headroom."
-                        .to_owned(),
-                );
+                notes.push(format!(
+                    "6 GB or lower VRAM detected: Series S at {}p with Balanced upscaling and RT Off recommended for safe VRAM headroom.",
+                    settings.series_s_res
+                ));
             } else if default_v2_hw_rt {
                 notes.push(
                     "8 GB RT GPU on MiniXS v2.0: Series S at 900p with Balanced upscaling and Hardware RT On recommended (RTGI indirect lighting uses ~270 MB VRAM and avoids pitch-black interiors/nights)."
@@ -543,7 +544,7 @@ pub fn recommend_settings_for_version(
                 );
             }
             notes.push(
-                "You can switch to Series X (1080p -> 1440p) anytime; MiniXS automatically applies 8 GB headroom guards."
+                "GPUs under 10 GB VRAM only have ~6.5-6.8 GB usable DXGI VRAM on Windows — sticking to Xbox Series S (1080p / 900p) is strongly recommended for smooth gameplay (Series X / 1440p / 4K works best on 10-12+ GB cards)."
                     .to_owned(),
             );
         }
@@ -1524,5 +1525,31 @@ mod tests {
         cfg.active_profile_id = PORTWATCH_LAB_PROFILE_ID.to_owned();
         assert!(!apply_v2_default_rt_on_build_switch(&mut cfg, &rtx4060ti, false, true));
         assert_eq!(cfg.launch_settings.ray_tracing_mode, "off");
+    }
+
+    #[test]
+    fn sub_10gb_auto_tune_gives_honest_dxgi_guidance_and_never_pairs_720p_with_fsr() {
+        let rtx4060 = fake_hw("NVIDIA GeForce RTX 4060", 0x10DE, 8192, 26100);
+        let rec_nv = recommend_settings_for_version(&rtx4060, true);
+        let joined_nv = rec_nv.notes.join(" ");
+        assert!(
+            !joined_nv.contains("You can switch to Series X (1080p -> 1440p) anytime"),
+            "old misleading Series X note should be removed: {joined_nv}"
+        );
+        assert!(joined_nv.contains("6.5-6.8 GB usable"));
+        assert_eq!(rec_nv.settings.console_profile, "series-s");
+
+        // RDNA 4 8 GB / 6 GB AMD GPU with FSR must NEVER choose 720p + FSR
+        let rx9060_8gb = fake_hw("AMD Radeon RX 9060 XT", 0x1002, 8192, 26100);
+        let rec_rdna4 = recommend_settings_for_version(&rx9060_8gb, true);
+        assert_eq!(rec_rdna4.settings.upscaler, "fsr");
+        assert_ne!(rec_rdna4.settings.series_s_res, "720");
+        assert!(rec_rdna4.notes.join(" ").contains("6.5-6.8 GB usable"));
+
+        let rx_6gb = fake_hw("AMD Radeon RX 6500 XT", 0x1002, 6144, 26100);
+        let rec_amd6 = recommend_settings_for_version(&rx_6gb, true);
+        assert_eq!(rec_amd6.settings.upscaler, "fsr");
+        assert_eq!(rec_amd6.settings.series_s_res, "900");
+        assert!(!rec_amd6.notes.join(" ").contains("Series S at 720p"));
     }
 }

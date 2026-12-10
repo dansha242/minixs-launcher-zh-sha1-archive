@@ -7,7 +7,7 @@ use crate::config::{
     is_disallowed_game_exe_name, launcher_data_dir, looks_like_title_executable,
     resolve_title_executable, validate_game_dir_path, validate_game_dir_structure, victory_home_dir,
 };
-use crate::hardware::HardwareInfo;
+use crate::hardware::{GpuVendor, HardwareInfo};
 
 const FSR_FILES: [&str; 2] = [
     "amd_fidelityfx_loader_dx12.dll",
@@ -253,8 +253,11 @@ pub fn find_xess_fg_dir(build_dir: Option<&Path>, custom_xess_path: Option<&str>
 /// MiniXS can capture depth & motion vectors:
 /// 1. `LARP_FSR_PATH` (from custom env vars or process env) containing PC
 ///    `amd_fidelityfx_loader_dx12.dll` + `amd_fidelityfx_upscaler_dx12.dll` (or `amd_fidelityfx_dx12.dll`).
-/// 2. `<build_dir>\dittosr\amd_fidelityfx_dx12.dll` (or the PC loader+upscaler DLL pair inside `dittosr\`).
+/// 2. `<victory_home>\amd-fidelityfx` (default target of `MiniXS.exe get-fsr`, which MiniXS
+///    auto-discovers for `LARP_FSR_PATH` without manual env vars).
+/// 3. `<build_dir>\dittosr`, `<build_dir>\fsr`, or `<build_dir>\fidelityfx`.
 pub fn find_pc_host_upscaler_for_xess(
+    victory_home: Option<&Path>,
     build_dir: Option<&Path>,
     custom_fsr_path: Option<&str>,
 ) -> Option<PathBuf> {
@@ -278,10 +281,18 @@ pub fn find_pc_host_upscaler_for_xess(
             }
         }
     }
+    if let Some(vh) = victory_home {
+        let fidelityfx = vh.join("amd-fidelityfx");
+        if dir_has_pc_upscaler(&fidelityfx) {
+            return Some(fidelityfx);
+        }
+    }
     if let Some(bd) = build_dir {
-        let dittosr = bd.join("dittosr");
-        if dir_has_pc_upscaler(&dittosr) {
-            return Some(dittosr);
+        for subdir in ["dittosr", "fsr", "fidelityfx"] {
+            let candidate = bd.join(subdir);
+            if dir_has_pc_upscaler(&candidate) {
+                return Some(candidate);
+            }
         }
     }
     None
@@ -1229,7 +1240,11 @@ pub fn run_preflight_full_inner(
         }
     }
 
-    // 5. AMD FSR 3 Frame Generation SDK
+    // 5. AMD FidelityFX SDK (FSR 3 Frame Generation + PC Host Upscaler)
+    let is_amd_gpu = hw.gpu.vendor == GpuVendor::Amd;
+    let active_bin_for_sdk = build_exe
+        .and_then(|p| Path::new(p).file_name().and_then(|n| n.to_str()))
+        .unwrap_or("MiniXS.exe");
     match find_fsr(victory_home, build_dir) {
         Some(dir) => {
             let broken = FSR_FILES
@@ -1238,7 +1253,7 @@ pub fn run_preflight_full_inner(
             if let Some(err) = broken {
                 items.push(PreflightItem {
                     id: "fsr_sdk".to_owned(),
-                    label: "AMD FSR 3 Frame Generation".to_owned(),
+                    label: "AMD FidelityFX SDK (FSR / XeSS FG)".to_owned(),
                     status: CheckStatus::Corrupt,
                     summary: "One or more FidelityFX DLLs appear corrupt".to_owned(),
                     detail: err,
@@ -1247,10 +1262,10 @@ pub fn run_preflight_full_inner(
             } else {
                 items.push(PreflightItem {
                     id: "fsr_sdk".to_owned(),
-                    label: "AMD FSR 3 Frame Generation".to_owned(),
+                    label: "AMD FidelityFX SDK (FSR / XeSS FG)".to_owned(),
                     status: CheckStatus::Ok,
                     summary: "Installed (FidelityFX DLLs verified)".to_owned(),
-                    detail: "AMD FSR 3 2x frame generation is ready when enabled.".to_owned(),
+                    detail: "AMD FidelityFX PC upscaler & FSR 3 frame generation DLLs are ready and auto-discovered by MiniXS.".to_owned(),
                     helper_action: Some("get-fsr".to_owned()),
                 });
             }
@@ -1258,17 +1273,29 @@ pub fn run_preflight_full_inner(
         None => {
             items.push(PreflightItem {
                 id: "fsr_sdk".to_owned(),
-                label: "AMD FSR 3 Frame Generation".to_owned(),
-                status: CheckStatus::Optional,
+                label: "AMD FidelityFX SDK (FSR / XeSS FG)".to_owned(),
+                status: if is_amd_gpu && !is_linux_runner {
+                    CheckStatus::Warning
+                } else {
+                    CheckStatus::Optional
+                },
                 summary: if is_linux_runner {
                     "Not installed yet (required on Linux)".to_owned()
+                } else if is_amd_gpu {
+                    "Recommended on AMD GPUs (required for Series S & XeSS FG)".to_owned()
                 } else {
                     "Not installed (optional)".to_owned()
                 },
                 detail: if is_linux_runner {
                     format!("Without it the 3D world is black. Downloaded into {victory_home_label} when you press Play.")
+                } else if is_amd_gpu {
+                    format!(
+                        "Installs AMD FidelityFX PC upscaler & FSR 3 DLLs (~30 MB) into {victory_home_label}\\amd-fidelityfx via {active_bin_for_sdk} get-fsr. Prevents Series S black screens, Xbox FSR4 mismatch crashes, and enables zero-config XeSS Frame Generation."
+                    )
                 } else {
-                    format!("Downloads AMD FidelityFX (~30 MB) into {victory_home_label} via MiniVI.exe get-fsr.")
+                    format!(
+                        "Downloads AMD FidelityFX (~30 MB) into {victory_home_label}\\amd-fidelityfx via {active_bin_for_sdk} get-fsr."
+                    )
                 },
                 helper_action: Some("get-fsr".to_owned()),
             });
@@ -1426,7 +1453,8 @@ pub fn run_preflight_full_inner(
         })
         .unwrap_or_default();
 
-    let pc_host_upscaler_installed = find_pc_host_upscaler_for_xess(build_dir, None).is_some();
+    let pc_host_upscaler_installed =
+        find_pc_host_upscaler_for_xess(Some(victory_home), build_dir, None).is_some();
 
     PreflightReport {
         ready_to_play: title_dir_valid && build_valid && agility_ok_for_v2 && linux_runner_ok,
@@ -2273,27 +2301,88 @@ mod tests {
     #[test]
     fn detects_pc_host_upscaler_for_amd_intel_xess_fg() {
         let temp = tempfile::tempdir().unwrap();
+        let victory_home = temp.path().join("victory");
         let build_dir = temp.path().join("build");
+        std::fs::create_dir_all(&victory_home).unwrap();
         std::fs::create_dir_all(&build_dir).unwrap();
 
-        assert!(find_pc_host_upscaler_for_xess(Some(&build_dir), None).is_none());
+        assert!(find_pc_host_upscaler_for_xess(Some(&victory_home), Some(&build_dir), None).is_none());
+
+        // 1. Auto-discovers `<victory_home>\amd-fidelityfx` (populated by `MiniXS.exe get-fsr`)
+        let vh_fsr = victory_home.join("amd-fidelityfx");
+        std::fs::create_dir_all(&vh_fsr).unwrap();
+        std::fs::write(vh_fsr.join("amd_fidelityfx_loader_dx12.dll"), b"MZ").unwrap();
+        std::fs::write(vh_fsr.join("amd_fidelityfx_upscaler_dx12.dll"), b"MZ").unwrap();
+        assert_eq!(
+            find_pc_host_upscaler_for_xess(Some(&victory_home), Some(&build_dir), None),
+            Some(vh_fsr.clone())
+        );
+
+        // 2. Also checks `<build_dir>\fsr`, `<build_dir>\fidelityfx`, and `<build_dir>\dittosr`
+        let build_fsr = build_dir.join("fsr");
+        std::fs::create_dir_all(&build_fsr).unwrap();
+        std::fs::write(build_fsr.join("amd_fidelityfx_dx12.dll"), b"MZ").unwrap();
+        assert_eq!(
+            find_pc_host_upscaler_for_xess(None, Some(&build_dir), None),
+            Some(build_fsr)
+        );
 
         let dittosr = build_dir.join("dittosr");
         std::fs::create_dir_all(&dittosr).unwrap();
         std::fs::write(dittosr.join("amd_fidelityfx_dx12.dll"), b"MZ").unwrap();
         assert_eq!(
-            find_pc_host_upscaler_for_xess(Some(&build_dir), None),
+            find_pc_host_upscaler_for_xess(None, Some(&build_dir), None),
             Some(dittosr)
         );
 
+        // 3. Explicit custom LARP_FSR_PATH takes priority when valid
         let fsr_dir = temp.path().join("pc_fsr");
         std::fs::create_dir_all(&fsr_dir).unwrap();
         std::fs::write(fsr_dir.join("amd_fidelityfx_loader_dx12.dll"), b"MZ").unwrap();
-        assert!(find_pc_host_upscaler_for_xess(None, Some(fsr_dir.to_str().unwrap())).is_none());
+        assert!(find_pc_host_upscaler_for_xess(None, None, Some(fsr_dir.to_str().unwrap())).is_none());
         std::fs::write(fsr_dir.join("amd_fidelityfx_upscaler_dx12.dll"), b"MZ").unwrap();
         assert_eq!(
-            find_pc_host_upscaler_for_xess(None, Some(fsr_dir.to_str().unwrap())),
+            find_pc_host_upscaler_for_xess(None, None, Some(fsr_dir.to_str().unwrap())),
             Some(fsr_dir)
         );
+    }
+
+    #[test]
+    fn preflight_marks_fidelityfx_sdk_as_warning_on_amd_gpus_when_missing() {
+        let temp = tempfile::tempdir().unwrap();
+        let victory_home = temp.path().join("victory");
+        std::fs::create_dir_all(&victory_home).unwrap();
+
+        let amd_gpu = make_gpu_info("AMD Radeon RX 9060 XT".to_owned(), 0x1002, 0, 16303, 8192);
+        let amd_hw = HardwareInfo {
+            gpu: amd_gpu.clone(),
+            all_gpus: vec![amd_gpu],
+            system_ram_mb: 32768,
+            system_ram_gb_label: "32 GB".to_owned(),
+            os_name: "Windows 11".to_owned(),
+            os_build: 26100,
+            is_windows_10: false,
+            cpu_logical_cores: 16,
+            cpu_name: "Test CPU".to_owned(),
+            gpu_driver: Some("25.3.1".to_owned()),
+        };
+
+        let report = run_preflight_full_inner(
+            None,
+            None,
+            None,
+            Some("v2.1.1"),
+            &amd_hw,
+            &victory_home,
+            "series-s",
+            None,
+            None,
+            None,
+            None,
+        );
+        let fsr_item = report.items.iter().find(|i| i.id == "fsr_sdk").unwrap();
+        assert_eq!(fsr_item.status, CheckStatus::Warning);
+        assert!(fsr_item.summary.contains("Series S"));
+        assert_eq!(fsr_item.helper_action.as_deref(), Some("get-fsr"));
     }
 }

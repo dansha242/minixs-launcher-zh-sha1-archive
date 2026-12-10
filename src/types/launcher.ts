@@ -41,9 +41,18 @@ export interface LaunchSettings {
   resolution: "1440" | "1080to1440" | "4k" | string;
   series_s_res: "1080" | "900" | "720" | "626" | "540" | string;
   upscaler: "dlss" | "fsr" | "off" | string;
-  dlss_mode: "dlaa" | "quality" | "balanced" | "performance" | "off" | string;
+  dlss_mode:
+    | "dlaa"
+    | "ultra-quality"
+    | "quality"
+    | "balanced"
+    | "performance"
+    | "ultra-performance"
+    | "off"
+    | string;
   frame_gen: "off" | "auto" | "2x" | "3x" | "4x" | string;
   frame_gen_type: "auto" | "dlss" | "fsr" | "xess" | string;
+  dlss_fg_backend?: "ngx" | "streamline" | string;
   frame_gen_ready: boolean;
   ray_tracing: boolean;
   ray_tracing_mode?: "off" | "sw" | "hw" | string;
@@ -61,6 +70,7 @@ export interface LaunchSettings {
   gpu_adapter: string | null;
   skip_intro: boolean;
   mouse_keyboard: boolean;
+  keyboard_driving?: boolean;
   cache_dir: string | null;
   data_dir: string | null;
   env_prefix: "auto" | "VICTORY_" | "MINIVI_" | string;
