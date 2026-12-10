@@ -293,6 +293,7 @@ fn push_evidence(target: &mut Vec<String>, line: &str) {
 fn rule_priority(code: &str) -> u16 {
     match code {
         "MXS-101" => 10,
+        "MXS-103" => 15,
         "MXS-102" => 20,
         "MXS-201" => 30,
         "MXS-202" => 40,
@@ -366,6 +367,9 @@ pub fn diagnose_log_content(
         );
     }
 
+    let mut saw_opening_session_log_in: Option<String> = None;
+    let mut saw_os_error_183: Option<String> = None;
+
     for line in log_text.lines() {
         let lower = line.to_ascii_lowercase();
 
@@ -373,6 +377,23 @@ pub fn diagnose_log_content(
         for cap in explicit_mxs_tag_re().captures_iter(line) {
             let tag = cap[1].to_ascii_uppercase();
             add_match(&mut matches, &tag, "error", Some(line));
+        }
+
+        // MXS-103: %LOCALAPPDATA%\victory path collision (os error 183) or curl (23) write error
+        let is_open_log_line = lower.contains("opening session log in");
+        let is_err_183_line = lower.contains("os error 183")
+            || lower.contains("cannot create a file when that file already exists");
+        if is_open_log_line && saw_opening_session_log_in.is_none() {
+            saw_opening_session_log_in = Some(line.to_owned());
+        }
+        if is_err_183_line && saw_os_error_183.is_none() {
+            saw_os_error_183 = Some(line.to_owned());
+        }
+        if (is_open_log_line && is_err_183_line)
+            || (lower.contains("curl: (23)") && lower.contains("error on write"))
+            || lower.contains("curl: (23) client returned error on write")
+        {
+            add_match(&mut matches, "MXS-103", "error", Some(line));
         }
 
         // MXS-101: Windows pagefile / virtual commit exhaustion
@@ -512,6 +533,16 @@ pub fn diagnose_log_content(
         {
             add_match(&mut matches, "MXS-501", "error", Some(line));
         }
+    }
+
+    // Multi-line MXS-103 match: `opening session log in` + `os error 183` across separate lines
+    // (common in Rust/anyhow error chains).
+    if let (Some(open_line), Some(err183_line)) = (
+        saw_opening_session_log_in.as_deref(),
+        saw_os_error_183.as_deref(),
+    ) {
+        add_match(&mut matches, "MXS-103", "error", Some(open_line));
+        add_match(&mut matches, "MXS-103", "error", Some(err183_line));
     }
 
     // Live host checks:
@@ -661,6 +692,27 @@ fn build_report_for_code(
                 "Free at least 15–25 GB on C:\\, or move the Cache Folder in Settings -> Storage & Saves to another SSD.".to_owned(),
             ],
             vec!["clean_stale_cache".to_owned(), "open_cache_folder".to_owned()],
+        ),
+        "MXS-103" => (
+            "AppData Folder Collision or Blocked Write (%LOCALAPPDATA%\\victory)",
+            format!(
+                "MiniXS could not create or write files under %LOCALAPPDATA%\\victory (file/folder collision os error 183 or curl (23) write error; {disk_note})."
+            ),
+            vec![
+                "%LOCALAPPDATA%\\victory or %LOCALAPPDATA%\\victory\\logs is a stray file or broken symlink instead of a folder.".to_owned(),
+                "C:\\ ran out of free disk space while writing session logs or downloading runtime files.".to_owned(),
+                "Windows Security Controlled Folder Access or third-party antivirus blocked MiniXS / curl from writing to %LOCALAPPDATA%.".to_owned(),
+            ],
+            vec![
+                "Open %LOCALAPPDATA% in File Explorer and check whether `victory` or `victory\\logs` is a stray file or broken symlink instead of a folder — rename or remove the stray file so MiniXS can create the folder cleanly.".to_owned(),
+                "Verify your C:\\ drive has free disk space (at least 15–25 GB recommended).".to_owned(),
+                "Check Windows Security -> Ransomware protection -> Controlled Folder Access and your antivirus Protection History to make sure MiniXS.exe and curl.exe are allowed to write.".to_owned(),
+            ],
+            vec![
+                "open_cache_folder".to_owned(),
+                "open_setup".to_owned(),
+                "send_report".to_owned(),
+            ],
         ),
         "MXS-201" => (
             "Out of Video Memory (VRAM)",
@@ -1315,5 +1367,52 @@ mod tests {
             .fix_steps
             .iter()
             .any(|s| s.contains("v2.1.1-rc.4") && s.contains("Auto / DLSS / FSR")));
+    }
+
+    #[test]
+    fn diagnoses_mxs_103_victory_file_collision_and_curl_write_error() {
+        // 1. Multi-line anyhow chain: `opening session log in` + `os error 183`
+        let collision_log = "\
+Error: opening session log in C:\\Users\\SecretAlice\\AppData\\Local\\victory\\logs\\minixs-play.log
+Caused by:
+    Cannot create a file when that file already exists. (os error 183)
+";
+        let r1 = diagnose_log_content(
+            collision_log,
+            "minixs-play-collision.log",
+            Some(1),
+            Some("v2.1.1"),
+            // Even with < 15 GB free on C:, the direct os error 183 collision stays primary
+            &sample_host(10.0),
+            &sample_sanitize(),
+        );
+        assert_eq!(r1.primary_code, "MXS-103");
+        assert_eq!(r1.severity, "error");
+        assert!(r1
+            .fix_steps
+            .iter()
+            .any(|s| s.contains("victory") && s.contains("broken symlink")));
+        assert!(r1
+            .fix_steps
+            .iter()
+            .any(|s| s.contains("Controlled Folder Access")));
+        assert!(r1.evidence_lines.iter().all(|l| !l.contains("SecretAlice")));
+
+        // 2. curl (23) client returned ERROR on write
+        let curl_log = "curl: (23) client returned ERROR on write of 16384 bytes\n";
+        let r2 = diagnose_log_content(
+            curl_log,
+            "minixs-helper-curl.log",
+            Some(23),
+            Some("v2.1.1"),
+            &sample_host(50.0),
+            &sample_sanitize(),
+        );
+        assert_eq!(r2.primary_code, "MXS-103");
+        assert_eq!(r2.severity, "error");
+        assert!(r2
+            .fix_steps
+            .iter()
+            .any(|s| s.contains("free disk space")));
     }
 }

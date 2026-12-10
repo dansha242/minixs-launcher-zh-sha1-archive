@@ -810,6 +810,35 @@ pub fn is_minivi_v2_1_or_newer(version: Option<&str>) -> bool {
     false
 }
 
+/// Returns `true` when `version` is MiniXS `v2.1.2` or newer (including `v2.1.2-rc.*`,
+/// `v2.1.2-test.*`, `v2.1.3+`, `v2.2+`, local/source builds, or `None` when no tag is pinned).
+/// MiniXS v2.1.2+ adds `LARP_PERF_OVERLAY=mini`, `LARP_PERF_OVERLAY_CORNER`,
+/// `LARP_GAMEPAD_HIDE_CURSOR`, and `LARP_WEATHER_FIX`.
+pub fn is_minixs_v2_1_2_or_newer(version: Option<&str>) -> bool {
+    let Some(raw) = version.map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    let lower = raw.to_ascii_lowercase();
+    if lower == "local" || lower == "dev" || lower.starts_with("source") {
+        return true;
+    }
+    let stripped = lower.strip_prefix('v').unwrap_or(&lower);
+    let numeric_head = stripped.split(['-', '+']).next().unwrap_or(stripped);
+    let mut parts = numeric_head.split('.');
+    if let (Some(major_str), Some(minor_str)) = (parts.next(), parts.next()) {
+        if let (Ok(major), Ok(minor)) = (major_str.parse::<u32>(), minor_str.parse::<u32>()) {
+            let patch = parts
+                .next()
+                .and_then(|p| p.parse::<u32>().ok())
+                .unwrap_or(0);
+            if (2..2000).contains(&major) {
+                return (major, minor, patch) >= (2, 1, 2);
+            }
+        }
+    }
+    false
+}
+
 /// Returns `true` if `version` is `v2026.12.03.08` or newer (including `v2.*` or local/source
 /// builds where Hardware RT DXR 1.1 is supported).
 pub fn version_supports_hw_rt(version: &str) -> bool {
@@ -2678,6 +2707,21 @@ pub fn build_play_args_for_build(
     prefix: &str,
     is_v2_build: bool,
 ) -> Vec<String> {
+    build_play_args_for_build_version(title_exe, settings, prefix, is_v2_build, None)
+}
+
+/// Version-aware variant of [`build_play_args_for_build`] that gates MiniXS `v2.1.2+`-only
+/// environment variables (`LARP_PERF_OVERLAY=mini`, `LARP_PERF_OVERLAY_CORNER`,
+/// `LARP_GAMEPAD_HIDE_CURSOR=0`, `LARP_WEATHER_FIX=1`) so they are omitted when running
+/// `< v2.1.2` builds such as `v2.1.1` or `v2.1.0`.
+pub fn build_play_args_for_build_version(
+    title_exe: &Path,
+    settings: &LaunchSettings,
+    prefix: &str,
+    is_v2_build: bool,
+    build_version: Option<&str>,
+) -> Vec<String> {
+    let supports_v212 = is_v2_build && is_minixs_v2_1_2_or_newer(build_version);
     let mut args = vec![
         "play".to_owned(),
         title_exe.to_string_lossy().into_owned(),
@@ -2857,30 +2901,38 @@ pub fn build_play_args_for_build(
             push_set(&mut args, "OVERLAY", "1");
             if is_v2_build {
                 push_larp(&mut args, "PERF_OVERLAY", "1");
-                let corner = normalize_overlay_corner(&settings.overlay_corner);
-                if corner != "tl" {
-                    push_larp(&mut args, "PERF_OVERLAY_CORNER", corner);
+                if supports_v212 {
+                    let corner = normalize_overlay_corner(&settings.overlay_corner);
+                    if corner != "tl" {
+                        push_larp(&mut args, "PERF_OVERLAY_CORNER", corner);
+                    }
                 }
             }
         }
         "mini" => {
             push_set(&mut args, "OVERLAY", "1");
             if is_v2_build {
-                push_larp(&mut args, "PERF_OVERLAY", "mini");
-                let corner = normalize_overlay_corner(&settings.overlay_corner);
-                if corner != "tl" {
-                    push_larp(&mut args, "PERF_OVERLAY_CORNER", corner);
+                push_larp(
+                    &mut args,
+                    "PERF_OVERLAY",
+                    if supports_v212 { "mini" } else { "1" },
+                );
+                if supports_v212 {
+                    let corner = normalize_overlay_corner(&settings.overlay_corner);
+                    if corner != "tl" {
+                        push_larp(&mut args, "PERF_OVERLAY_CORNER", corner);
+                    }
                 }
             }
         }
         _ => {}
     }
 
-    if is_v2_build && !settings.gamepad_hide_cursor {
+    if supports_v212 && !settings.gamepad_hide_cursor {
         push_larp(&mut args, "GAMEPAD_HIDE_CURSOR", "0");
     }
 
-    if is_v2_build && settings.weather_fix {
+    if supports_v212 && settings.weather_fix {
         push_larp(&mut args, "WEATHER_FIX", "1");
     }
 
@@ -4791,5 +4843,74 @@ mod tests {
         assert!(!legacy_args
             .iter()
             .any(|a| a.starts_with("LARP_WEATHER_FIX=")));
+    }
+
+    #[test]
+    fn v212_only_env_vars_are_omitted_on_v211_while_mfg_unlocker_remains_enabled() {
+        assert!(!is_minixs_v2_1_2_or_newer(Some("v2.1.0")));
+        assert!(!is_minixs_v2_1_2_or_newer(Some("v2.1.1")));
+        assert!(!is_minixs_v2_1_2_or_newer(Some("v2.1.1-rc.8")));
+        assert!(!is_minixs_v2_1_2_or_newer(Some("v2026.12.06.01")));
+        assert!(is_minixs_v2_1_2_or_newer(Some("v2.1.2-rc.1")));
+        assert!(is_minixs_v2_1_2_or_newer(Some("v2.1.2")));
+        assert!(is_minixs_v2_1_2_or_newer(Some("v2.2.0")));
+        assert!(is_minixs_v2_1_2_or_newer(Some("local")));
+
+        let mut s = LaunchSettings::default();
+        s.mfg_unlocker = true;
+        s.frame_gen = "2x".to_owned();
+        s.frame_gen_type = "dlss".to_owned();
+        s.overlay_mode = "mini".to_owned();
+        s.overlay_corner = "br".to_owned();
+        s.gamepad_hide_cursor = false;
+        s.weather_fix = true;
+
+        // Running MiniXS v2.1.1: MFG Unlocker still works, but all 4 v2.1.2+-only env vars are omitted.
+        let v211_args = build_play_args_for_build_version(
+            Path::new(r"D:\Title\sample_title.exe"),
+            &s,
+            "VICTORY_",
+            true,
+            Some("v2.1.1"),
+        );
+        assert!(v211_args
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_MFG_UNLOCKER=1"]));
+        assert!(v211_args
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_FG_BACKEND=streamline"]));
+        // Overlay falls back to standard full overlay on < v2.1.2 (never emits =mini)
+        assert!(v211_args
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_PERF_OVERLAY=1"]));
+        assert!(!v211_args.iter().any(|a| a == "LARP_PERF_OVERLAY=mini"));
+        assert!(!v211_args
+            .iter()
+            .any(|a| a.starts_with("LARP_PERF_OVERLAY_CORNER=")));
+        assert!(!v211_args
+            .iter()
+            .any(|a| a.starts_with("LARP_GAMEPAD_HIDE_CURSOR=")));
+        assert!(!v211_args.iter().any(|a| a.starts_with("LARP_WEATHER_FIX=")));
+
+        // Running MiniXS v2.1.2-rc.2: all 4 v2.1.2+ env vars are emitted cleanly.
+        let v212_args = build_play_args_for_build_version(
+            Path::new(r"D:\Title\sample_title.exe"),
+            &s,
+            "VICTORY_",
+            true,
+            Some("v2.1.2-rc.2"),
+        );
+        assert!(v212_args
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_PERF_OVERLAY=mini"]));
+        assert!(v212_args
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_PERF_OVERLAY_CORNER=br"]));
+        assert!(v212_args
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_GAMEPAD_HIDE_CURSOR=0"]));
+        assert!(v212_args
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_WEATHER_FIX=1"]));
     }
 }

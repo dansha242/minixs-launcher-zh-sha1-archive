@@ -442,7 +442,7 @@ pub fn build_virtual_memory_preflight_item(
                 "{avail_gb:.1} GB available (below {threshold:.0} GB recommended)"
             ),
             detail: format!(
-                "Low Windows virtual memory / pagefile headroom ({avail_gb:.1} GB commit left). Even with free physical RAM, enabling a System Managed pagefile prevents in-world OOM / 0xC0000409 crashes."
+                "Non-blocking warning: low live Windows commit headroom ({avail_gb:.1} GB commit left). Windows only counts your pagefile's Initial size toward live commit until it grows (so e.g. 16 GB min / 32 GB max can still show yellow unless Initial is raised to 32 GB or set to System Managed). Even with free physical RAM, keeping a System Managed pagefile (or 32 GB Initial) prevents in-world OOM / 0xC0000409 crashes."
             ),
             helper_action: None,
         }
@@ -1716,6 +1716,8 @@ mod tests {
         let sx_warn = build_virtual_memory_preflight_item(mid, "series-x");
         assert_eq!(sx_warn.status, CheckStatus::Warning);
         assert!(sx_warn.detail.contains("22.0 GB commit left"));
+        assert!(sx_warn.detail.contains("Non-blocking warning"));
+        assert!(sx_warn.detail.contains("Initial size"));
         assert!(sx_warn.detail.contains("0xC0000409"));
         assert!(sx_warn.detail.contains("System Managed pagefile"));
 

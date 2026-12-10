@@ -164,6 +164,23 @@ function versionSupportsXessFg(version: string | null): boolean {
   return false;
 }
 
+function versionSupportsV212Features(version: string | null): boolean {
+  const raw = (version ?? "").trim().toLowerCase();
+  if (!raw || raw === "local" || raw.startsWith("source") || raw === "dev") return true;
+  const numericHead = raw.replace(/^v/, "").split(/[-+]/)[0] ?? "";
+  const parts = numericHead.split(".").map((n) => Number.parseInt(n, 10));
+  if (parts.length < 2 || !Number.isFinite(parts[0]) || !Number.isFinite(parts[1])) {
+    return false;
+  }
+  const major = parts[0];
+  const minor = parts[1];
+  const patch = Number.isFinite(parts[2]) ? parts[2] : 0;
+  if (major >= 2000) return false; // Legacy CalVer v1 / early v2 builds
+  if (major !== 2) return major > 2;
+  if (minor !== 1) return minor > 1;
+  return patch >= 2;
+}
+
 function isV1OnlyOverrideKey(key: string): boolean {
   const upper = key.trim().toUpperCase();
   const suffix = upper.startsWith("VICTORY_")
@@ -348,6 +365,7 @@ export function SettingsView({
       : "off";
 
   const isV2Build = Boolean(activeBuildIsV2) || isMiniViV2VersionTag(activeBuildVersion);
+  const supportsV212 = isV2Build && versionSupportsV212Features(activeBuildVersion);
 
   const effectiveDefaultCacheDir = (() => {
     if (isV2Build && /[\\/]victory[\\/]cache$/i.test(defaultCacheDir)) {
@@ -536,20 +554,20 @@ export function SettingsView({
       if (isV2Build) {
         parts.push(
           `--set ${prefix}OVERLAY=1 --set LARP_PERF_OVERLAY=${
-            effectiveOverlayMode === "mini" ? "mini" : "1"
+            effectiveOverlayMode === "mini" && supportsV212 ? "mini" : "1"
           }`
         );
-        if (effectiveOverlayCorner !== "tl") {
+        if (supportsV212 && effectiveOverlayCorner !== "tl") {
           parts.push(`--set LARP_PERF_OVERLAY_CORNER=${effectiveOverlayCorner}`);
         }
       } else {
         parts.push(`--set ${prefix}OVERLAY=1`);
       }
     }
-    if (isV2Build && !gamepadHideCursor) {
+    if (supportsV212 && !gamepadHideCursor) {
       parts.push("--set LARP_GAMEPAD_HIDE_CURSOR=0");
     }
-    if (isV2Build && settings.weather_fix) {
+    if (supportsV212 && settings.weather_fix) {
       parts.push("--set LARP_WEATHER_FIX=1");
     }
     if (settings.dred_mode !== "off") {
@@ -1478,10 +1496,23 @@ export function SettingsView({
           {isV2Build ? (
             <div className="flat-row">
               <div className="flat-row-main">
-                <span className="flat-row-title">Performance Overlay (F3)</span>
+                <span
+                  className="flat-row-title"
+                  style={{ display: "inline-flex", alignItems: "center", gap: 7 }}
+                >
+                  <span>Performance Overlay (F3)</span>
+                  {!supportsV212 && <span className="muted-pill">Mini &amp; corner · v2.1.2+</span>}
+                </span>
                 <span className="flat-row-sub">
-                  Show FPS, frame time, and VRAM on launch (Full or compact Mini mode + corner on
-                  MiniXS v2.1.2+).
+                  {supportsV212 ? (
+                    "Show FPS, frame time, and VRAM on launch (Full or compact Mini mode + corner)."
+                  ) : (
+                    <>
+                      Show FPS, frame time, and VRAM on launch. Compact Mini mode &amp; corner
+                      placement require MiniXS <span className="mono">v2.1.2+</span> (active build:{" "}
+                      <span className="mono">{activeBuildVersion ?? "unknown"}</span>).
+                    </>
+                  )}
                 </span>
               </div>
               <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
@@ -1492,26 +1523,41 @@ export function SettingsView({
                       { id: "full", label: "Full" },
                       { id: "mini", label: "Mini" },
                     ] as const
-                  ).map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      className={effectiveOverlayMode === opt.id ? "active" : ""}
-                      onClick={() =>
-                        patch({
-                          overlay_mode: opt.id,
-                          stats_overlay: opt.id !== "off",
-                        })
-                      }
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
+                  ).map((opt) => {
+                    const miniLocked = opt.id === "mini" && !supportsV212;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        disabled={miniLocked}
+                        title={miniLocked ? "Requires MiniXS v2.1.2+" : undefined}
+                        className={
+                          (
+                            !supportsV212 && effectiveOverlayMode === "mini"
+                              ? opt.id === "full"
+                              : effectiveOverlayMode === opt.id
+                          )
+                            ? "active"
+                            : ""
+                        }
+                        onClick={() =>
+                          patch({
+                            overlay_mode: opt.id,
+                            stats_overlay: opt.id !== "off",
+                          })
+                        }
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
                 </div>
                 {effectiveOverlayMode !== "off" && (
                   <select
                     aria-label="Performance overlay corner"
                     className="select"
+                    disabled={!supportsV212}
+                    title={!supportsV212 ? "Requires MiniXS v2.1.2+" : undefined}
                     value={effectiveOverlayCorner}
                     onChange={(e) => patch({ overlay_corner: e.target.value })}
                   >
@@ -1548,15 +1594,32 @@ export function SettingsView({
           {isV2Build && (
             <div className="flat-row">
               <div className="flat-row-main">
-                <span className="flat-row-title">Hide Mouse Cursor on Gamepad</span>
+                <span
+                  className="flat-row-title"
+                  style={{ display: "inline-flex", alignItems: "center", gap: 7 }}
+                >
+                  <span>Hide Mouse Cursor on Gamepad</span>
+                  <span className="muted-pill">v2.1.2+</span>
+                </span>
                 <span className="flat-row-sub">
                   Auto-hides the OS mouse cursor on controller input (MiniXS v2.1.2+ default;
                   turning off sets <span className="mono">LARP_GAMEPAD_HIDE_CURSOR=0</span>).
+                  {!supportsV212 && (
+                    <>
+                      {" "}
+                      Requires MiniXS <span className="mono">v2.1.2+</span> (not emitted on{" "}
+                      <span className="mono">{activeBuildVersion ?? "current build"}</span>).
+                    </>
+                  )}
                 </span>
               </div>
-              <label className="switch">
+              <label
+                className="switch"
+                title={!supportsV212 ? "Requires MiniXS v2.1.2+" : undefined}
+              >
                 <input
                   type="checkbox"
+                  disabled={!supportsV212}
                   checked={gamepadHideCursor}
                   onChange={(e) => patch({ gamepad_hide_cursor: e.target.checked })}
                 />
@@ -1575,11 +1638,22 @@ export function SettingsView({
                 <span className="flat-row-sub">
                   Opt-in dynamic weather &amp; seasonal schedule fix (no external weatherfix.dll
                   needed) (<span className="mono">LARP_WEATHER_FIX=1</span>).
+                  {!supportsV212 && (
+                    <>
+                      {" "}
+                      Requires MiniXS <span className="mono">v2.1.2+</span> (not emitted on{" "}
+                      <span className="mono">{activeBuildVersion ?? "current build"}</span>).
+                    </>
+                  )}
                 </span>
               </div>
-              <label className="switch">
+              <label
+                className="switch"
+                title={!supportsV212 ? "Requires MiniXS v2.1.2+" : undefined}
+              >
                 <input
                   type="checkbox"
+                  disabled={!supportsV212}
                   checked={Boolean(settings.weather_fix)}
                   onChange={(e) => patch({ weather_fix: e.target.checked })}
                 />

@@ -27,7 +27,8 @@ use tauri_plugin_opener::OpenerExt;
 use tokio::sync::Mutex;
 
 use crate::config::{
-    apply_launch_settings_to_config, apply_portwatch_lab_isolation, build_play_args_for_build,
+    apply_launch_settings_to_config, apply_portwatch_lab_isolation,
+    build_play_args_for_build_version,
     build_play_env, build_portwatch_lab_isolated_settings, clear_cache_contents_safely,
     config_file_path, create_save_backup as create_save_backup_files, default_cache_dir,
     default_cache_dir_for_version, default_data_dir,
@@ -1494,8 +1495,13 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
     let prefix = effective_env_prefix(&effective_settings, &runtime_home);
 
     let is_v2_build = build_requires_agility_sdk_620(Some(&build.version), Some(&build_exe));
-    let mut play_args =
-        build_play_args_for_build(&title_exe, &effective_settings, prefix, is_v2_build);
+    let mut play_args = build_play_args_for_build_version(
+        &title_exe,
+        &effective_settings,
+        prefix,
+        is_v2_build,
+        Some(&build.version),
+    );
     let mut extra_env = build_play_env(&runtime_home, &effective_settings);
     if is_lab_run {
         apply_portwatch_lab_isolation(&mut play_args, &mut extra_env);
@@ -1892,8 +1898,13 @@ async fn run_helper(
                     && state.hardware.gpu.vendor == crate::hardware::GpuVendor::Nvidia,
             )
             .to_owned();
-            let play_args =
-                build_play_args_for_build(&title_exe, &prewarm_settings, prefix, is_v2);
+            let play_args = build_play_args_for_build_version(
+                &title_exe,
+                &prewarm_settings,
+                prefix,
+                is_v2,
+                Some(&build.version),
+            );
             (
                 play_args,
                 ProcessPhase::Preloading,
