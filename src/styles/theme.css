@@ -1002,6 +1002,12 @@ body,
   border-color: var(--accent);
 }
 
+.select:disabled,
+.input:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
 .seg {
   display: inline-flex;
   background: var(--bg-rail);
@@ -1029,6 +1035,15 @@ body,
 .seg button.active {
   background: var(--accent);
   color: #ffffff;
+}
+
+.seg button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.seg button:disabled:hover {
+  color: var(--text-secondary);
 }
 
 /* Native Checkbox / Switch */
@@ -1073,6 +1088,11 @@ body,
 .switch input:checked + .switch-track .switch-thumb {
   transform: translateX(15px);
   background: #ffffff;
+}
+
+.switch input:disabled + .switch-track {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 /* Notice Strip (subtle left-accent bar, not a puffy alert box) */

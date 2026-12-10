@@ -36,6 +36,8 @@ interface SettingsViewProps {
   xessFgInstalled?: boolean;
   xessFgExpectedDir?: string | null;
   pcHostUpscalerInstalled?: boolean;
+  dlssSdkInstalled?: boolean;
+  mfgUnlockerInstalled?: boolean;
   onOpenCacheFolder?: (legacy?: boolean) => void;
   onClearCacheFolder?: (legacy?: boolean) => Promise<void>;
   autoUpdateLauncher: boolean;
@@ -78,9 +80,13 @@ interface SettingsViewProps {
   onInstallPresentMon: () => void;
   onGrantPresentMonEtw: () => void;
   onRunFullOfflinePreload: () => void;
+  onRunPrewarmExit?: () => void;
   fullPreloadDisabled: boolean;
   onApplySafeNvProfile?: () => void;
   onInstallFsrSdk?: () => void;
+  onInstallMfg?: () => void;
+  onInstallDlssSdk?: () => void;
+  onOpenSetupTab?: () => void;
   installingFsrSdk?: boolean;
   isWindows: boolean;
   linuxRunnerSection: ReactNode;
@@ -158,6 +164,23 @@ function versionSupportsXessFg(version: string | null): boolean {
   return false;
 }
 
+function versionSupportsV212Features(version: string | null): boolean {
+  const raw = (version ?? "").trim().toLowerCase();
+  if (!raw || raw === "local" || raw.startsWith("source") || raw === "dev") return true;
+  const numericHead = raw.replace(/^v/, "").split(/[-+]/)[0] ?? "";
+  const parts = numericHead.split(".").map((n) => Number.parseInt(n, 10));
+  if (parts.length < 2 || !Number.isFinite(parts[0]) || !Number.isFinite(parts[1])) {
+    return false;
+  }
+  const major = parts[0];
+  const minor = parts[1];
+  const patch = Number.isFinite(parts[2]) ? parts[2] : 0;
+  if (major >= 2000) return false; // Legacy CalVer v1 / early v2 builds
+  if (major !== 2) return major > 2;
+  if (minor !== 1) return minor > 1;
+  return patch >= 2;
+}
+
 function isV1OnlyOverrideKey(key: string): boolean {
   const upper = key.trim().toUpperCase();
   const suffix = upper.startsWith("VICTORY_")
@@ -214,6 +237,8 @@ export function SettingsView({
   xessFgInstalled = false,
   xessFgExpectedDir = null,
   pcHostUpscalerInstalled = false,
+  dlssSdkInstalled = false,
+  mfgUnlockerInstalled = false,
   onOpenCacheFolder,
   onClearCacheFolder,
   autoUpdateLauncher,
@@ -252,9 +277,13 @@ export function SettingsView({
   onInstallPresentMon,
   onGrantPresentMonEtw,
   onRunFullOfflinePreload,
+  onRunPrewarmExit,
   fullPreloadDisabled,
   onApplySafeNvProfile,
   onInstallFsrSdk,
+  onInstallMfg,
+  onInstallDlssSdk,
+  onOpenSetupTab,
   installingFsrSdk = false,
 }: SettingsViewProps) {
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -336,6 +365,7 @@ export function SettingsView({
       : "off";
 
   const isV2Build = Boolean(activeBuildIsV2) || isMiniViV2VersionTag(activeBuildVersion);
+  const supportsV212 = isV2Build && versionSupportsV212Features(activeBuildVersion);
 
   const effectiveDefaultCacheDir = (() => {
     if (isV2Build && /[\\/]victory[\\/]cache$/i.test(defaultCacheDir)) {
@@ -368,6 +398,20 @@ export function SettingsView({
   })();
 
   const supportsDxr11 = Boolean(hardware.gpu.supports_dxr11);
+
+  const effectiveOverlayMode: "off" | "full" | "mini" = (() => {
+    const raw = (settings.overlay_mode ?? "").trim().toLowerCase();
+    if (raw === "off") return "off";
+    if (raw === "full" || raw === "1" || raw === "on") return "full";
+    if (raw === "mini") return "mini";
+    return settings.stats_overlay ? "full" : "off";
+  })();
+  const effectiveOverlayCorner: "tl" | "tr" | "bl" | "br" = (() => {
+    const raw = (settings.overlay_corner ?? "tl").trim().toLowerCase();
+    if (raw === "tr" || raw === "bl" || raw === "br") return raw;
+    return "tl";
+  })();
+  const gamepadHideCursor = settings.gamepad_hide_cursor !== false;
 
   const isPortWatchLab =
     activeProfileId === "portwatch-lab" || activeProfileId === "portwatch-lab-rt";
@@ -462,10 +506,14 @@ export function SettingsView({
         isV2Build ? `--set ${prefix}UPSCALER=6 --set LARP_UPSCALER=fsr` : `--set ${prefix}UPSCALER=6`
       );
     }
+    if (isV2Build && settings.mfg_unlocker) {
+      parts.push("--set LARP_MFG_UNLOCKER=1");
+    }
     if (
       isV2Build &&
-      (settings.frame_gen_type === "auto" || settings.frame_gen_type === "dlss") &&
-      (settings.dlss_fg_backend ?? "ngx") === "streamline"
+      (settings.mfg_unlocker ||
+        ((settings.frame_gen_type === "auto" || settings.frame_gen_type === "dlss") &&
+          (settings.dlss_fg_backend ?? "ngx") === "streamline"))
     ) {
       parts.push("--set LARP_FG_BACKEND=streamline");
     }
@@ -502,12 +550,25 @@ export function SettingsView({
     ) {
       parts.push(`--set LARP_PRELOAD_THREADS=${preloadThreads}`);
     }
-    if (settings.stats_overlay) {
-      parts.push(
-        isV2Build
-          ? `--set ${prefix}OVERLAY=1 --set LARP_PERF_OVERLAY=1`
-          : `--set ${prefix}OVERLAY=1`
-      );
+    if (effectiveOverlayMode !== "off") {
+      if (isV2Build) {
+        parts.push(
+          `--set ${prefix}OVERLAY=1 --set LARP_PERF_OVERLAY=${
+            effectiveOverlayMode === "mini" && supportsV212 ? "mini" : "1"
+          }`
+        );
+        if (supportsV212 && effectiveOverlayCorner !== "tl") {
+          parts.push(`--set LARP_PERF_OVERLAY_CORNER=${effectiveOverlayCorner}`);
+        }
+      } else {
+        parts.push(`--set ${prefix}OVERLAY=1`);
+      }
+    }
+    if (supportsV212 && !gamepadHideCursor) {
+      parts.push("--set LARP_GAMEPAD_HIDE_CURSOR=0");
+    }
+    if (supportsV212 && settings.weather_fix) {
+      parts.push("--set LARP_WEATHER_FIX=1");
     }
     if (settings.dred_mode !== "off") {
       parts.push(
@@ -1142,9 +1203,11 @@ export function SettingsView({
                 )}
               {isV2Build &&
                 hardware.gpu.vendor === "nvidia" &&
-                hardware.gpu.supports_dlss_fg &&
+                (hardware.gpu.supports_dlss_fg || Boolean(settings.mfg_unlocker)) &&
                 (settings.frame_gen_type === "auto" || settings.frame_gen_type === "dlss") &&
-                (settings.frame_gen !== "off" || settings.frame_gen_ready) && (
+                (settings.frame_gen !== "off" ||
+                  settings.frame_gen_ready ||
+                  Boolean(settings.mfg_unlocker)) && (
                   <div
                     style={{
                       marginTop: 7,
@@ -1160,21 +1223,35 @@ export function SettingsView({
                     <div className="seg">
                       <button
                         type="button"
-                        className={(settings.dlss_fg_backend ?? "ngx") !== "streamline" ? "active" : ""}
+                        disabled={Boolean(settings.mfg_unlocker)}
+                        className={
+                          !settings.mfg_unlocker && (settings.dlss_fg_backend ?? "ngx") !== "streamline"
+                            ? "active"
+                            : ""
+                        }
                         onClick={() => patch({ dlss_fg_backend: "ngx" })}
+                        title={
+                          settings.mfg_unlocker
+                            ? "MFG Unlocker requires the Streamline backend"
+                            : undefined
+                        }
                       >
                         NGX (Default)
                       </button>
                       <button
                         type="button"
-                        className={(settings.dlss_fg_backend ?? "ngx") === "streamline" ? "active" : ""}
+                        className={
+                          settings.mfg_unlocker || (settings.dlss_fg_backend ?? "ngx") === "streamline"
+                            ? "active"
+                            : ""
+                        }
                         onClick={() => patch({ dlss_fg_backend: "streamline" })}
                       >
                         Streamline
                       </button>
                     </div>
                     <span className="flat-row-sub" style={{ margin: 0 }}>
-                      {(settings.dlss_fg_backend ?? "ngx") === "streamline" ? (
+                      {settings.mfg_unlocker || (settings.dlss_fg_backend ?? "ngx") === "streamline" ? (
                         <>
                           Uses <span className="mono">LARP_FG_BACKEND=streamline</span> (auto-discovers
                           Streamline DLLs from <span className="mono">%LOCALAPPDATA%\victory\nvidia-sdk</span>).
@@ -1219,6 +1296,92 @@ export function SettingsView({
               </select>
             </div>
           </div>
+
+          {isV2Build && hardware.gpu.vendor === "nvidia" && (
+            <div className="flat-row" style={{ alignItems: "flex-start" }}>
+              <div className="flat-row-main">
+                <span className="flat-row-title">MFG Unlocker (RTX 20 / 30 / 40)</span>
+                <span className="flat-row-sub">
+                  Unlocks NVIDIA Streamline Multi-Frame Generation (2x&ndash;4x) on RTX 20/30/40
+                  cards (<span className="mono">LARP_MFG_UNLOCKER=1</span>,{" "}
+                  <span className="mono">LARP_FG_BACKEND=streamline</span>). Preserves{" "}
+                  <span className="mono">--fg-type dlss</span> on RTX 20/30.
+                </span>
+                {mfgUnlockerInstalled && dlssSdkInstalled ? (
+                  <span className="flat-row-sub" style={{ marginTop: 4, color: "var(--ok)" }}>
+                    Ready: <span className="mono">MFGUnlocker.dll</span> +{" "}
+                    <span className="mono">sl.interposer.dll</span> verified.
+                  </span>
+                ) : (
+                  <div
+                    style={{
+                      marginTop: 6,
+                      display: "flex",
+                      flexDirection: "column",
+                      alignItems: "flex-start",
+                      gap: 6,
+                    }}
+                  >
+                    <span className="flat-row-sub" style={{ color: "var(--warn)" }}>
+                      {!mfgUnlockerInstalled && !dlssSdkInstalled
+                        ? "Missing MFGUnlocker.dll (%LOCALAPPDATA%\\victory\\mfg-unlocker) and NVIDIA Streamline SDK (sl.interposer.dll)."
+                        : !mfgUnlockerInstalled
+                        ? "MFGUnlocker.dll not detected in %LOCALAPPDATA%\\victory\\mfg-unlocker."
+                        : "NVIDIA Streamline SDK (sl.interposer.dll) not detected in %LOCALAPPDATA%\\victory\\nvidia-sdk."}
+                    </span>
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                      {!mfgUnlockerInstalled && onInstallMfg && (
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          style={{ height: 26, padding: "0 10px", fontSize: 11.5 }}
+                          disabled={installingFsrSdk}
+                          onClick={onInstallMfg}
+                        >
+                          Install MFG (get-mfg)
+                        </button>
+                      )}
+                      {!dlssSdkInstalled && onInstallDlssSdk && (
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          style={{ height: 26, padding: "0 10px", fontSize: 11.5 }}
+                          disabled={installingFsrSdk}
+                          onClick={onInstallDlssSdk}
+                        >
+                          Install DLSS SDK (get-dlss)
+                        </button>
+                      )}
+                      {onOpenSetupTab && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost"
+                          style={{ height: 26, padding: "0 8px", fontSize: 11.5 }}
+                          onClick={onOpenSetupTab}
+                        >
+                          Open Setup
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+              <label className="switch">
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.mfg_unlocker)}
+                  onChange={(e) => {
+                    const enabled = e.target.checked;
+                    patch({
+                      mfg_unlocker: enabled,
+                      ...(enabled ? { dlss_fg_backend: "streamline" } : {}),
+                    });
+                  }}
+                />
+                <span className="switch-track"><span className="switch-thumb" /></span>
+              </label>
+            </div>
+          )}
 
           <div className="flat-row">
             <div className="flat-row-main">
@@ -1330,20 +1493,174 @@ export function SettingsView({
             </div>
           )}
 
-          <div className="flat-row">
-            <div className="flat-row-main">
-              <span className="flat-row-title">F3 Stats Overlay on Startup</span>
-              <span className="flat-row-sub">Show FPS, frame time, and VRAM immediately on launch.</span>
+          {isV2Build ? (
+            <div className="flat-row">
+              <div className="flat-row-main">
+                <span
+                  className="flat-row-title"
+                  style={{ display: "inline-flex", alignItems: "center", gap: 7 }}
+                >
+                  <span>Performance Overlay (F3)</span>
+                  {!supportsV212 && <span className="muted-pill">Mini &amp; corner · v2.1.2+</span>}
+                </span>
+                <span className="flat-row-sub">
+                  {supportsV212 ? (
+                    "Show FPS, frame time, and VRAM on launch (Full or compact Mini mode + corner)."
+                  ) : (
+                    <>
+                      Show FPS, frame time, and VRAM on launch. Compact Mini mode &amp; corner
+                      placement require MiniXS <span className="mono">v2.1.2+</span> (active build:{" "}
+                      <span className="mono">{activeBuildVersion ?? "unknown"}</span>).
+                    </>
+                  )}
+                </span>
+              </div>
+              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                <div className="seg">
+                  {(
+                    [
+                      { id: "off", label: "Off" },
+                      { id: "full", label: "Full" },
+                      { id: "mini", label: "Mini" },
+                    ] as const
+                  ).map((opt) => {
+                    const miniLocked = opt.id === "mini" && !supportsV212;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        disabled={miniLocked}
+                        title={miniLocked ? "Requires MiniXS v2.1.2+" : undefined}
+                        className={
+                          (
+                            !supportsV212 && effectiveOverlayMode === "mini"
+                              ? opt.id === "full"
+                              : effectiveOverlayMode === opt.id
+                          )
+                            ? "active"
+                            : ""
+                        }
+                        onClick={() =>
+                          patch({
+                            overlay_mode: opt.id,
+                            stats_overlay: opt.id !== "off",
+                          })
+                        }
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                {effectiveOverlayMode !== "off" && (
+                  <select
+                    aria-label="Performance overlay corner"
+                    className="select"
+                    disabled={!supportsV212}
+                    title={!supportsV212 ? "Requires MiniXS v2.1.2+" : undefined}
+                    value={effectiveOverlayCorner}
+                    onChange={(e) => patch({ overlay_corner: e.target.value })}
+                  >
+                    <option value="tl">Top-Left</option>
+                    <option value="tr">Top-Right</option>
+                    <option value="bl">Bottom-Left</option>
+                    <option value="br">Bottom-Right</option>
+                  </select>
+                )}
+              </div>
             </div>
-            <label className="switch">
-              <input
-                type="checkbox"
-                checked={settings.stats_overlay}
-                onChange={(e) => patch({ stats_overlay: e.target.checked })}
-              />
-              <span className="switch-track"><span className="switch-thumb" /></span>
-            </label>
-          </div>
+          ) : (
+            <div className="flat-row">
+              <div className="flat-row-main">
+                <span className="flat-row-title">F3 Stats Overlay on Startup</span>
+                <span className="flat-row-sub">Show FPS, frame time, and VRAM immediately on launch.</span>
+              </div>
+              <label className="switch">
+                <input
+                  type="checkbox"
+                  checked={settings.stats_overlay}
+                  onChange={(e) =>
+                    patch({
+                      stats_overlay: e.target.checked,
+                      overlay_mode: e.target.checked ? "full" : "off",
+                    })
+                  }
+                />
+                <span className="switch-track"><span className="switch-thumb" /></span>
+              </label>
+            </div>
+          )}
+
+          {isV2Build && (
+            <div className="flat-row">
+              <div className="flat-row-main">
+                <span
+                  className="flat-row-title"
+                  style={{ display: "inline-flex", alignItems: "center", gap: 7 }}
+                >
+                  <span>Hide Mouse Cursor on Gamepad</span>
+                  <span className="muted-pill">v2.1.2+</span>
+                </span>
+                <span className="flat-row-sub">
+                  Auto-hides the OS mouse cursor on controller input (MiniXS v2.1.2+ default;
+                  turning off sets <span className="mono">LARP_GAMEPAD_HIDE_CURSOR=0</span>).
+                  {!supportsV212 && (
+                    <>
+                      {" "}
+                      Requires MiniXS <span className="mono">v2.1.2+</span> (not emitted on{" "}
+                      <span className="mono">{activeBuildVersion ?? "current build"}</span>).
+                    </>
+                  )}
+                </span>
+              </div>
+              <label
+                className="switch"
+                title={!supportsV212 ? "Requires MiniXS v2.1.2+" : undefined}
+              >
+                <input
+                  type="checkbox"
+                  disabled={!supportsV212}
+                  checked={gamepadHideCursor}
+                  onChange={(e) => patch({ gamepad_hide_cursor: e.target.checked })}
+                />
+                <span className="switch-track"><span className="switch-thumb" /></span>
+              </label>
+            </div>
+          )}
+
+          {isV2Build && (
+            <div className="flat-row">
+              <div className="flat-row-main">
+                <span className="flat-row-title" style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
+                  <span>Dynamic Weather &amp; Season Fix</span>
+                  <span className="muted-pill">Experimental · v2.1.2+</span>
+                </span>
+                <span className="flat-row-sub">
+                  Opt-in dynamic weather &amp; seasonal schedule fix (no external weatherfix.dll
+                  needed) (<span className="mono">LARP_WEATHER_FIX=1</span>).
+                  {!supportsV212 && (
+                    <>
+                      {" "}
+                      Requires MiniXS <span className="mono">v2.1.2+</span> (not emitted on{" "}
+                      <span className="mono">{activeBuildVersion ?? "current build"}</span>).
+                    </>
+                  )}
+                </span>
+              </div>
+              <label
+                className="switch"
+                title={!supportsV212 ? "Requires MiniXS v2.1.2+" : undefined}
+              >
+                <input
+                  type="checkbox"
+                  disabled={!supportsV212}
+                  checked={Boolean(settings.weather_fix)}
+                  onChange={(e) => patch({ weather_fix: e.target.checked })}
+                />
+                <span className="switch-track"><span className="switch-thumb" /></span>
+              </label>
+            </div>
+          )}
 
           <div className="flat-row">
             <div className="flat-row-main">
@@ -1746,39 +2063,53 @@ export function SettingsView({
             </select>
           </div>
 
-          <div className="flat-row">
-            <div className="flat-row-main">
-              <span className="flat-row-title">Auto-Warm Shaders on New Builds (Recommended)</span>
-              <span className="flat-row-sub">
-                On by default. Runs a one-time shader &amp; used-pipeline warmup whenever you install or update MiniXS so models, terrain, and cutscenes load cleanly (repeat launches on the same build start in ~25s).
-              </span>
+          {isV2Build ? (
+            <div className="flat-row">
+              <div className="flat-row-main">
+                <span className="flat-row-title">Shader &amp; Pipeline Cache</span>
+                <span className="flat-row-sub">
+                  MiniXS v2.1 compiles pipelines automatically on first Play (~5&ndash;15 min once)
+                  and caches them in <span className="mono">%LOCALAPPDATA%\larp\cache</span>.
+                </span>
+              </div>
             </div>
-            <label className="switch">
-              <input
-                type="checkbox"
-                checked={settings.auto_preload_first_run}
-                onChange={(e) => patch({ auto_preload_first_run: e.target.checked })}
-              />
-              <span className="switch-track"><span className="switch-thumb" /></span>
-            </label>
-          </div>
+          ) : (
+            <>
+              <div className="flat-row">
+                <div className="flat-row-main">
+                  <span className="flat-row-title">Auto-Warm Shaders on New Builds (Recommended)</span>
+                  <span className="flat-row-sub">
+                    On by default. Runs a one-time shader &amp; used-pipeline warmup whenever you install or update MiniXS so models, terrain, and cutscenes load cleanly (repeat launches on the same build start in ~25s).
+                  </span>
+                </div>
+                <label className="switch">
+                  <input
+                    type="checkbox"
+                    checked={settings.auto_preload_first_run}
+                    onChange={(e) => patch({ auto_preload_first_run: e.target.checked })}
+                  />
+                  <span className="switch-track"><span className="switch-thumb" /></span>
+                </label>
+              </div>
 
-          <div className="flat-row">
-            <div className="flat-row-main">
-              <span className="flat-row-title">Preload Shaders Before Launch</span>
-              <span className="flat-row-sub">
-                Passes <span className="mono">--preload</span> directly to the runtime on every launch (not needed when Auto-Warm Shaders on New Builds above is enabled).
-              </span>
-            </div>
-            <label className="switch">
-              <input
-                type="checkbox"
-                checked={settings.preload_before_launch}
-                onChange={(e) => patch({ preload_before_launch: e.target.checked })}
-              />
-              <span className="switch-track"><span className="switch-thumb" /></span>
-            </label>
-          </div>
+              <div className="flat-row">
+                <div className="flat-row-main">
+                  <span className="flat-row-title">Preload Shaders Before Launch</span>
+                  <span className="flat-row-sub">
+                    Passes <span className="mono">--preload</span> directly to the runtime on every launch (not needed when Auto-Warm Shaders on New Builds above is enabled).
+                  </span>
+                </div>
+                <label className="switch">
+                  <input
+                    type="checkbox"
+                    checked={settings.preload_before_launch}
+                    onChange={(e) => patch({ preload_before_launch: e.target.checked })}
+                  />
+                  <span className="switch-track"><span className="switch-thumb" /></span>
+                </label>
+              </div>
+            </>
+          )}
 
           <div className="flat-row">
             <div className="flat-row-main">
@@ -2396,25 +2727,47 @@ export function SettingsView({
             </div>
 
             <div className="flat-list">
-              <div className="flat-row">
-                <div className="flat-row-main">
-                  <span className="flat-row-title">Full Offline Preload (Slow, 1–2h)</span>
-                  <span className="flat-row-sub">
-                    Runs exhaustive <span className="mono">MiniXS.exe preload</span> across all
-                    88,000+ pipelines. Only needed for full offline caching — normal Play warmup
-                    uses fast <span className="mono">shaders</span> +{" "}
-                    <span className="mono">warm --used</span> (~4 min).
-                  </span>
+              {isV2Build ? (
+                <div className="flat-row">
+                  <div className="flat-row-main">
+                    <span className="flat-row-title">
+                      Pre-warm Pipelines &amp; Exit (<span className="mono">play --preload</span>)
+                    </span>
+                    <span className="flat-row-sub">
+                      Optional AFK pre-warm: compiles known pipelines using your current settings
+                      and exits automatically without staying in-game.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={fullPreloadDisabled || !onRunPrewarmExit}
+                    onClick={onRunPrewarmExit}
+                  >
+                    Pre-warm Pipelines &amp; Exit (play --preload)
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  className="btn"
-                  disabled={fullPreloadDisabled}
-                  onClick={onRunFullOfflinePreload}
-                >
-                  Full Offline Preload (Slow, 1–2h)
-                </button>
-              </div>
+              ) : (
+                <div className="flat-row">
+                  <div className="flat-row-main">
+                    <span className="flat-row-title">Full Offline Preload (Slow, 1–2h)</span>
+                    <span className="flat-row-sub">
+                      Runs exhaustive <span className="mono">MiniVI.exe preload</span> across all
+                      88,000+ pipelines. Only needed for legacy v1 full offline caching — normal
+                      Play warmup uses fast <span className="mono">shaders</span> +{" "}
+                      <span className="mono">warm --used</span> (~4 min).
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={fullPreloadDisabled}
+                    onClick={onRunFullOfflinePreload}
+                  >
+                    Full Offline Preload (Slow, 1–2h)
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         )}

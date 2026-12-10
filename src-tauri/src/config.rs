@@ -35,6 +35,10 @@ pub struct LaunchSettings {
     /// `%LOCALAPPDATA%\victory\nvidia-sdk\Streamline\bin\x64`).
     #[serde(default = "default_dlss_fg_backend")]
     pub dlss_fg_backend: String,
+    /// Enable MFG Unlocker (`--set LARP_MFG_UNLOCKER=1` + `--set LARP_FG_BACKEND=streamline`)
+    /// so NVIDIA RTX 20/30/40 cards can use Streamline Multi-Frame Generation (2x–4x).
+    #[serde(default)]
+    pub mfg_unlocker: bool,
     /// Passes `--framegen-ready` so frame generation can be toggled in the F1 menu.
     pub frame_gen_ready: bool,
     /// Legacy boolean ray tracing flag kept in sync with `ray_tracing_mode` for backwards
@@ -50,8 +54,25 @@ pub struct LaunchSettings {
     /// Enables HDR10 swapchain output on HDR displays (`LARP_HDR=1`, MiniXS v2.0+).
     #[serde(default)]
     pub hdr: bool,
-    /// Shows the F3 stats overlay on start (`VICTORY_OVERLAY=1`).
+    /// Shows the F3 stats overlay on start (`VICTORY_OVERLAY=1`). Kept in sync with `overlay_mode`
+    /// for backwards compatibility with saved configs and legacy v1 builds.
     pub stats_overlay: bool,
+    /// Performance overlay mode (`""` = infer from `stats_overlay`, `"off"`, `"full"`, or `"mini"`
+    /// -> `LARP_PERF_OVERLAY=1` vs `LARP_PERF_OVERLAY=mini` on MiniXS v2.1.2+).
+    #[serde(default)]
+    pub overlay_mode: String,
+    /// Performance overlay corner (`"tl"`, `"tr"`, `"bl"`, `"br"` ->
+    /// `LARP_PERF_OVERLAY_CORNER=<tr|bl|br>`, omitted when `"tl"` default).
+    #[serde(default = "default_overlay_corner")]
+    pub overlay_corner: String,
+    /// Automatically hide the OS mouse cursor on gamepad/controller input (MiniXS v2.1.2+ default
+    /// `true`; only emits `--set LARP_GAMEPAD_HIDE_CURSOR=0` when explicitly disabled).
+    #[serde(default = "default_true")]
+    pub gamepad_hide_cursor: bool,
+    /// Opt-in experimental dynamic weather & seasonal schedule fix (`--set LARP_WEATHER_FIX=1` on
+    /// MiniXS v2.1.2-rc.2+, replacing external `weatherfix.dll`).
+    #[serde(default)]
+    pub weather_fix: bool,
     /// Max FPS cap (`1000` = uncapped).
     pub fps_limit: u32,
     /// Runs `MiniVI.exe preload` before launching (`--preload`).
@@ -102,6 +123,38 @@ fn default_dlss_fg_backend() -> String {
     "ngx".to_owned()
 }
 
+fn default_overlay_corner() -> String {
+    "tl".to_owned()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+pub fn effective_overlay_mode(settings: &LaunchSettings) -> &'static str {
+    match settings.overlay_mode.trim().to_ascii_lowercase().as_str() {
+        "off" => "off",
+        "full" | "1" | "on" => "full",
+        "mini" => "mini",
+        _ => {
+            if settings.stats_overlay {
+                "full"
+            } else {
+                "off"
+            }
+        }
+    }
+}
+
+pub fn normalize_overlay_corner(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "tr" => "tr",
+        "bl" => "bl",
+        "br" => "br",
+        _ => "tl",
+    }
+}
+
 pub fn normalize_preload_threads(raw: &str) -> &'static str {
     match raw.trim().to_ascii_lowercase().as_str() {
         "low" => "low",
@@ -123,12 +176,17 @@ impl Default for LaunchSettings {
             frame_gen: "off".to_owned(),
             frame_gen_type: "auto".to_owned(),
             dlss_fg_backend: "ngx".to_owned(),
+            mfg_unlocker: false,
             frame_gen_ready: false,
             ray_tracing: false,
             ray_tracing_mode: String::new(),
             fullscreen: false,
             hdr: false,
             stats_overlay: false,
+            overlay_mode: String::new(),
+            overlay_corner: "tl".to_owned(),
+            gamepad_hide_cursor: true,
+            weather_fix: false,
             fps_limit: 1000,
             preload_before_launch: false,
             auto_preload_first_run: true,
@@ -752,6 +810,35 @@ pub fn is_minivi_v2_1_or_newer(version: Option<&str>) -> bool {
     false
 }
 
+/// Returns `true` when `version` is MiniXS `v2.1.2` or newer (including `v2.1.2-rc.*`,
+/// `v2.1.2-test.*`, `v2.1.3+`, `v2.2+`, local/source builds, or `None` when no tag is pinned).
+/// MiniXS v2.1.2+ adds `LARP_PERF_OVERLAY=mini`, `LARP_PERF_OVERLAY_CORNER`,
+/// `LARP_GAMEPAD_HIDE_CURSOR`, and `LARP_WEATHER_FIX`.
+pub fn is_minixs_v2_1_2_or_newer(version: Option<&str>) -> bool {
+    let Some(raw) = version.map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    let lower = raw.to_ascii_lowercase();
+    if lower == "local" || lower == "dev" || lower.starts_with("source") {
+        return true;
+    }
+    let stripped = lower.strip_prefix('v').unwrap_or(&lower);
+    let numeric_head = stripped.split(['-', '+']).next().unwrap_or(stripped);
+    let mut parts = numeric_head.split('.');
+    if let (Some(major_str), Some(minor_str)) = (parts.next(), parts.next()) {
+        if let (Ok(major), Ok(minor)) = (major_str.parse::<u32>(), minor_str.parse::<u32>()) {
+            let patch = parts
+                .next()
+                .and_then(|p| p.parse::<u32>().ok())
+                .unwrap_or(0);
+            if (2..2000).contains(&major) {
+                return (major, minor, patch) >= (2, 1, 2);
+            }
+        }
+    }
+    false
+}
+
 /// Returns `true` if `version` is `v2026.12.03.08` or newer (including `v2.*` or local/source
 /// builds where Hardware RT DXR 1.1 is supported).
 pub fn version_supports_hw_rt(version: &str) -> bool {
@@ -843,6 +930,13 @@ pub fn apply_launch_settings_to_config(cfg: &mut LauncherConfig, mut settings: L
     let mode = effective_ray_tracing_mode(&settings);
     settings.ray_tracing_mode = mode.to_owned();
     settings.ray_tracing = mode != "off";
+    let ov_mode = effective_overlay_mode(&settings);
+    settings.overlay_mode = ov_mode.to_owned();
+    settings.stats_overlay = ov_mode != "off";
+    settings.overlay_corner = normalize_overlay_corner(&settings.overlay_corner).to_owned();
+    if settings.mfg_unlocker {
+        settings.dlss_fg_backend = "streamline".to_owned();
+    }
     cfg.launch_settings = settings.clone();
     cfg.auto_settings_applied = true;
     let active_pid = cfg.active_profile_id.clone();
@@ -2001,20 +2095,49 @@ fn find_child_dir_ci(parent: &Path, target_name: &str) -> Option<PathBuf> {
     None
 }
 
+/// Default MiniXS v2 offline Xbox User ID (XUID) folder under `7952987A/saves/`.
+pub const DEFAULT_V2_SAVE_XUID: &str = "0009000000000001";
+
 fn looks_like_xuid_dir_name(name: &str) -> bool {
     let trimmed = name.trim();
     trimmed.len() == 16 && trimmed.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+fn v2_default_scid_slot_dir(target_saves_slot: &Path) -> PathBuf {
+    target_saves_slot
+        .join(DEFAULT_V2_SAVE_XUID)
+        .join(LEGACY_V1_SAVE_STORAGE_SUBDIR)
+}
+
+fn contains_raw_xgamesave_containers(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let p = entry.path();
+        if !p.is_dir() {
+            return false;
+        }
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| {
+                let lower = n.to_ascii_lowercase();
+                lower.starts_with("sarc") || lower.starts_with("player")
+            })
+    })
+}
+
 /// Normalizes whichever level of a save tree the user picked (`data`, `7952987A`,
-/// `7952987A/saves`, an XUID folder like `0009000000000001`, or legacy `00000000-...`) into
-/// `(effective_src_dir, effective_dst_dir)` so imported saves ALWAYS land cleanly in
-/// `<active_data_dir>/7952987A/saves/` without double-nesting (`saves/saves/...`).
+/// `7952987A/saves`, an XUID folder like `0009000000000001`, legacy `00000000-...`, or a folder
+/// directly containing raw `SARC*` / `Player*` XGameSave containers) into
+/// `(effective_src_dir, effective_dst_dir)` so imported saves ALWAYS land cleanly under
+/// `<active_data_dir>/7952987A/saves/` without double-nesting (`saves/saves/...`) and with the
+/// required `<xuid>/<scid>` hierarchy for MiniXS v2.
 pub fn normalize_import_save_source(
     source_dir: &Path,
     target_saves_slot: &Path,
 ) -> (PathBuf, PathBuf) {
-    // 1. User picked `data` (or a folder containing `7952987A/saves`)
+    // 1. User picked `data` (or a folder containing `7952987A/saves`) -> preserve XUID/SCID tree
     if let Some(title_dir) = find_child_dir_ci(source_dir, "7952987A") {
         if let Some(saves_dir) = find_child_dir_ci(&title_dir, "saves") {
             return (saves_dir, target_saves_slot.to_path_buf());
@@ -2022,7 +2145,7 @@ pub fn normalize_import_save_source(
         return (title_dir, target_saves_slot.to_path_buf());
     }
 
-    // 2. User picked `7952987A` (folder containing `saves` directly)
+    // 2. User picked `7952987A` (folder containing `saves` directly) -> preserve XUID/SCID tree
     let leaf = source_dir
         .file_name()
         .and_then(|n| n.to_str())
@@ -2033,12 +2156,12 @@ pub fn normalize_import_save_source(
         }
     }
 
-    // 3. User picked `7952987A/saves` directly -> copy contents straight into `target_saves_slot`
-    if leaf.eq_ignore_ascii_case("saves") {
+    // 3. User picked `7952987A/saves` directly (with XUID subdirs) -> copy straight into `target_saves_slot`
+    if leaf.eq_ignore_ascii_case("saves") && !contains_raw_xgamesave_containers(source_dir) {
         return (source_dir.to_path_buf(), target_saves_slot.to_path_buf());
     }
 
-    // 4. User picked an XUID directory directly (e.g. `0009000000000001`) -> preserve XUID folder
+    // 4. User picked an XUID directory directly (e.g. `0009000000000001`) -> preserve XUID/SCID
     if looks_like_xuid_dir_name(leaf) {
         return (
             source_dir.to_path_buf(),
@@ -2046,12 +2169,29 @@ pub fn normalize_import_save_source(
         );
     }
 
-    // 5. User picked a parent containing legacy MiniVI v1 `00000000-0000-0000-0000-00007952987a`
-    if let Some(legacy) = find_child_dir_ci(source_dir, LEGACY_V1_SAVE_STORAGE_SUBDIR) {
-        return (legacy, target_saves_slot.to_path_buf());
+    // 5. User picked a legacy v1 folder directly (`00000000-0000-0000-0000-00007952987a`) ->
+    //    place under `7952987A/saves/0009000000000001/00000000-0000-0000-0000-00007952987a/`
+    if leaf.eq_ignore_ascii_case(LEGACY_V1_SAVE_STORAGE_SUBDIR) {
+        return (
+            source_dir.to_path_buf(),
+            v2_default_scid_slot_dir(target_saves_slot),
+        );
     }
 
-    // 6. Fallback: copy directory contents directly into `7952987A/saves`
+    // 6. User picked a parent containing legacy MiniVI v1 `00000000-0000-0000-0000-00007952987a`
+    if let Some(legacy) = find_child_dir_ci(source_dir, LEGACY_V1_SAVE_STORAGE_SUBDIR) {
+        return (legacy, v2_default_scid_slot_dir(target_saves_slot));
+    }
+
+    // 7. User picked a folder directly containing raw `SARC*` / `Player*` XGameSave containers
+    if contains_raw_xgamesave_containers(source_dir) {
+        return (
+            source_dir.to_path_buf(),
+            v2_default_scid_slot_dir(target_saves_slot),
+        );
+    }
+
+    // 8. Fallback: copy directory contents directly into `7952987A/saves`
     (source_dir.to_path_buf(), target_saves_slot.to_path_buf())
 }
 
@@ -2464,13 +2604,19 @@ pub fn build_portwatch_lab_isolated_settings(
     locked.preload_threads = "auto".to_owned();
     locked.frame_gen = "off".to_owned();
     locked.frame_gen_type = "auto".to_owned();
+    locked.dlss_fg_backend = "ngx".to_owned();
+    locked.mfg_unlocker = false;
     locked.frame_gen_ready = false;
     locked.fps_limit = 1000;
     locked.stats_overlay = true;
+    locked.overlay_mode = "full".to_owned();
+    locked.overlay_corner = "tl".to_owned();
+    locked.weather_fix = false;
 
     // Preserve safe non-benchmark UX preferences.
     locked.fullscreen = current.fullscreen;
     locked.mouse_keyboard = current.mouse_keyboard;
+    locked.gamepad_hide_cursor = current.gamepad_hide_cursor;
     locked.gpu_adapter = current.gpu_adapter.clone();
     locked.cache_dir = current.cache_dir.clone();
     locked.data_dir = current.data_dir.clone();
@@ -2527,9 +2673,14 @@ pub fn apply_portwatch_lab_isolation(args: &mut Vec<String>, env: &mut Vec<(Stri
 /// Translates `LaunchSettings` into exact `MiniVI.exe play` CLI arguments.
 /// The frame-generation backend to launch with. MiniXS never substitutes a generator that
 /// was named: `--fg-type dlss` on a card without native DLSS Frame Generation (RTX 20/30)
-/// leaves frame generation off. `auto` takes DLSS where it can generate, else FSR 3.
-pub fn effective_frame_gen_type(requested: &str, gpu_supports_dlss_fg: bool) -> &str {
-    if requested == "dlss" && !gpu_supports_dlss_fg {
+/// leaves frame generation off unless `mfg_unlocker` is enabled. `auto` takes DLSS where it can
+/// generate, else FSR 3.
+pub fn effective_frame_gen_type(
+    requested: &str,
+    gpu_supports_dlss_fg: bool,
+    mfg_unlocker: bool,
+) -> &str {
+    if requested == "dlss" && !gpu_supports_dlss_fg && !mfg_unlocker {
         "auto"
     } else {
         requested
@@ -2556,6 +2707,21 @@ pub fn build_play_args_for_build(
     prefix: &str,
     is_v2_build: bool,
 ) -> Vec<String> {
+    build_play_args_for_build_version(title_exe, settings, prefix, is_v2_build, None)
+}
+
+/// Version-aware variant of [`build_play_args_for_build`] that gates MiniXS `v2.1.2+`-only
+/// environment variables (`LARP_PERF_OVERLAY=mini`, `LARP_PERF_OVERLAY_CORNER`,
+/// `LARP_GAMEPAD_HIDE_CURSOR=0`, `LARP_WEATHER_FIX=1`) so they are omitted when running
+/// `< v2.1.2` builds such as `v2.1.1` or `v2.1.0`.
+pub fn build_play_args_for_build_version(
+    title_exe: &Path,
+    settings: &LaunchSettings,
+    prefix: &str,
+    is_v2_build: bool,
+    build_version: Option<&str>,
+) -> Vec<String> {
+    let supports_v212 = is_v2_build && is_minixs_v2_1_2_or_newer(build_version);
     let mut args = vec![
         "play".to_owned(),
         title_exe.to_string_lossy().into_owned(),
@@ -2665,12 +2831,17 @@ pub fn build_play_args_for_build(
         }
     }
 
+    if is_v2_build && settings.mfg_unlocker {
+        push_larp(&mut args, "MFG_UNLOCKER", "1");
+    }
+
     if is_v2_build
-        && matches!(fg_type, "auto" | "dlss")
-        && settings
-            .dlss_fg_backend
-            .trim()
-            .eq_ignore_ascii_case("streamline")
+        && (settings.mfg_unlocker
+            || (matches!(fg_type, "auto" | "dlss")
+                && settings
+                    .dlss_fg_backend
+                    .trim()
+                    .eq_ignore_ascii_case("streamline")))
     {
         push_larp(&mut args, "FG_BACKEND", "streamline");
     }
@@ -2725,11 +2896,44 @@ pub fn build_play_args_for_build(
         }
     }
 
-    if settings.stats_overlay {
-        push_set(&mut args, "OVERLAY", "1");
-        if is_v2_build {
-            push_larp(&mut args, "PERF_OVERLAY", "1");
+    match effective_overlay_mode(settings) {
+        "full" => {
+            push_set(&mut args, "OVERLAY", "1");
+            if is_v2_build {
+                push_larp(&mut args, "PERF_OVERLAY", "1");
+                if supports_v212 {
+                    let corner = normalize_overlay_corner(&settings.overlay_corner);
+                    if corner != "tl" {
+                        push_larp(&mut args, "PERF_OVERLAY_CORNER", corner);
+                    }
+                }
+            }
         }
+        "mini" => {
+            push_set(&mut args, "OVERLAY", "1");
+            if is_v2_build {
+                push_larp(
+                    &mut args,
+                    "PERF_OVERLAY",
+                    if supports_v212 { "mini" } else { "1" },
+                );
+                if supports_v212 {
+                    let corner = normalize_overlay_corner(&settings.overlay_corner);
+                    if corner != "tl" {
+                        push_larp(&mut args, "PERF_OVERLAY_CORNER", corner);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+
+    if supports_v212 && !settings.gamepad_hide_cursor {
+        push_larp(&mut args, "GAMEPAD_HIDE_CURSOR", "0");
+    }
+
+    if supports_v212 && settings.weather_fix {
+        push_larp(&mut args, "WEATHER_FIX", "1");
     }
 
     if matches!(settings.dred_mode.as_str(), "light" | "full") {
@@ -2977,12 +3181,13 @@ mod tests {
     fn dlss_backend_falls_back_to_auto_without_native_dlss_fg() {
         // RTX 20/30: a named `dlss` generator is never substituted by MiniXS, so frame
         // generation would stay off. `auto` lets it take DLSS where present, else FSR.
-        assert_eq!(effective_frame_gen_type("dlss", false), "auto");
-        assert_eq!(effective_frame_gen_type("dlss", true), "dlss");
-        assert_eq!(effective_frame_gen_type("fsr", false), "fsr");
-        assert_eq!(effective_frame_gen_type("xess", false), "xess");
-        assert_eq!(effective_frame_gen_type("xess", true), "xess");
-        assert_eq!(effective_frame_gen_type("auto", false), "auto");
+        assert_eq!(effective_frame_gen_type("dlss", false, false), "auto");
+        assert_eq!(effective_frame_gen_type("dlss", false, true), "dlss");
+        assert_eq!(effective_frame_gen_type("dlss", true, false), "dlss");
+        assert_eq!(effective_frame_gen_type("fsr", false, false), "fsr");
+        assert_eq!(effective_frame_gen_type("xess", false, false), "xess");
+        assert_eq!(effective_frame_gen_type("xess", true, false), "xess");
+        assert_eq!(effective_frame_gen_type("auto", false, false), "auto");
     }
 
     #[test]
@@ -4204,6 +4409,59 @@ mod tests {
     }
 
     #[test]
+    fn legacy_v1_and_raw_container_import_lands_under_v2_xuid_scid_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let victory_home = dir.path().join("victory");
+        let active_data = victory_home.join("data");
+
+        let expected_scid_root = v2_saves_slot_dir(&active_data)
+            .join(DEFAULT_V2_SAVE_XUID)
+            .join(LEGACY_V1_SAVE_STORAGE_SUBDIR);
+
+        // Case A: parent containing legacy v1 `00000000-0000-0000-0000-00007952987a`
+        let legacy_parent = dir.path().join("legacy-parent");
+        let legacy_scid = legacy_parent.join(LEGACY_V1_SAVE_STORAGE_SUBDIR);
+        let sarc_v1 = legacy_scid.join("SARC_AutoSave_001").join("v1");
+        std::fs::create_dir_all(&sarc_v1).unwrap();
+        std::fs::write(sarc_v1.join("0"), b"legacy-sarc-save").unwrap();
+
+        let (copied_a, _) =
+            import_save_folder(&victory_home, &active_data, &legacy_parent, None).unwrap();
+        assert_eq!(copied_a, 1);
+        assert_eq!(
+            std::fs::read(expected_scid_root.join("SARC_AutoSave_001").join("v1").join("0"))
+                .unwrap(),
+            b"legacy-sarc-save"
+        );
+
+        // Case B: selecting the `00000000-0000-0000-0000-00007952987a` leaf folder directly
+        std::fs::remove_dir_all(&active_data).unwrap();
+        let (copied_b, _) =
+            import_save_folder(&victory_home, &active_data, &legacy_scid, None).unwrap();
+        assert_eq!(copied_b, 1);
+        assert_eq!(
+            std::fs::read(expected_scid_root.join("SARC_AutoSave_001").join("v1").join("0"))
+                .unwrap(),
+            b"legacy-sarc-save"
+        );
+
+        // Case C: raw folder directly containing `Player*` / `SARC*` containers
+        std::fs::remove_dir_all(&active_data).unwrap();
+        let raw_dir = dir.path().join("my-exported-containers");
+        let player_v1 = raw_dir.join("PlayerProfile").join("v2");
+        std::fs::create_dir_all(&player_v1).unwrap();
+        std::fs::write(player_v1.join("0"), b"raw-player-save").unwrap();
+
+        let (copied_c, _) =
+            import_save_folder(&victory_home, &active_data, &raw_dir, None).unwrap();
+        assert_eq!(copied_c, 1);
+        assert_eq!(
+            std::fs::read(expected_scid_root.join("PlayerProfile").join("v2").join("0")).unwrap(),
+            b"raw-player-save"
+        );
+    }
+
+    #[test]
     fn portwatch_lab_profile_switch_preserves_and_restores_custom_settings() {
         let mut cfg = LauncherConfig::default();
         cfg.launch_settings.resolution = "native".to_owned();
@@ -4509,5 +4767,150 @@ mod tests {
         assert!(!args2
             .iter()
             .any(|a| a.starts_with("LARP_KEYBOARD_DRIVING=")));
+    }
+
+    #[test]
+    fn v212_mfg_unlocker_overlay_mode_corner_gamepad_cursor_and_weather_fix() {
+        // 1. MFG Unlocker on RTX 30-series (supports_dlss_fg = false) preserves --fg-type dlss
+        //    and emits --set LARP_MFG_UNLOCKER=1 --set LARP_FG_BACKEND=streamline.
+        let mut s = LaunchSettings::default();
+        s.frame_gen = "2x".to_owned();
+        s.frame_gen_type = effective_frame_gen_type("dlss", false, true).to_owned();
+        s.mfg_unlocker = true;
+        s.dlss_fg_backend = "ngx".to_owned(); // even if stale, mfg_unlocker forces streamline
+        s.overlay_mode = "mini".to_owned();
+        s.overlay_corner = "br".to_owned();
+        s.gamepad_hide_cursor = true; // default: must NOT emit LARP_GAMEPAD_HIDE_CURSOR
+        s.weather_fix = true;
+
+        let args = build_play_args_for_build(
+            Path::new(r"D:\Title\sample_title.exe"),
+            &s,
+            "VICTORY_",
+            true,
+        );
+        assert!(args.windows(2).any(|w| w == ["--fg-type", "dlss"]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_MFG_UNLOCKER=1"]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_FG_BACKEND=streamline"]));
+        assert_eq!(
+            args.iter()
+                .filter(|a| a.as_str() == "LARP_FG_BACKEND=streamline")
+                .count(),
+            1,
+            "must not duplicate LARP_FG_BACKEND=streamline"
+        );
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_PERF_OVERLAY=mini"]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_PERF_OVERLAY_CORNER=br"]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_WEATHER_FIX=1"]));
+        assert!(!args
+            .iter()
+            .any(|a| a.starts_with("LARP_GAMEPAD_HIDE_CURSOR=")));
+
+        // 2. Top-left default corner omits LARP_PERF_OVERLAY_CORNER; gamepad_hide_cursor=false emits =0;
+        //    legacy stats_overlay=true with empty overlay_mode maps cleanly to LARP_PERF_OVERLAY=1.
+        let mut legacy = LaunchSettings::default();
+        legacy.stats_overlay = true;
+        legacy.overlay_mode = String::new();
+        legacy.overlay_corner = "tl".to_owned();
+        legacy.gamepad_hide_cursor = false;
+        legacy.weather_fix = false;
+
+        let legacy_args = build_play_args_for_build(
+            Path::new(r"D:\Title\sample_title.exe"),
+            &legacy,
+            "VICTORY_",
+            true,
+        );
+        assert!(legacy_args
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_PERF_OVERLAY=1"]));
+        assert!(!legacy_args
+            .iter()
+            .any(|a| a.starts_with("LARP_PERF_OVERLAY_CORNER=")));
+        assert!(legacy_args
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_GAMEPAD_HIDE_CURSOR=0"]));
+        assert!(!legacy_args
+            .iter()
+            .any(|a| a.starts_with("LARP_WEATHER_FIX=")));
+    }
+
+    #[test]
+    fn v212_only_env_vars_are_omitted_on_v211_while_mfg_unlocker_remains_enabled() {
+        assert!(!is_minixs_v2_1_2_or_newer(Some("v2.1.0")));
+        assert!(!is_minixs_v2_1_2_or_newer(Some("v2.1.1")));
+        assert!(!is_minixs_v2_1_2_or_newer(Some("v2.1.1-rc.8")));
+        assert!(!is_minixs_v2_1_2_or_newer(Some("v2026.12.06.01")));
+        assert!(is_minixs_v2_1_2_or_newer(Some("v2.1.2-rc.1")));
+        assert!(is_minixs_v2_1_2_or_newer(Some("v2.1.2")));
+        assert!(is_minixs_v2_1_2_or_newer(Some("v2.2.0")));
+        assert!(is_minixs_v2_1_2_or_newer(Some("local")));
+
+        let mut s = LaunchSettings::default();
+        s.mfg_unlocker = true;
+        s.frame_gen = "2x".to_owned();
+        s.frame_gen_type = "dlss".to_owned();
+        s.overlay_mode = "mini".to_owned();
+        s.overlay_corner = "br".to_owned();
+        s.gamepad_hide_cursor = false;
+        s.weather_fix = true;
+
+        // Running MiniXS v2.1.1: MFG Unlocker still works, but all 4 v2.1.2+-only env vars are omitted.
+        let v211_args = build_play_args_for_build_version(
+            Path::new(r"D:\Title\sample_title.exe"),
+            &s,
+            "VICTORY_",
+            true,
+            Some("v2.1.1"),
+        );
+        assert!(v211_args
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_MFG_UNLOCKER=1"]));
+        assert!(v211_args
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_FG_BACKEND=streamline"]));
+        // Overlay falls back to standard full overlay on < v2.1.2 (never emits =mini)
+        assert!(v211_args
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_PERF_OVERLAY=1"]));
+        assert!(!v211_args.iter().any(|a| a == "LARP_PERF_OVERLAY=mini"));
+        assert!(!v211_args
+            .iter()
+            .any(|a| a.starts_with("LARP_PERF_OVERLAY_CORNER=")));
+        assert!(!v211_args
+            .iter()
+            .any(|a| a.starts_with("LARP_GAMEPAD_HIDE_CURSOR=")));
+        assert!(!v211_args.iter().any(|a| a.starts_with("LARP_WEATHER_FIX=")));
+
+        // Running MiniXS v2.1.2-rc.2: all 4 v2.1.2+ env vars are emitted cleanly.
+        let v212_args = build_play_args_for_build_version(
+            Path::new(r"D:\Title\sample_title.exe"),
+            &s,
+            "VICTORY_",
+            true,
+            Some("v2.1.2-rc.2"),
+        );
+        assert!(v212_args
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_PERF_OVERLAY=mini"]));
+        assert!(v212_args
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_PERF_OVERLAY_CORNER=br"]));
+        assert!(v212_args
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_GAMEPAD_HIDE_CURSOR=0"]));
+        assert!(v212_args
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_WEATHER_FIX=1"]));
     }
 }

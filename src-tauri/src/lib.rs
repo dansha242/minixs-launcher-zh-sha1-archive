@@ -27,7 +27,8 @@ use tauri_plugin_opener::OpenerExt;
 use tokio::sync::Mutex;
 
 use crate::config::{
-    apply_launch_settings_to_config, apply_portwatch_lab_isolation, build_play_args_for_build,
+    apply_launch_settings_to_config, apply_portwatch_lab_isolation,
+    build_play_args_for_build_version,
     build_play_env, build_portwatch_lab_isolated_settings, clear_cache_contents_safely,
     config_file_path, create_save_backup as create_save_backup_files, default_cache_dir,
     default_cache_dir_for_version, default_data_dir,
@@ -95,14 +96,14 @@ use crate::telemetry::{
     canonical_perf_log_key, claim_tester_key_remote, classify_exit_status, dispatch_telemetry_ping,
     ensure_telemetry_install_id, extract_crash_diagnostics, extract_lab_run_metadata,
     extract_selected_log_metadata, fetch_my_tester_reports_remote, fetch_online_count,
-    fetch_public_qa_feed_remote, generate_uuid_v4, send_telemetry_ping,
+    fetch_public_qa_feed_remote, generate_uuid_v4, resolve_next_heartbeat_secs,
+    send_telemetry_ping_full,
     should_poll_standalone_online, submit_tester_application_remote, submit_tester_feedback_remote,
     update_tester_name_remote, upload_performance_log_report, verify_tester_key_remote,
     FeedbackLogChoice, PerfLogPromptCandidate, PublicQaFeedResult, SelectedRunMetadata,
     SharePerfLogResult, TelemetryEventKind, TelemetryPreview, TesterApplicationInput,
     TesterApplicationResult, TesterClaimResult, TesterFeedbackInput, TesterFeedbackSubmitResult,
     TesterMyReportsResult, TesterVerifyResult, ONLINE_POLL_INTERVAL_SECS,
-    TELEMETRY_HEARTBEAT_INTERVAL_SECS,
 };
 use crate::updater::{
     check_build_toolchain, check_launcher_update, check_release_install_allowed,
@@ -1045,6 +1046,7 @@ async fn auto_tune_for_pc(state: State<'_, AppState>) -> Result<LauncherConfig, 
     tuned.frame_gen_type = effective_frame_gen_type(
         &tuned.frame_gen_type,
         state.hardware.gpu.supports_dlss_fg,
+        tuned.mfg_unlocker && state.hardware.gpu.vendor == crate::hardware::GpuVendor::Nvidia,
     )
     .to_owned();
     if crate::config::is_minivi_v2_1_or_newer(active_ver.as_deref()) {
@@ -1401,6 +1403,8 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
     cfg.launch_settings.frame_gen_type = effective_frame_gen_type(
         &cfg.launch_settings.frame_gen_type,
         state.hardware.gpu.supports_dlss_fg,
+        cfg.launch_settings.mfg_unlocker
+            && state.hardware.gpu.vendor == crate::hardware::GpuVendor::Nvidia,
     )
     .to_owned();
     let build = cfg
@@ -1491,8 +1495,13 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
     let prefix = effective_env_prefix(&effective_settings, &runtime_home);
 
     let is_v2_build = build_requires_agility_sdk_620(Some(&build.version), Some(&build_exe));
-    let mut play_args =
-        build_play_args_for_build(&title_exe, &effective_settings, prefix, is_v2_build);
+    let mut play_args = build_play_args_for_build_version(
+        &title_exe,
+        &effective_settings,
+        prefix,
+        is_v2_build,
+        Some(&build.version),
+    );
     let mut extra_env = build_play_env(&runtime_home, &effective_settings);
     if is_lab_run {
         apply_portwatch_lab_isolation(&mut play_args, &mut extra_env);
@@ -1678,7 +1687,10 @@ async fn run_helper(
         .to_owned();
 
     #[cfg(not(windows))]
-    if matches!(action.as_str(), "preload" | "full-preload" | "get-fsr") {
+    if matches!(
+        action.as_str(),
+        "preload" | "full-preload" | "prewarm-exit" | "get-fsr"
+    ) {
         ensure_linux_deps(&app, &build_exe).await?;
         if action == "get-fsr" {
             return Ok(());
@@ -1866,6 +1878,39 @@ async fn run_helper(
     }
 
     let (args, phase, label) = match action.as_str() {
+        "prewarm-exit" => {
+            let title_exe = crate::config::resolve_title_executable(
+                cfg.title_dir.as_deref(),
+                cfg.title_exe.as_deref(),
+            )
+            .ok_or_else(|| {
+                "Pick your game folder or game .exe in Setup before pre-warming pipelines."
+                    .to_owned()
+            })?;
+            let is_v2 = is_minivi_v2_version(Some(&build.version));
+            let prefix = effective_env_prefix(&cfg.launch_settings, &runtime_home);
+            let mut prewarm_settings = cfg.launch_settings.clone();
+            prewarm_settings.preload_before_launch = true;
+            prewarm_settings.frame_gen_type = effective_frame_gen_type(
+                &prewarm_settings.frame_gen_type,
+                state.hardware.gpu.supports_dlss_fg,
+                prewarm_settings.mfg_unlocker
+                    && state.hardware.gpu.vendor == crate::hardware::GpuVendor::Nvidia,
+            )
+            .to_owned();
+            let play_args = build_play_args_for_build_version(
+                &title_exe,
+                &prewarm_settings,
+                prefix,
+                is_v2,
+                Some(&build.version),
+            );
+            (
+                play_args,
+                ProcessPhase::Preloading,
+                "Pre-warm Pipelines & Exit (play --preload)".to_owned(),
+            )
+        }
         "full-preload" => {
             let title_dir = cfg
                 .title_dir
@@ -3731,45 +3776,40 @@ pub fn run() {
                 }
             }
 
-            // Fire-and-forget app_open presence/telemetry ping (only if user opted in).
-            // Piggybacks `online` from the POST /ping response when available.
+            // Fire-and-forget app_open presence/telemetry ping followed by the heartbeat loop
+            // (only sends when opted in). Respects optional server-side `next_heartbeat_secs`
+            // (clamped 60..=600s, defaulting to 270s inside the Worker's 360s ONLINE_WINDOW_SECS)
+            // and piggybacks the live `online` count from POST /ping with zero extra GET /online calls.
             let startup_hw_hb = startup_hw.clone();
-            let startup_app_handle = app.handle().clone();
+            let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                if let Some(count) = send_telemetry_ping(
+                let initial_resp = send_telemetry_ping_full(
                     &startup_cfg,
                     &startup_hw,
                     env!("CARGO_PKG_VERSION"),
                     TelemetryEventKind::AppOpen,
                 )
-                .await
-                {
-                    let _ = startup_app_handle.emit("online-count-updated", count);
+                .await;
+                if let Some(count) = initial_resp.as_ref().and_then(|r| r.online) {
+                    let _ = handle.emit("online-count-updated", count);
                 }
-            });
-
-            // Lightweight 4-minute (240s) heartbeat while the launcher is open (only sends when
-            // opted in) — safely inside the Worker's 5-minute (300s) ONLINE NOW window, and
-            // piggybacks the live `online` count from POST /ping with zero extra GET /online calls.
-            let handle = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                let mut ticker = tokio::time::interval(std::time::Duration::from_secs(
-                    TELEMETRY_HEARTBEAT_INTERVAL_SECS,
-                ));
-                ticker.tick().await; // skip immediate tick (covered by AppOpen above)
+                let mut next_sleep_secs =
+                    resolve_next_heartbeat_secs(initial_resp.and_then(|r| r.next_heartbeat_secs));
                 loop {
-                    ticker.tick().await;
+                    tokio::time::sleep(std::time::Duration::from_secs(next_sleep_secs)).await;
                     let cfg_snapshot = handle.state::<AppState>().config.lock().await.clone();
-                    if let Some(count) = send_telemetry_ping(
+                    let resp = send_telemetry_ping_full(
                         &cfg_snapshot,
                         &startup_hw_hb,
                         env!("CARGO_PKG_VERSION"),
                         TelemetryEventKind::Heartbeat,
                     )
-                    .await
-                    {
+                    .await;
+                    if let Some(count) = resp.as_ref().and_then(|r| r.online) {
                         let _ = handle.emit("online-count-updated", count);
                     }
+                    next_sleep_secs =
+                        resolve_next_heartbeat_secs(resp.and_then(|r| r.next_heartbeat_secs));
                 }
             });
 

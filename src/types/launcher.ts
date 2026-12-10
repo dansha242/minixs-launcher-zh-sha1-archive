@@ -53,12 +53,17 @@ export interface LaunchSettings {
   frame_gen: "off" | "auto" | "2x" | "3x" | "4x" | string;
   frame_gen_type: "auto" | "dlss" | "fsr" | "xess" | string;
   dlss_fg_backend?: "ngx" | "streamline" | string;
+  mfg_unlocker?: boolean;
   frame_gen_ready: boolean;
   ray_tracing: boolean;
   ray_tracing_mode?: "off" | "sw" | "hw" | string;
   fullscreen: boolean;
   hdr?: boolean;
   stats_overlay: boolean;
+  overlay_mode?: "off" | "full" | "mini" | string;
+  overlay_corner?: "tl" | "tr" | "bl" | "br" | string;
+  gamepad_hide_cursor?: boolean;
+  weather_fix?: boolean;
   fps_limit: number;
   preload_before_launch: boolean;
   auto_preload_first_run: boolean;
@@ -226,6 +231,8 @@ export interface PreflightReport {
   xess_fg_installed?: boolean;
   xess_fg_expected_dir?: string | null;
   pc_host_upscaler_installed?: boolean;
+  dlss_sdk_installed?: boolean;
+  mfg_unlocker_installed?: boolean;
   items: PreflightItem[];
   mod_proxy_dlls: string[];
 }
