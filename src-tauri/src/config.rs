@@ -460,6 +460,9 @@ pub fn parse_microsoft_game_config_exe(dir: &Path) -> Option<String> {
     }
 }
 
+/// Expected primary Xbox/GDK title executable filename.
+pub const EXPECTED_TITLE_EXE_NAME: &str = "game_scarlett_master.exe";
+
 /// Returns `true` if `file_name` is a MiniXS / MiniVI runtime or launcher executable that must
 /// not be selected as a game executable.
 pub fn is_minivi_or_launcher_exe_name(file_name: &str) -> bool {
@@ -471,17 +474,24 @@ pub fn is_minivi_or_launcher_exe_name(file_name: &str) -> bool {
         || lower.starts_with("minivi-launcher")
 }
 
-/// Returns `true` if `file_name` is MiniVI, the launcher, or a setup/installer executable that
-/// must never be selected as the Xbox/GDK game executable.
-pub fn is_disallowed_game_exe_name(file_name: &str) -> bool {
+/// Returns `true` if `file_name` is an unrelated launcher (e.g. `AmericasLauncher.exe`),
+/// installer, updater, redistributable, crash handler, or unsupported beta/bankrelease build
+/// that must never be silently accepted as the Xbox/GDK game executable.
+pub fn is_unrelated_game_exe_name(file_name: &str) -> bool {
     let lower = file_name.trim().to_ascii_lowercase();
-    is_minivi_or_launcher_exe_name(&lower)
-        || (lower.ends_with(".exe") && (lower.contains("setup") || lower.contains("installer")))
-}
-
-fn is_ignored_title_candidate_name(file_name: &str) -> bool {
-    let lower = file_name.trim().to_ascii_lowercase();
-    is_disallowed_game_exe_name(&lower)
+    if !lower.ends_with(".exe") {
+        return false;
+    }
+    lower.contains("launcher")
+        || lower.contains("setup")
+        || lower.contains("installer")
+        || lower.contains("updater")
+        || lower.contains("bootstrapper")
+        || lower.contains("bankrelease")
+        || lower.ends_with("_beta.exe")
+        || lower.ends_with("-beta.exe")
+        || lower == "beta.exe"
+        || lower.contains("game_scarlett_beta")
         || lower.starts_with("unins")
         || lower == "uninstall.exe"
         || lower.starts_with("vc_redist")
@@ -489,6 +499,17 @@ fn is_ignored_title_candidate_name(file_name: &str) -> bool {
         || lower.starts_with("dxsetup")
         || lower.starts_with("crashhandler")
         || lower.starts_with("crashreporter")
+}
+
+/// Returns `true` if `file_name` is MiniXS/MiniVI, a launcher (including `AmericasLauncher.exe`),
+/// a setup/installer, or an unsupported beta/bankrelease executable that must never be selected
+/// as the Xbox/GDK game executable.
+pub fn is_disallowed_game_exe_name(file_name: &str) -> bool {
+    is_minivi_or_launcher_exe_name(file_name) || is_unrelated_game_exe_name(file_name)
+}
+
+fn is_ignored_title_candidate_name(file_name: &str) -> bool {
+    is_disallowed_game_exe_name(file_name)
 }
 
 /// Returns `true` if `dir` contains a `MicrosoftGame.config` manifest (case-insensitive).
@@ -514,7 +535,8 @@ pub fn has_microsoft_game_config(dir: &Path) -> bool {
 }
 
 /// Validates a user-selected game executable before saving it as `title_exe`.
-/// Rejects MiniVI, the launcher, and `*setup*.exe` / `*installer*.exe` executables.
+/// Rejects MiniXS/MiniVI, unrelated launchers (e.g. `AmericasLauncher.exe`), beta/bankrelease
+/// variants, and `*setup*.exe` / `*installer*.exe` executables.
 pub fn validate_game_exe_path(exe_path: &Path) -> Result<(), String> {
     if !exe_path.is_file() {
         return Err("Selected executable file does not exist.".to_owned());
@@ -523,18 +545,27 @@ pub fn validate_game_exe_path(exe_path: &Path) -> Result<(), String> {
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or_default();
-    if is_disallowed_game_exe_name(file_name) {
+    let lower = file_name.trim().to_ascii_lowercase();
+    if is_minivi_or_launcher_exe_name(file_name)
+        || (lower.ends_with(".exe") && (lower.contains("setup") || lower.contains("installer")))
+    {
         return Err(
-            "That's MiniXS or the launcher, not a game executable. Please select your Xbox/GDK game folder (containing MicrosoftGame.config) or game .exe instead — MiniXS itself is managed automatically on the Play screen."
+            "That's MiniXS or the launcher, not a game executable. Please select your Xbox/GDK game folder (containing game_scarlett_master.exe and MicrosoftGame.config) or game_scarlett_master.exe directly — MiniXS itself is managed automatically on the Play screen."
                 .to_owned(),
         );
+    }
+    if is_unrelated_game_exe_name(file_name) {
+        return Err(format!(
+            "{file_name} is an unrelated launcher or unsupported build — not game_scarlett_master.exe. Please select a clean, unmodified game_scarlett_master.exe (and MicrosoftGame.config), not AmericasLauncher.exe, beta, or bankrelease."
+        ));
     }
     Ok(())
 }
 
 /// Validates a user-selected game folder before saving it as `title_dir`.
-/// Rejects folders that have no `MicrosoftGame.config` and no valid GDK game `.exe` when they
-/// instead look like a MiniVI build, launcher, or source repository folder.
+/// Accepts folders containing `MicrosoftGame.config` or a valid Xbox/GDK game executable
+/// (including `game_scarlett_master.exe` up to 2 subfolder levels deep), and returns a clear
+/// error naming `game_scarlett_master.exe` otherwise.
 pub fn validate_game_dir_path(dir: &Path) -> Result<(), String> {
     if !dir.is_dir() {
         return Err("Selected folder does not exist.".to_owned());
@@ -546,15 +577,17 @@ pub fn validate_game_dir_path(dir: &Path) -> Result<(), String> {
     let mut has_minivi_exe = false;
     let mut has_launcher_exe = false;
     let mut has_source_marker = false;
+    let mut first_unrelated_exe: Option<String> = None;
 
     if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
             if !entry.path().is_file() {
                 continue;
             }
-            let Some(name) = entry.file_name().to_str().map(|s| s.to_ascii_lowercase()) else {
+            let Some(orig_name) = entry.file_name().to_str().map(str::to_owned) else {
                 continue;
             };
+            let name = orig_name.to_ascii_lowercase();
             if name == "minixs.exe" || name == "minivi.exe" || name == "victory.exe" {
                 has_minivi_exe = true;
             } else if (name.starts_with("minixs-launcher") || name.starts_with("minivi-launcher"))
@@ -563,6 +596,8 @@ pub fn validate_game_dir_path(dir: &Path) -> Result<(), String> {
                 has_launcher_exe = true;
             } else if name == "cargo.toml" || name == "package.json" {
                 has_source_marker = true;
+            } else if is_unrelated_game_exe_name(&orig_name) && first_unrelated_exe.is_none() {
+                first_unrelated_exe = Some(orig_name);
             }
         }
     }
@@ -578,11 +613,20 @@ pub fn validate_game_dir_path(dir: &Path) -> Result<(), String> {
             "a MiniXS build folder (contains MiniXS.exe/MiniVI.exe)"
         };
         return Err(format!(
-            "That looks like {folder_kind}, not your Xbox/GDK game folder. Please select the folder containing your game files (with MicrosoftGame.config) — MiniXS builds are downloaded and managed automatically on the Play screen."
+            "That looks like {folder_kind}, not your Xbox/GDK game folder. Please select the folder containing game_scarlett_master.exe and MicrosoftGame.config — MiniXS builds are downloaded and managed automatically on the Play screen."
         ));
     }
 
-    Ok(())
+    if let Some(unrelated) = first_unrelated_exe {
+        return Err(format!(
+            "Found unrelated executable ({unrelated}), not game_scarlett_master.exe. Please select the folder containing a clean, unmodified game_scarlett_master.exe and MicrosoftGame.config (or click Pick Game .exe... in Setup)."
+        ));
+    }
+
+    Err(
+        "Could not find game_scarlett_master.exe in this folder (or up to 2 subfolders deep). Please select the Xbox/GDK game folder containing game_scarlett_master.exe and MicrosoftGame.config, or click Pick Game .exe... in Setup."
+            .to_owned(),
+    )
 }
 
 /// Read-only sanity check that the game folder beside `exe_path` preserves its required subfolder
@@ -637,18 +681,145 @@ pub fn validate_game_dir_structure(exe_path: &Path) -> Result<(), String> {
     )
 }
 
-/// Detects the title executable generically inside `dir`:
-/// 1) Checks `MicrosoftGame.config` (`<Executable Name="..."/>`) if present.
-/// 2) Falls back to any non-MiniVI / non-launcher `.exe` in `dir` (preferring the largest `.exe`).
+fn find_exact_file_ci(dir: &Path, target_name_lower: &str) -> Option<PathBuf> {
+    let direct = dir.join(target_name_lower);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .find_map(|entry| {
+            let p = entry.path();
+            if p.is_file()
+                && entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(target_name_lower))
+            {
+                Some(p)
+            } else {
+                None
+            }
+        })
+}
+
+fn should_skip_title_scan_subdir(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    lower.is_empty()
+        || lower.starts_with('.')
+        || lower.starts_with('$')
+        || matches!(
+            lower.as_str(),
+            "node_modules"
+                | "target"
+                | "cache"
+                | "logs"
+                | "mods"
+                | "saves"
+                | "screenshots"
+                | "d3d12"
+                | "victory"
+                | "larp"
+                | "windows"
+                | "programdata"
+                | "system volume information"
+        )
+}
+
+/// Scans `dir`'s subdirectories up to `max_depth` levels deep (breadth-first) for
+/// `game_scarlett_master.exe` (first priority) or a `MicrosoftGame.config`-declared executable.
+fn scan_subfolders_for_title_exe(dir: &Path, max_depth: usize) -> Option<PathBuf> {
+    let mut frontier: Vec<PathBuf> = vec![dir.to_path_buf()];
+    let mut manifest_fallback: Option<PathBuf> = None;
+
+    for _depth in 1..=max_depth {
+        let mut next_frontier: Vec<PathBuf> = Vec::new();
+        let mut exact_matches: Vec<PathBuf> = Vec::new();
+
+        for parent in &frontier {
+            let Ok(entries) = std::fs::read_dir(parent) else {
+                continue;
+            };
+            let mut subdirs: Vec<PathBuf> = Vec::new();
+            for entry in entries.flatten() {
+                let Ok(ft) = entry.file_type() else {
+                    continue;
+                };
+                if !ft.is_dir() || ft.is_symlink() {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if should_skip_title_scan_subdir(&name) {
+                    continue;
+                }
+                subdirs.push(entry.path());
+            }
+            subdirs.sort();
+
+            for sub in subdirs {
+                if let Some(exact) = find_exact_file_ci(&sub, EXPECTED_TITLE_EXE_NAME) {
+                    exact_matches.push(exact);
+                } else if manifest_fallback.is_none() {
+                    if let Some(rel_name) = parse_microsoft_game_config_exe(&sub) {
+                        let candidate = sub.join(&rel_name);
+                        let valid_name = candidate
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| !is_disallowed_game_exe_name(n));
+                        if candidate.is_file() && valid_name {
+                            manifest_fallback = Some(candidate);
+                        }
+                    }
+                }
+                next_frontier.push(sub);
+            }
+        }
+
+        if !exact_matches.is_empty() {
+            // Prefer a match that has `data\` or `MicrosoftGame.config` right beside it.
+            if let Some(best) = exact_matches.iter().find(|p| {
+                p.parent()
+                    .is_some_and(|par| par.join("data").is_dir() || has_microsoft_game_config(par))
+            }) {
+                return Some(best.clone());
+            }
+            return exact_matches.into_iter().next();
+        }
+        frontier = next_frontier;
+        if frontier.is_empty() {
+            break;
+        }
+    }
+
+    manifest_fallback
+}
+
+/// Detects the title executable inside `dir`:
+/// 1) Exact `game_scarlett_master.exe` at depth 0.
+/// 2) `MicrosoftGame.config` (`<Executable Name="..."/>`) at depth 0 (when not a disallowed launcher/setup).
+/// 3) Automatic subfolder scan up to 2 levels deep for `game_scarlett_master.exe` (or `MicrosoftGame.config`).
+/// 4) Depth-0 fallback to the largest non-disallowed `.exe` (never accepting unrelated launchers like `AmericasLauncher.exe`).
 pub fn detect_title_executable(dir: &Path) -> Option<PathBuf> {
     if !dir.is_dir() {
         return None;
     }
+    if let Some(exact) = find_exact_file_ci(dir, EXPECTED_TITLE_EXE_NAME) {
+        return Some(exact);
+    }
     if let Some(rel_name) = parse_microsoft_game_config_exe(dir) {
         let candidate = dir.join(&rel_name);
-        if candidate.is_file() {
+        let valid_name = candidate
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| !is_disallowed_game_exe_name(n));
+        if candidate.is_file() && valid_name {
             return Some(candidate);
         }
+    }
+
+    if let Some(nested) = scan_subfolders_for_title_exe(dir, 2) {
+        return Some(nested);
     }
 
     let entries = std::fs::read_dir(dir).ok()?;
@@ -4912,5 +5083,51 @@ mod tests {
         assert!(v212_args
             .windows(2)
             .any(|w| w == ["--set", "LARP_WEATHER_FIX=1"]));
+    }
+
+    #[test]
+    fn rejects_unrelated_launcher_exe_and_scans_two_subfolder_levels_for_game_scarlett_master() {
+        // 1. Folder containing only AmericasLauncher.exe MUST be rejected and name game_scarlett_master.exe
+        let wrong_dir = tempfile::tempdir().unwrap();
+        let wrong_exe = wrong_dir.path().join("AmericasLauncher.exe");
+        std::fs::write(&wrong_exe, vec![0u8; 4096]).unwrap();
+        assert!(detect_title_executable(wrong_dir.path()).is_none());
+        let dir_err = validate_game_dir_path(wrong_dir.path()).unwrap_err();
+        assert!(
+            dir_err.contains("AmericasLauncher.exe") && dir_err.contains("game_scarlett_master.exe"),
+            "unexpected dir_err: {dir_err}"
+        );
+        let exe_err = validate_game_exe_path(&wrong_exe).unwrap_err();
+        assert!(
+            exe_err.contains("AmericasLauncher.exe") && exe_err.contains("game_scarlett_master.exe"),
+            "unexpected exe_err: {exe_err}"
+        );
+
+        // 2. Empty folder also rejects with clear message naming game_scarlett_master.exe
+        let empty_dir = tempfile::tempdir().unwrap();
+        let empty_err = validate_game_dir_path(empty_dir.path()).unwrap_err();
+        assert!(
+            empty_err.contains("game_scarlett_master.exe"),
+            "unexpected empty_err: {empty_err}"
+        );
+
+        // 3. Parent folder with AmericasLauncher.exe at root and game_scarlett_master.exe 2 levels deep
+        let parent = tempfile::tempdir().unwrap();
+        std::fs::write(parent.path().join("AmericasLauncher.exe"), vec![0u8; 8192]).unwrap();
+        let nested_game_root = parent.path().join("Package").join("Content");
+        std::fs::create_dir_all(nested_game_root.join("data")).unwrap();
+        let nested_exe = nested_game_root.join("game_scarlett_master.exe");
+        std::fs::write(&nested_exe, b"MZ-real-title").unwrap();
+
+        assert_eq!(detect_title_executable(parent.path()), Some(nested_exe.clone()));
+        assert!(validate_game_dir_path(parent.path()).is_ok());
+        assert!(validate_game_dir_structure(&nested_exe).is_ok());
+
+        // 4. Depth 3 is beyond the 2-level scan limit and must not blindly scan deep trees
+        let too_deep = tempfile::tempdir().unwrap();
+        let d3 = too_deep.path().join("L1").join("L2").join("L3");
+        std::fs::create_dir_all(&d3).unwrap();
+        std::fs::write(d3.join("game_scarlett_master.exe"), b"MZ-deep").unwrap();
+        assert!(detect_title_executable(too_deep.path()).is_none());
     }
 }

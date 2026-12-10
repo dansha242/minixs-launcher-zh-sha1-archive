@@ -161,11 +161,12 @@ export function SetupView({
           </button>
         </div>
         <span className="flat-row-sub">
-          Select the root folder containing your Xbox/GDK game files (with{" "}
+          Select the folder containing a clean, unmodified{" "}
+          <span className="mono">game_scarlett_master.exe</span> (with{" "}
           <span className="mono">MicrosoftGame.config</span> and its intact{" "}
-          <span className="mono">data\</span> subfolder) &mdash; NOT{" "}
-          <span className="mono">MiniXS.exe</span> or this launcher. MiniXS builds are downloaded
-          and managed automatically on the Play screen.
+          <span className="mono">data\</span> subfolder) &mdash; picking a parent folder automatically
+          scans up to 2 subfolders deep. Do NOT pick <span className="mono">AmericasLauncher.exe</span>,{" "}
+          <span className="mono">MiniXS.exe</span>, or this launcher.
         </span>
         {titleDirCorrupt && titleDirItem && (
           <div className="game-folder-error" role="alert">

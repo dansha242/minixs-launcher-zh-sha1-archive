@@ -294,17 +294,104 @@ fn rule_priority(code: &str) -> u16 {
     match code {
         "MXS-101" => 10,
         "MXS-103" => 15,
+        "MXS-104" => 18,
         "MXS-102" => 20,
         "MXS-201" => 30,
         "MXS-202" => 40,
         "MXS-203" => 50,
+        "MXS-303" => 55,
         "MXS-301" => 60,
         "MXS-302" => 70,
         "MXS-401" => 80,
         "MXS-402" => 90,
+        "MXS-502" => 92,
         "MXS-501" => 100,
         _ => 95, // Unknown future [MXS-XXX] tag beats generic MXS-501 fallback
     }
+}
+
+/// Returns `true` for launcher wrapper / banner lines that should never be reported as the
+/// game's actual failure reason in fallback diagnostics.
+fn is_launcher_wrapper_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.starts_with("[launcher]")
+        || lower.starts_with("=== ")
+        || lower.starts_with("--- ")
+        || (lower.contains("exited with code") && lower.contains("[launcher]"))
+}
+
+/// Extracts real error / cause / panic lines from `log_text`, skipping `[launcher]` wrapper lines.
+/// Falls back to the last non-`[launcher]` log line only if no explicit error markers exist.
+fn extract_fallback_error_lines(log_text: &str, exit_code: i32) -> Vec<String> {
+    let lines: Vec<&str> = log_text.lines().collect();
+    let mut selected: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let raw = lines[i];
+        let trimmed = raw.trim();
+        if is_launcher_wrapper_line(trimmed) {
+            i += 1;
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        let is_error_line = lower.starts_with("error:")
+            || lower.contains(" error:")
+            || lower.contains("[error]")
+            || lower.starts_with("error ")
+            || lower.starts_with("caused by:")
+            || lower.contains("caused by:")
+            || lower.contains("panicked at")
+            || lower.contains("panic:")
+            || lower.contains("fatal error")
+            || lower.contains("[fatal]");
+        if is_error_line {
+            push_evidence(&mut selected, trimmed);
+            // If this is an anyhow `Caused by:` header, also include the immediately following
+            // indented detail line(s) so the real cause is never lost.
+            if lower.starts_with("caused by:") || lower.ends_with("caused by:") {
+                let mut j = i + 1;
+                while j < lines.len() && j <= i + 3 {
+                    let next = lines[j];
+                    let next_trim = next.trim();
+                    if is_launcher_wrapper_line(next_trim) {
+                        break;
+                    }
+                    if next.starts_with(' ') || next.starts_with('\t') {
+                        push_evidence(&mut selected, next_trim);
+                        j += 1;
+                    } else {
+                        break;
+                    }
+                }
+                i = j;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    if !selected.is_empty() {
+        // Keep the most recent up to 5 error/cause lines in chronological order.
+        if selected.len() > 5 {
+            selected = selected.split_off(selected.len() - 5);
+        }
+        return selected;
+    }
+
+    if let Some(last_real) = lines
+        .iter()
+        .rev()
+        .map(|l| l.trim())
+        .find(|l| !is_launcher_wrapper_line(l))
+    {
+        return vec![format!("Last log line before exit ({exit_code}): {last_real}")];
+    }
+
+    vec![format!("MiniXS exited unexpectedly with code {exit_code}.")]
 }
 
 /// Core priority-ordered diagnostic analyzer.
@@ -361,7 +448,7 @@ pub fn diagnose_log_content(
     if exit_code == Some(-1073741515) {
         add_match(
             &mut matches,
-            "MXS-301",
+            "MXS-104",
             "error",
             Some("Process exited with Windows code -1073741515 (0xC0000135 STATUS_DLL_NOT_FOUND)."),
         );
@@ -460,11 +547,41 @@ pub fn diagnose_log_content(
             add_match(&mut matches, "MXS-203", "error", Some(line));
         }
 
-        // MXS-301: Missing DLL / Antivirus Quarantine
-        if lower.contains("0xc0000135")
+        // MXS-104: Antivirus / Windows Permissions / Missing System DLL
+        if lower.contains("os error 5")
+            || lower.contains("access is denied")
+            || lower.contains("os error 225")
+            || lower.contains("contains a virus or potentially unwanted software")
+            || lower.contains("0xc0000135")
             || lower.contains("-1073741515")
             || lower.contains("status_dll_not_found")
-            || lower.contains("the code execution cannot proceed because")
+        {
+            add_match(&mut matches, "MXS-104", "error", Some(line));
+        }
+
+        // MXS-303: Wrong, Modified, or Corrupted Game Executable
+        let mentions_title_exe_target = lower.contains(".exe")
+            || lower.contains("game_scarlett")
+            || lower.contains("title")
+            || lower.contains("executable")
+            || lower.contains("pe image")
+            || lower.contains("americaslauncher");
+        if lower.contains("no table of the pieces' functions for this build")
+            || (lower.contains("no table of the pieces") && lower.contains("for this build"))
+            || lower.contains("not a valid pe")
+            || lower.contains("invalid pe")
+            || (mentions_title_exe_target
+                && !lower.contains("os error 1455")
+                && !lower.contains("failed to map buffer")
+                && (lower.contains("cannot open")
+                    || lower.contains("failed to open")
+                    || lower.contains("failed to map")))
+        {
+            add_match(&mut matches, "MXS-303", "error", Some(line));
+        }
+
+        // MXS-301: Missing D3D12 / Runtime DLL
+        if lower.contains("the code execution cannot proceed because")
             || (lower.contains("d3d12core.dll")
                 && (lower.contains("not found") || lower.contains("missing") || lower.contains("0x887e0003")))
         {
@@ -525,6 +642,23 @@ pub fn diagnose_log_content(
             add_match(&mut matches, "MXS-402", "error", Some(line));
         }
 
+        // MXS-502: In-Game Title Access Violation (`larp-image-*.dll+0x` or 0xC0000005 inside title image)
+        let is_larp_image_fault = lower.contains("larp-image-")
+            && (lower.contains(".dll+0x")
+                || lower.contains("0xc0000005")
+                || lower.contains("access violation")
+                || lower.contains("exception"));
+        let is_title_image_av = !has_driver_dll
+            && (lower.contains("0xc0000005") || lower.contains("access violation"))
+            && (lower.contains("larp-image")
+                || lower.contains("title image")
+                || lower.contains("game_scarlett")
+                || lower.contains("guest image")
+                || lower.contains("in-game"));
+        if is_larp_image_fault || is_title_image_av {
+            add_match(&mut matches, "MXS-502", "error", Some(line));
+        }
+
         // MXS-501: Rust panic / generic internal crash
         if lower.contains("panicked at")
             || lower.contains("fatal error:")
@@ -571,14 +705,9 @@ pub fn diagnose_log_content(
     // Fallback MXS-501 if process exited abnormally with no specific match
     if matches.is_empty() && abnormal_exit {
         let code_val = exit_code.unwrap_or(-1);
-        let fallback_line = log_text
-            .lines()
-            .rev()
-            .map(str::trim)
-            .find(|l| !l.is_empty())
-            .map(|l| format!("Last log line before exit ({code_val}): {l}"))
-            .unwrap_or_else(|| format!("MiniXS exited unexpectedly with code {code_val}."));
-        add_match(&mut matches, "MXS-501", "error", Some(&fallback_line));
+        for line in extract_fallback_error_lines(log_text, code_val) {
+            add_match(&mut matches, "MXS-501", "error", Some(&line));
+        }
     }
 
     matches.sort_by_key(|m| m.priority);
@@ -714,6 +843,23 @@ fn build_report_for_code(
                 "send_report".to_owned(),
             ],
         ),
+        "MXS-104" => (
+            "Antivirus / Windows Permissions / Missing System DLL",
+            "Windows blocked access to a file, antivirus/Defender intervened, or a required system DLL could not be loaded (os error 5 / os error 225 / 0xC0000135)."
+                .to_owned(),
+            vec![
+                "Windows Security (Defender) or third-party antivirus blocked or quarantined MiniXS.exe or a runtime DLL (os error 225 / 0xC0000135).".to_owned(),
+                "Windows file permissions or Controlled Folder Access denied read/write access (os error 5: Access is denied).".to_owned(),
+                "Visual C++ 2015–2022 Redistributable (x64) or D3D12 Agility SDK 1.620+ is missing.".to_owned(),
+            ],
+            vec![
+                "Open Windows Security -> Protection History and restore any blocked or quarantined MiniXS / DLL files.".to_owned(),
+                "Add a folder exclusion in Windows Security (Virus & threat protection -> Exclusions) for your MiniXS builds folder and game folder.".to_owned(),
+                "If you hit Access is denied (os error 5), make sure your game folder is not inside a restricted system directory and check Controlled Folder Access.".to_owned(),
+                "Open Setup & Health to install/repair D3D12 Agility SDK and verify Visual C++ 2015–2022 Redistributable (x64) is installed.".to_owned(),
+            ],
+            vec!["open_setup".to_owned(), "send_report".to_owned()],
+        ),
         "MXS-201" => (
             "Out of Video Memory (VRAM)",
             format!(
@@ -801,6 +947,21 @@ fn build_report_for_code(
             ],
             vec!["open_setup".to_owned(), "send_report".to_owned()],
         ),
+        "MXS-303" => (
+            "Wrong, Modified, or Corrupted Game Executable",
+            "MiniXS rejected or could not load the selected game executable. Make sure you selected a clean, unmodified game_scarlett_master.exe rather than AmericasLauncher.exe, a beta/bankrelease build, or a parent folder."
+                .to_owned(),
+            vec![
+                "Selected an unrelated executable (such as AmericasLauncher.exe), a beta/bankrelease executable, or a parent folder instead of game_scarlett_master.exe.".to_owned(),
+                "The game executable is modified, incomplete, or not a valid clean Xbox/GDK PE image.".to_owned(),
+            ],
+            vec![
+                "Open Setup & Health -> Browse Game Folder... (or Pick Game .exe...) and select a clean, unmodified game_scarlett_master.exe.".to_owned(),
+                "Do not pick AmericasLauncher.exe, beta, bankrelease, or a parent folder without game_scarlett_master.exe.".to_owned(),
+                "If you already selected game_scarlett_master.exe, re-verify your game files for corruption or incomplete extraction.".to_owned(),
+            ],
+            vec!["open_setup".to_owned(), "send_report".to_owned()],
+        ),
         "MXS-302" => {
             let is_unsupported_xess = evidence_lines.iter().any(|l| {
                 let low = l.to_ascii_lowercase();
@@ -868,25 +1029,63 @@ fn build_report_for_code(
             ],
             vec!["open_setup".to_owned()],
         ),
-        "MXS-501" => (
-            "MiniXS Internal Crash",
-            format!(
-                "MiniXS exited unexpectedly{} without matching a known hardware/system error code.",
-                exit_code
-                    .map(|c| format!(" (exit code {c})"))
-                    .unwrap_or_default()
-            ),
+        "MXS-502" => (
+            "In-Game Title Access Violation",
+            "The game title hit an access violation (0xC0000005) while running inside the translated title image (larp-image-*.dll) — this is an in-game runtime crash rather than a startup or launcher failure."
+                .to_owned(),
             vec![
-                "Unhandled internal panic or bug in this MiniXS build.".to_owned(),
-                "Incompatible mod (.dll / .asi) in mods\\ or custom environment variable override.".to_owned(),
+                "An in-game translation edge case or corrupted game asset triggered a memory fault inside the title image.".to_owned(),
+                "An incompatible or outdated mod (.dll / .asi) in mods\\ destabilized game memory.".to_owned(),
+                "System instability (RAM overclock/XMP, CPU undervolt, or GPU OC) caused a memory fault during gameplay.".to_owned(),
             ],
             vec![
-                "If you have mods installed, try disabling them in the Mods tab to test vanilla behavior.".to_owned(),
-                "Click Send Log Report (or Copy Doctor Summary) to share the sanitized crash details in #help-and-bugs.".to_owned(),
-                "Check Play -> Updates & Builds for a newer MiniXS build.".to_owned(),
+                "If you have mods enabled, disable them in the Mods tab to check if the crash happens vanilla.".to_owned(),
+                "Click Send Log Report (or Copy Doctor Summary) so the faulting address (larp-image-*.dll+0x...) can be investigated in #help-and-bugs.".to_owned(),
+                "Check Play -> Updates & Builds for a newer MiniXS release, and verify your game files if it crashes in the same spot.".to_owned(),
             ],
-            vec!["send_report".to_owned(), "open_cache_folder".to_owned()],
+            vec!["send_report".to_owned(), "open_setup".to_owned()],
         ),
+        "MXS-501" => {
+            let is_rust_panic = evidence_lines
+                .iter()
+                .any(|l| l.to_ascii_lowercase().contains("panicked at"));
+            let code_suffix = exit_code
+                .map(|c| format!(" (exit code {c})"))
+                .unwrap_or_default();
+            if is_rust_panic {
+                (
+                    "MiniXS Internal Crash",
+                    format!("MiniXS hit an internal panic{code_suffix}."),
+                    vec![
+                        "Unhandled internal panic or bug in this MiniXS build.".to_owned(),
+                        "Incompatible mod (.dll / .asi) in mods\\ or custom environment variable override.".to_owned(),
+                    ],
+                    vec![
+                        "If you have mods installed, try disabling them in the Mods tab to test vanilla behavior.".to_owned(),
+                        "Click Send Log Report (or Copy Doctor Summary) to share the sanitized crash details in #help-and-bugs.".to_owned(),
+                        "Check Play -> Updates & Builds for a newer MiniXS build.".to_owned(),
+                    ],
+                    vec!["send_report".to_owned(), "open_cache_folder".to_owned()],
+                )
+            } else {
+                (
+                    "Unrecognized Exit (Needs Review)",
+                    format!(
+                        "MiniXS exited unexpectedly{code_suffix} without matching a known diagnostic rule. Check the extracted error line above or send a sanitized report for review."
+                    ),
+                    vec![
+                        "An unrecognized startup/runtime error occurred before a known signature was logged.".to_owned(),
+                        "Incompatible mod (.dll / .asi) in mods\\ or custom environment variable override.".to_owned(),
+                    ],
+                    vec![
+                        "Review the Detected Error line at the top of this window for the exact reason MiniXS stopped.".to_owned(),
+                        "If you have mods installed, try disabling them in the Mods tab to test vanilla behavior.".to_owned(),
+                        "Click Send Log Report (or Copy Doctor Summary) to share the sanitized details in #help-and-bugs.".to_owned(),
+                    ],
+                    vec!["send_report".to_owned(), "open_cache_folder".to_owned()],
+                )
+            }
+        }
         other => (
             "Diagnostic Code Reported by MiniXS",
             format!(
@@ -1203,43 +1402,178 @@ mod tests {
     }
 
     #[test]
-    fn diagnoses_mxs_301_missing_dll_from_exit_code_even_with_empty_log() {
-        let report = diagnose_log_content(
+    fn diagnoses_mxs_104_antivirus_permissions_and_missing_system_dll() {
+        // 1. Exit code -1073741515 (0xC0000135) with empty log -> MXS-104
+        let r_dll = diagnose_log_content(
             "",
             "minixs-play-dll.log",
             Some(-1073741515),
-            Some("v2.1.0"),
+            Some("v2.1.1"),
             &sample_host(50.0),
             &sample_sanitize(),
         );
-        assert_eq!(report.primary_code, "MXS-301");
-        assert_eq!(report.severity, "error");
+        assert_eq!(r_dll.primary_code, "MXS-104");
+        assert_eq!(r_dll.severity, "error");
+        assert!(r_dll
+            .fix_steps
+            .iter()
+            .any(|s| s.contains("Protection History")));
+
+        // 2. os error 5 (Access is denied) -> MXS-104
+        let r_perm = diagnose_log_content(
+            "Error: opening game image\nCaused by:\n    Access is denied. (os error 5)\n",
+            "minixs-play-perm.log",
+            Some(1),
+            Some("v2.1.1"),
+            &sample_host(50.0),
+            &sample_sanitize(),
+        );
+        assert_eq!(r_perm.primary_code, "MXS-104");
+        assert!(r_perm.fix_steps.iter().any(|s| s.contains("exclusion")));
+
+        // 3. os error 225 (Defender/antivirus blocked) -> MXS-104
+        let r_av = diagnose_log_content(
+            "Error: failed to spawn helper: Operation did not complete successfully because the file contains a virus or potentially unwanted software. (os error 225)\n",
+            "minixs-play-av.log",
+            Some(1),
+            Some("v2.1.1"),
+            &sample_host(50.0),
+            &sample_sanitize(),
+        );
+        assert_eq!(r_av.primary_code, "MXS-104");
+
+        // 4. D3D12Core.dll missing (without 0xC0000135) still classifies as MXS-301
+        let r_d3d12 = diagnose_log_content(
+            "Error: D3D12Core.dll missing (0x887E0003)\n",
+            "minixs-play-d3d12.log",
+            Some(1),
+            Some("v2.1.1"),
+            &sample_host(50.0),
+            &sample_sanitize(),
+        );
+        assert_eq!(r_d3d12.primary_code, "MXS-301");
     }
 
     #[test]
-    fn diagnoses_mxs_501_panic_and_unknown_crash_fallback() {
+    fn diagnoses_mxs_501_panic_vs_unrecognized_exit_and_skips_launcher_wrapper_lines() {
         let panic_log = "thread 'main' panicked at 'index out of bounds: len is 0'";
         let r1 = diagnose_log_content(
             panic_log,
             "minixs-play-panic.log",
             Some(101),
-            Some("v2.1.0"),
+            Some("v2.1.1"),
             &sample_host(50.0),
             &sample_sanitize(),
         );
         assert_eq!(r1.primary_code, "MXS-501");
+        assert_eq!(r1.title, "MiniXS Internal Crash");
         assert!(r1.quick_actions.contains(&"send_report".to_owned()));
 
-        let unknown_log = "starting session...\nloaded 10 files";
+        // Fallback log with `[launcher]` wrapper lines at bottom MUST skip them and extract the real Error/Caused by lines
+        let wrapped_log = "\
+[launcher] Starting MiniXS (v2.1.1)...
+INFO initializing subsystem
+Error: unexpected custom boot condition
+Caused by:
+    subsystem handshake returned invalid magic
+[launcher] MiniXS (v2.1.1) exited with code 1
+";
         let r2 = diagnose_log_content(
-            unknown_log,
+            wrapped_log,
             "minixs-play-unknown.log",
-            Some(-1),
-            Some("v2.1.0"),
+            Some(1),
+            Some("v2.1.1"),
             &sample_host(50.0),
             &sample_sanitize(),
         );
         assert_eq!(r2.primary_code, "MXS-501");
+        assert_eq!(r2.title, "Unrecognized Exit (Needs Review)");
+        assert!(
+            r2.evidence_lines
+                .iter()
+                .all(|l| !l.contains("[launcher]")),
+            "launcher wrapper line leaked into evidence: {:?}",
+            r2.evidence_lines
+        );
+        assert!(
+            r2.evidence_lines
+                .iter()
+                .any(|l| l.contains("unexpected custom boot condition")),
+            "expected extracted Error: line, got: {:?}",
+            r2.evidence_lines
+        );
+        assert!(
+            r2.evidence_lines
+                .iter()
+                .any(|l| l.contains("subsystem handshake returned invalid magic")),
+            "expected extracted Caused by detail line, got: {:?}",
+            r2.evidence_lines
+        );
+    }
+
+    #[test]
+    fn diagnoses_mxs_303_wrong_or_corrupted_game_executable() {
+        let log1 = "\
+Error: no table of the pieces' functions for this build
+[launcher] MiniXS (v2.1.1) exited with code 1
+";
+        let r1 = diagnose_log_content(
+            log1,
+            "minixs-play-badexe.log",
+            Some(1),
+            Some("v2.1.1"),
+            &sample_host(50.0),
+            &sample_sanitize(),
+        );
+        assert_eq!(r1.primary_code, "MXS-303");
+        assert!(r1
+            .fix_steps
+            .iter()
+            .any(|s| s.contains("game_scarlett_master.exe")));
+        assert!(r1
+            .summary
+            .contains("AmericasLauncher.exe"));
+
+        let log2 = "Error: AmericasLauncher.exe is not a valid PE image\n";
+        let r2 = diagnose_log_content(
+            log2,
+            "minixs-play-notpe.log",
+            Some(1),
+            Some("v2.1.1"),
+            &sample_host(50.0),
+            &sample_sanitize(),
+        );
+        assert_eq!(r2.primary_code, "MXS-303");
+
+        let log3 = "Error: failed to map game_scarlett_master.exe into memory\n";
+        let r3 = diagnose_log_content(
+            log3,
+            "minixs-play-mapfail.log",
+            Some(1),
+            Some("v2.1.1"),
+            &sample_host(50.0),
+            &sample_sanitize(),
+        );
+        assert_eq!(r3.primary_code, "MXS-303");
+    }
+
+    #[test]
+    fn diagnoses_mxs_502_in_game_title_access_violation() {
+        let log = "\
+[ERROR] Unhandled exception 0xC0000005 (ACCESS_VIOLATION) at larp-image-7952987a.dll+0x1a4f208
+[launcher] MiniXS (v2.1.1) exited with code -1073741819
+";
+        let report = diagnose_log_content(
+            log,
+            "minixs-play-ingame-av.log",
+            Some(-1073741819),
+            Some("v2.1.1"),
+            &sample_host(50.0),
+            &sample_sanitize(),
+        );
+        assert_eq!(report.primary_code, "MXS-502");
+        assert_eq!(report.title, "In-Game Title Access Violation");
+        assert!(report.summary.contains("in-game runtime crash"));
     }
 
     #[test]

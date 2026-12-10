@@ -819,15 +819,21 @@ async fn set_title_dir(
     state: State<'_, AppState>,
 ) -> Result<ConfigAndPreflight, String> {
     let trimmed = dir.trim().to_owned();
-    if !trimmed.is_empty() {
-        validate_game_dir_path(Path::new(&trimmed))?;
-    }
-    let mut cfg = state.config.lock().await;
-    cfg.title_dir = if trimmed.is_empty() {
+    let resolved_dir = if trimmed.is_empty() {
         None
     } else {
-        Some(trimmed)
+        let selected = Path::new(&trimmed);
+        validate_game_dir_path(selected)?;
+        // If the user selected a parent folder and `game_scarlett_master.exe` (or
+        // `MicrosoftGame.config`) was auto-detected 1–2 subfolders deep, normalize `title_dir`
+        // directly to that resolved game root so preflight and launch work out of the box.
+        let effective = crate::config::detect_title_executable(selected)
+            .and_then(|exe| exe.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| selected.to_path_buf());
+        Some(effective.to_string_lossy().into_owned())
     };
+    let mut cfg = state.config.lock().await;
+    cfg.title_dir = resolved_dir;
     cfg.title_exe = None;
     save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
     let preflight = preflight_for_cfg(&cfg, &state.hardware);

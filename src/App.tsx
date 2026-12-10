@@ -836,10 +836,17 @@ export default function App() {
       );
       if (res.preflight.title_dir_valid) {
         setGameFolderError(null);
-        showToast("Game folder verified.");
+        const resolved = res.config.title_dir ?? dir;
+        if (resolved.toLowerCase() !== dir.toLowerCase()) {
+          showToast("Found game_scarlett_master.exe in subfolder — game folder verified.");
+        } else {
+          showToast("Game folder verified.");
+        }
       } else {
+        const titleItem = res.preflight.items.find((i) => i.id === "title_dir");
         const msg =
-          "No Xbox/GDK game executable was detected in that folder — make sure it contains MicrosoftGame.config, or try Pick Game .exe... instead.";
+          titleItem?.detail ||
+          "Could not find game_scarlett_master.exe in that folder (or up to 2 subfolders deep) — make sure it contains game_scarlett_master.exe and MicrosoftGame.config, or click Pick Game .exe...";
         setGameFolderError(msg);
         showToast(msg, "error");
       }
@@ -862,7 +869,10 @@ export default function App() {
         setGameFolderError(null);
         showToast("Game executable verified.");
       } else {
-        const msg = "Selected executable could not be verified as a game executable.";
+        const titleItem = res.preflight.items.find((i) => i.id === "title_dir");
+        const msg =
+          titleItem?.detail ||
+          "Selected executable could not be verified — please select a clean, unmodified game_scarlett_master.exe inside its intact game folder (with data\\).";
         setGameFolderError(msg);
         showToast(msg, "error");
       }
