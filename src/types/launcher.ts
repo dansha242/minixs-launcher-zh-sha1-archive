@@ -79,6 +79,12 @@ export interface LaunchSettings {
   skip_intro: boolean;
   mouse_keyboard: boolean;
   keyboard_driving?: boolean;
+  keyboard_layout?: "auto" | "qwerty" | "azerty" | "qwertz" | string;
+  scroll_scope_zoom?: boolean | null;
+  fov_third_on_foot?: number | null;
+  fov_third_vehicle?: number | null;
+  fov_first_on_foot?: number | null;
+  fov_first_vehicle?: number | null;
   cache_dir: string | null;
   data_dir: string | null;
   env_prefix: "auto" | "VICTORY_" | "MINIVI_" | string;
@@ -466,7 +472,8 @@ export interface ControlsIniState {
   path: string;
   exists: boolean;
   profile: "modern" | "classic" | "custom" | string;
-  layout: "qwerty" | "azerty" | "qwertz" | string;
+  layout: "auto" | "qwerty" | "azerty" | "qwertz" | string;
+  scroll_scope_zoom: boolean;
   bindings: Record<string, string>;
 }
 

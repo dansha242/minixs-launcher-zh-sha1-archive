@@ -151,9 +151,15 @@ function mouseButtonToMiniXsToken(button: number): string | null {
 
 interface ControlsKeybindsSectionProps {
   dataDirKey: string;
+  onLayoutSynced?: (layout: "auto" | "qwerty" | "azerty" | "qwertz") => void;
+  onScrollZoomSynced?: (enabled: boolean) => void;
 }
 
-export function ControlsKeybindsSection({ dataDirKey }: ControlsKeybindsSectionProps) {
+export function ControlsKeybindsSection({
+  dataDirKey,
+  onLayoutSynced,
+  onScrollZoomSynced,
+}: ControlsKeybindsSectionProps) {
   const [expanded, setExpanded] = useState(false);
   const [vehicleFlightOpen, setVehicleFlightOpen] = useState(false);
   const [controlsState, setControlsState] = useState<ControlsIniState | null>(null);
@@ -238,15 +244,39 @@ export function ControlsKeybindsSection({ dataDirKey }: ControlsKeybindsSectionP
     };
   }, [listeningKey]);
 
-  const handleLayoutChange = async (layout: "qwerty" | "azerty" | "qwertz") => {
+  const handleLayoutChange = async (layout: "auto" | "qwerty" | "azerty" | "qwertz") => {
     setListeningKey(null);
     setBusy(true);
     try {
       const updated = await api.applyControlsLayout(layout);
       setControlsState(updated);
-      setStatusNote(`Applied ${layout.toUpperCase()} layout to controls.ini.`);
+      onLayoutSynced?.(layout);
+      setStatusNote(
+        layout === "auto"
+          ? "Switched keyboard layout to Auto (physical scancodes — works natively on QWERTY/AZERTY/QWERTZ)."
+          : `Applied ${layout.toUpperCase()} layout to controls.ini.`
+      );
     } catch (err) {
       setStatusNote(`Could not apply layout: ${err}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleScrollScopeZoom = async (enabled: boolean) => {
+    setListeningKey(null);
+    setBusy(true);
+    try {
+      const updated = await api.setControlsScrollScopeZoom(enabled);
+      setControlsState(updated);
+      onScrollZoomSynced?.(enabled);
+      setStatusNote(
+        enabled
+          ? "Enabled sniper/marksman scroll-wheel zoom in controls.ini."
+          : "Disabled sniper/marksman scroll-wheel zoom in controls.ini."
+      );
+    } catch (err) {
+      setStatusNote(`Could not save scroll_scope_zoom: ${err}`);
     } finally {
       setBusy(false);
     }
@@ -255,7 +285,7 @@ export function ControlsKeybindsSection({ dataDirKey }: ControlsKeybindsSectionP
   const handleResetPreset = async (preset: "standard" | "standard_fps") => {
     setListeningKey(null);
     setBusy(true);
-    const activeLayout = controlsState?.layout ?? "qwerty";
+    const activeLayout = (controlsState?.layout ?? "auto") as "auto" | "qwerty" | "azerty" | "qwertz";
     try {
       const updated = await api.resetControlsPreset(preset, activeLayout);
       setControlsState(updated);
@@ -327,7 +357,8 @@ export function ControlsKeybindsSection({ dataDirKey }: ControlsKeybindsSectionP
     </div>
   );
 
-  const activeLayout = controlsState?.layout ?? "qwerty";
+  const activeLayout = controlsState?.layout ?? "auto";
+  const scrollScopeZoom = controlsState?.scroll_scope_zoom ?? true;
   const activeProfileLabel =
     controlsState?.profile === "classic"
       ? "Standard FPS"
@@ -390,7 +421,7 @@ export function ControlsKeybindsSection({ dataDirKey }: ControlsKeybindsSectionP
                 Keyboard Layout:
               </span>
               <div className="seg">
-                {(["qwerty", "azerty", "qwertz"] as const).map((lay) => (
+                {(["auto", "qwerty", "azerty", "qwertz"] as const).map((lay) => (
                   <button
                     key={lay}
                     type="button"
@@ -398,7 +429,7 @@ export function ControlsKeybindsSection({ dataDirKey }: ControlsKeybindsSectionP
                     className={activeLayout === lay ? "active" : ""}
                     onClick={() => handleLayoutChange(lay)}
                   >
-                    {lay.toUpperCase()}
+                    {lay === "auto" ? "Auto" : lay.toUpperCase()}
                   </button>
                 ))}
               </div>
@@ -437,6 +468,43 @@ export function ControlsKeybindsSection({ dataDirKey }: ControlsKeybindsSectionP
                 <FolderOpen size={12} />
                 <span>Open File</span>
               </button>
+            </div>
+          </div>
+
+          <div
+            className="notice-strip"
+            style={{ fontSize: 11.5, color: "var(--text-secondary)", lineHeight: 1.45, padding: "7px 10px" }}
+          >
+            <span>
+              <strong style={{ color: "var(--text-primary)" }}>AZERTY / QWERTZ users:</strong>{" "}
+              <strong>Auto</strong> uses physical key positions (scancodes) on MiniXS{" "}
+              <span className="mono">v2.1.2-rc.7+</span> so ZQSD works automatically without
+              remapping — or select <strong>AZERTY</strong> / <strong>QWERTZ</strong> above to write
+              explicit bindings.
+            </span>
+          </div>
+
+          <div className="flat-list">
+            <div className="flat-row" style={{ padding: "7px 2px" }}>
+              <div className="flat-row-main">
+                <span className="flat-row-title" style={{ fontSize: 12.5 }}>
+                  Scroll-Wheel Scope Zoom
+                </span>
+                <span className="flat-row-sub" style={{ fontSize: 11.5 }}>
+                  Zoom sniper/marksman scopes with the mouse scroll wheel (
+                  <span className="mono">scroll_scope_zoom</span> in{" "}
+                  <span className="mono">controls.ini</span>).
+                </span>
+              </div>
+              <label className="switch">
+                <input
+                  type="checkbox"
+                  disabled={busy}
+                  checked={scrollScopeZoom}
+                  onChange={(e) => void handleToggleScrollScopeZoom(e.target.checked)}
+                />
+                <span className="switch-track"><span className="switch-thumb" /></span>
+              </label>
             </div>
           </div>
 

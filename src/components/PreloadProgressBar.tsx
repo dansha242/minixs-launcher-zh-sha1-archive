@@ -1,6 +1,44 @@
 import { useEffect, useState } from "react";
 
-import type { PreloadProgressPayload } from "../types/launcher";
+import type { PreloadProgressPayload, ProcessLogLine } from "../types/launcher";
+
+const SHADER_WORK_LOG_RE =
+  /\b(?:compil(?:ing|ed)|preload(?:ing|er)?|warm(?:ing|up)|shaders?|pipelines?|pso\b|dxil|warm-manifest|translating\s+shaders)\b/i;
+
+/**
+ * Returns true when recent live session log lines indicate shader or pipeline
+ * compilation / warmup activity (so Play tab & Task Output can display the
+ * high-visibility wait notice).
+ */
+export function isShaderWorkActiveInLogs(logs: ProcessLogLine[] | undefined): boolean {
+  if (!logs || logs.length === 0) return false;
+  const start = Math.max(0, logs.length - 80);
+  for (let i = logs.length - 1; i >= start; i -= 1) {
+    const text = logs[i]?.text;
+    if (text && SHADER_WORK_LOG_RE.test(text)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function ShaderCompileWaitNotice({ compact = false }: { compact?: boolean }) {
+  return (
+    <div
+      className={`shader-wait-notice${compact ? " compact" : ""}`}
+      role="status"
+      aria-live="polite"
+    >
+      <p className="shader-wait-text">
+        <strong className="shader-wait-accent">WAIT</strong> until shaders finish preloading. This
+        can take <strong className="shader-wait-accent">5&ndash;30 minutes</strong> on first launch
+        (or after clearing cache). Continue playing{" "}
+        <strong className="shader-wait-accent">only after</strong> this completes.
+      </p>
+      <span className="shader-wait-working mono">Still working&hellip;</span>
+    </div>
+  );
+}
 
 interface PreloadProgressBarProps {
   progress: PreloadProgressPayload;
@@ -101,6 +139,8 @@ export function PreloadProgressBar({ progress, onStop, onSkip }: PreloadProgress
           style={isDeterminate ? { width: `${pctClamped}%` } : undefined}
         />
       </div>
+
+      <ShaderCompileWaitNotice />
 
       <div className="preload-banner-sub">
         <span className="mono">{progress.detail}</span>

@@ -1,4 +1,4 @@
-import { AlertTriangle } from "lucide-react";
+import { AlertTriangle, Info } from "lucide-react";
 
 import type { HardwareInfo, LaunchSettings } from "../types/launcher";
 import { estimateMemoryBudget } from "../utils/memoryEstimate";
@@ -51,13 +51,15 @@ export function MemoryBudgetBar({
     breakdownParts.push(`Stream ${sign}${est.vramBreakdown.streamBudgetDeltaGb.toFixed(2)}`);
   }
 
+  const estimateDisclaimer =
+    "Estimated VRAM usage based on your console profile, resolution, Ray Tracing, and Frame Gen settings — actual usage varies by scene and background apps.";
   const usableCapTitle = isWindows
-    ? `Usable Windows DXGI VRAM budget: ${formatGb(est.usableVramGb)} GB (~${Math.round(
+    ? `${estimateDisclaimer} Usable Windows DXGI VRAM budget: ${formatGb(est.usableVramGb)} GB (~${Math.round(
         est.usableRatio * 100
-      )}% of ${formatGb(est.physicalVramGb)} GB after Windows DWM)`
-    : `Usable Linux/Proton VRAM budget: ${formatGb(est.usableVramGb)} GB (~${Math.round(
+      )}% of ${formatGb(est.physicalVramGb)} GB after Windows DWM).`
+    : `${estimateDisclaimer} Usable Linux/Proton VRAM budget: ${formatGb(est.usableVramGb)} GB (~${Math.round(
         est.usableRatio * 100
-      )}% of ${formatGb(est.physicalVramGb)} GB)`;
+      )}% of ${formatGb(est.physicalVramGb)} GB).`;
 
   if (variant === "compact") {
     return (
@@ -67,7 +69,14 @@ export function MemoryBudgetBar({
             className="mem-compact-meter"
             title={`${est.vramStatusLabel} · ${breakdownParts.join(" · ")} GB · ${usableCapTitle}`}
           >
-            <span className="mem-compact-label">Est. VRAM</span>
+            <span
+              className="mem-compact-label"
+              style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
+              title={estimateDisclaimer}
+            >
+              <span>Est. VRAM</span>
+              <Info size={11} strokeWidth={2} style={{ opacity: 0.7 }} aria-hidden="true" />
+            </span>
             <div className="mem-track mem-track-compact" role="progressbar" aria-label="Estimated VRAM usage" aria-valuenow={est.vramPercentOfUsable} aria-valuemin={0} aria-valuemax={100}>
               <div
                 className={`mem-fill is-${est.vramSeverity}`}
@@ -83,7 +92,7 @@ export function MemoryBudgetBar({
               {formatGb(est.estimatedVramGb)} / {formatGb(est.usableVramGb)} GB
             </span>
             <span className={`mem-compact-pill is-${est.vramSeverity}`}>
-              {est.vramShortLabel}
+              {est.vramSeverity === "warn" ? "Tight — close background apps" : est.vramShortLabel}
             </span>
           </div>
 
@@ -148,7 +157,14 @@ export function MemoryBudgetBar({
         {/* VRAM Bar */}
         <div className="mem-meter-block">
           <div className="mem-meter-top">
-            <span className="mem-meter-label">Est. VRAM</span>
+            <span
+              className="mem-meter-label"
+              style={{ display: "inline-flex", alignItems: "center", gap: 5 }}
+              title={estimateDisclaimer}
+            >
+              <span>Est. VRAM</span>
+              <Info size={12} strokeWidth={2} style={{ opacity: 0.7 }} aria-hidden="true" />
+            </span>
             <span className="mem-meter-readout mono">
               <strong className={`is-${est.vramSeverity}`}>
                 {formatGb(est.estimatedVramGb)} / {formatGb(est.usableVramGb)} GB

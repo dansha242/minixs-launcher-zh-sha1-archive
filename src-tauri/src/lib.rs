@@ -2188,9 +2188,32 @@ async fn apply_controls_layout(
     layout: String,
     state: State<'_, AppState>,
 ) -> Result<crate::controls::ControlsIniState, String> {
-    let cfg = state.config.lock().await.clone();
+    let mut cfg = state.config.lock().await;
+    let norm = crate::config::normalize_keyboard_layout(&layout);
+    if cfg.launch_settings.keyboard_layout != norm {
+        let mut next = cfg.launch_settings.clone();
+        next.keyboard_layout = norm.to_owned();
+        crate::config::apply_launch_settings_to_config(&mut cfg, next);
+        let _ = save_config_to(&config_file_path(), &cfg);
+    }
     let path = crate::controls::resolve_controls_ini_path(&victory_home_dir(), &cfg.launch_settings);
-    crate::controls::apply_controls_layout_at(&path, &layout)
+    crate::controls::apply_controls_layout_at(&path, norm)
+}
+
+#[tauri::command]
+async fn set_controls_scroll_scope_zoom(
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<crate::controls::ControlsIniState, String> {
+    let mut cfg = state.config.lock().await;
+    if cfg.launch_settings.scroll_scope_zoom != Some(enabled) {
+        let mut next = cfg.launch_settings.clone();
+        next.scroll_scope_zoom = Some(enabled);
+        crate::config::apply_launch_settings_to_config(&mut cfg, next);
+        let _ = save_config_to(&config_file_path(), &cfg);
+    }
+    let path = crate::controls::resolve_controls_ini_path(&victory_home_dir(), &cfg.launch_settings);
+    crate::controls::set_scroll_scope_zoom_at(&path, enabled)
 }
 
 #[tauri::command]
@@ -2199,9 +2222,16 @@ async fn reset_controls_preset(
     layout: String,
     state: State<'_, AppState>,
 ) -> Result<crate::controls::ControlsIniState, String> {
-    let cfg = state.config.lock().await.clone();
+    let mut cfg = state.config.lock().await;
+    let norm = crate::config::normalize_keyboard_layout(&layout);
+    if cfg.launch_settings.keyboard_layout != norm {
+        let mut next = cfg.launch_settings.clone();
+        next.keyboard_layout = norm.to_owned();
+        crate::config::apply_launch_settings_to_config(&mut cfg, next);
+        let _ = save_config_to(&config_file_path(), &cfg);
+    }
     let path = crate::controls::resolve_controls_ini_path(&victory_home_dir(), &cfg.launch_settings);
-    crate::controls::reset_controls_preset_at(&path, &preset, &layout)
+    crate::controls::reset_controls_preset_at(&path, &preset, norm)
 }
 
 #[tauri::command]
@@ -4128,6 +4158,7 @@ pub fn run() {
             get_controls_ini,
             set_control_binding,
             apply_controls_layout,
+            set_controls_scroll_scope_zoom,
             reset_controls_preset,
             open_controls_ini_folder,
             sync_f10_settings,

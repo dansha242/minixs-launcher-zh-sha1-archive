@@ -4,22 +4,30 @@ import {
   AlertTriangle,
   ArrowUpCircle,
   Camera,
+  Check,
   ChevronDown,
   ChevronRight,
+  Copy,
   Download,
   ExternalLink,
+  FileArchive,
   FlaskConical,
   FolderOpen,
   Info,
   Play,
   Sparkles,
   Square,
+  Stethoscope,
   Trash2,
   X,
 } from "lucide-react";
 
 import { MemoryBudgetBar } from "./MemoryBudgetBar";
-import { PreloadProgressBar } from "./PreloadProgressBar";
+import {
+  PreloadProgressBar,
+  ShaderCompileWaitNotice,
+  isShaderWorkActiveInLogs,
+} from "./PreloadProgressBar";
 import { resolveSelectedGpu } from "../utils/memoryEstimate";
 import {
   fetchPlayabilityGpusSession,
@@ -36,6 +44,7 @@ import {
 import type {
   AdvisoryBanner,
   BuildToolchainStatus,
+  DoctorReport,
   HardwareInfo,
   LabRunReadyEvent,
   LauncherAdvisories,
@@ -49,6 +58,7 @@ import type {
   PreloadProgressPayload,
   PresentMonRecordingState,
   PresentMonStatus,
+  ProcessLogLine,
   ProcessStatusPayload,
   SourceBuildProgress,
   SourceCommitInfo,
@@ -116,6 +126,12 @@ interface PlayViewProps {
   modsBusy?: boolean;
   onDisableWinmmProxy?: () => void;
   onDismissBanner: (bannerId: string) => void;
+  sessionLogs?: ProcessLogLine[];
+  lastCrashDoctor?: DoctorReport | null;
+  onOpenDoctorReport?: (report: DoctorReport) => void;
+  onDismissLastCrashDoctor?: () => void;
+  onCopyDoctorReport?: (report: DoctorReport) => Promise<void>;
+  onExportReportZip?: () => void;
 }
 
 const PORTWATCH_LAB_URL = "https://portwatch-vi.xyz/lab/";
@@ -279,6 +295,12 @@ export function PlayView({
   modsBusy = false,
   onDisableWinmmProxy,
   onDismissBanner,
+  sessionLogs = [],
+  lastCrashDoctor = null,
+  onOpenDoctorReport,
+  onDismissLastCrashDoctor,
+  onCopyDoctorReport,
+  onExportReportZip,
   isWindows,
 }: PlayViewProps) {
   const [paneMode, setPaneMode] = useState<"releases" | "source">("releases");
@@ -293,6 +315,7 @@ export function PlayView({
   const [dismissedStatusKey, setDismissedStatusKey] = useState<string | null>(null);
   const [dismissedColdNoticeFor, setDismissedColdNoticeFor] = useState<string | null>(null);
   const [dontShowColdForVersion, setDontShowColdForVersion] = useState(false);
+  const [copiedDoctorCrash, setCopiedDoctorCrash] = useState(false);
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
   const [playabilityGpus, setPlayabilityGpus] = useState<PlayabilityGpuEntry[] | null>(() => {
     const cached = getCachedPlayabilityGpus();
@@ -340,6 +363,11 @@ export function PlayView({
     processStatus.phase === "running" ||
     processStatus.phase === "preloading" ||
     processStatus.phase === "helper_running";
+  const isGameRunning = processStatus.phase === "running";
+  const showLiveShaderWait =
+    !preloadProgress?.active &&
+    (processStatus.phase === "running" || processStatus.phase === "preloading") &&
+    isShaderWorkActiveInLogs(sessionLogs);
 
   const activeBuild = config.builds.find((b) => b.id === config.active_build_id) ?? null;
   const activeBuildVersion = activeBuild?.version?.trim() || null;
@@ -1577,6 +1605,101 @@ export function PlayView({
         </div>
       </section>
 
+      {preloadProgress?.active && (
+        <div style={{ padding: "12px 24px 0" }}>
+          <PreloadProgressBar
+            progress={preloadProgress}
+            onStop={onStopProcess}
+            onSkip={onSkipWarmup}
+          />
+        </div>
+      )}
+
+      {showLiveShaderWait && (
+        <div style={{ padding: "12px 24px 0" }}>
+          <div className="preload-banner">
+            <div className="preload-banner-top">
+              <div className="preload-banner-title">
+                <span className="dot busy" />
+                <span>Compiling Shaders &amp; Pipelines</span>
+              </div>
+              <span className="mono" style={{ fontSize: 11.5, color: "var(--text-secondary)" }}>
+                Active session
+              </span>
+            </div>
+            <div className="preload-track" role="progressbar" aria-label="Shader compilation in progress">
+              <div className="preload-fill indeterminate" />
+            </div>
+            <ShaderCompileWaitNotice />
+          </div>
+        </div>
+      )}
+
+      {!isBusy && lastCrashDoctor && (
+        <div style={{ padding: "12px 24px 0" }}>
+          <section className="play-doctor-banner" role="alert" aria-label="MiniXS Doctor crash summary">
+            <div className="play-doctor-main">
+              <div className="play-doctor-head">
+                <Stethoscope size={16} strokeWidth={2} className="play-doctor-icon" />
+                <span className="play-doctor-code mono">{lastCrashDoctor.primary_code}</span>
+                <strong className="play-doctor-title">{lastCrashDoctor.title}</strong>
+              </div>
+              <p className="play-doctor-summary">{lastCrashDoctor.summary}</p>
+            </div>
+            <div className="play-doctor-actions">
+              {onOpenDoctorReport && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ height: 28, padding: "0 11px", fontSize: 12 }}
+                  onClick={() => onOpenDoctorReport(lastCrashDoctor)}
+                >
+                  <Stethoscope size={13} />
+                  <span>View Fix Steps</span>
+                </button>
+              )}
+              {onCopyDoctorReport && (
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ height: 28, padding: "0 10px", fontSize: 12 }}
+                  onClick={async () => {
+                    await onCopyDoctorReport(lastCrashDoctor);
+                    setCopiedDoctorCrash(true);
+                    window.setTimeout(() => setCopiedDoctorCrash(false), 1800);
+                  }}
+                >
+                  {copiedDoctorCrash ? <Check size={13} /> : <Copy size={13} />}
+                  <span>{copiedDoctorCrash ? "Copied!" : "Copy Report"}</span>
+                </button>
+              )}
+              {onExportReportZip && (
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ height: 28, padding: "0 10px", fontSize: 12 }}
+                  onClick={onExportReportZip}
+                >
+                  <FileArchive size={13} />
+                  <span>Export Sanitized Zip</span>
+                </button>
+              )}
+              {onDismissLastCrashDoctor && (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={onDismissLastCrashDoctor}
+                  title="Dismiss crash summary"
+                  aria-label="Dismiss crash summary"
+                >
+                  <X size={14} />
+                </button>
+              )}
+            </div>
+          </section>
+        </div>
+      )}
+
       {/* 1-Click NVIDIA Shader Heap Fix (MiniXS.exe) Prompt — prevents 0x887A0005 crashes */}
       {!isBusy && activeBuild && nvShaderHeapWarning && !isBannerDismissed("builtin:nv-heap-banner") && (
         <div style={{ padding: "10px 24px 0" }}>
@@ -1831,10 +1954,9 @@ export function PlayView({
                   <strong style={{ color: "var(--text-primary)" }}>
                     Lab Run selected — Silent PresentMon capture isn&apos;t enabled yet.
                   </strong>{" "}
-                  Click once to add your Windows user to{" "}
-                  <span className="mono">Performance Log Users</span> (no Admin needed on future
-                  runs), or press <span className="mono">F9</span> once loaded in-world to record
-                  &ge; 300 frames / 1+ min.
+                  One-time setup: adds your Windows user to{" "}
+                  <span className="mono">Performance Log Users</span> so Lab Runs record frametimes
+                  silently without future Admin prompts.
                 </span>
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
@@ -1875,10 +1997,10 @@ export function PlayView({
             <>
               <Activity size={14} strokeWidth={1.75} style={{ color: "var(--accent)", flexShrink: 0 }} />
               <span>
-                Wait until you&apos;re loaded into the game world, then press{" "}
-                <strong className="mono">F9</strong> (or click <strong>Start PresentMon</strong>) to
-                record a clean 60s+ PresentMon CSV. Press <strong className="mono">F9</strong> again
-                or close the game to finish.
+                <strong>Load into the world, then press{" "}
+                <span className="mono">F9</span> to start recording</strong>{" "}
+                (or click <strong>Start PresentMon</strong> above). Play 60s+ for a clean PresentMon
+                CSV, then press <strong className="mono">F9</strong> again or close the game to finish.
               </span>
             </>
           )}
@@ -1894,9 +2016,10 @@ export function PlayView({
             <div className="cold-warmup-head">
               <div className="cold-warmup-title-row">
                 <Info size={16} strokeWidth={2} className="cold-warmup-icon" />
-                <strong className="cold-warmup-title">
-                  New build installed &mdash; shaders compile in the background for the first
-                  2&ndash;3 minutes (brief hitches are normal).
+                <strong className="cold-warmup-title" style={{ fontSize: 13.5 }}>
+                  New build or cleared cache &mdash; first-launch shader compilation can take{" "}
+                  <span className="shader-wait-accent">5&ndash;30 minutes</span> (brief hitches are
+                  normal until it finishes).
                 </strong>
                 <span className="cold-warmup-ver mono">{activeBuildVersion}</span>
               </div>
@@ -1948,7 +2071,7 @@ export function PlayView({
 
       {/* Unified Community & Announcement Cards Stack (below Play hero & launch controls) */}
       {hasStackedAnnouncements && (
-        <div className="play-announcements-stack">
+        <div className={`play-announcements-stack${isGameRunning ? " is-running-dimmed" : ""}`}>
           {!isEmergencyTopAdvisory && renderPortWatchOrTopCard()}
           {renderInlineGlobalAdvisoryCard()}
         </div>
@@ -2063,18 +2186,8 @@ export function PlayView({
         </div>
       )}
 
-      {preloadProgress?.active && (
-        <div style={{ padding: "12px 24px 0" }}>
-          <PreloadProgressBar
-            progress={preloadProgress}
-            onStop={onStopProcess}
-            onSkip={onSkipWarmup}
-          />
-        </div>
-      )}
-
       {/* Lower Workspace: Compact Setup | Saved Builds Strip Above Full-Width Updates & Builds */}
-      <div className="play-lower">
+      <div className={`play-lower${isGameRunning ? " is-running-dimmed" : ""}`}>
         {/* Compact 2-Column Environment Strip: Setup (Left) | Saved Builds (Right) */}
         <div className={`play-env-strip${config.builds.length === 0 ? " single" : ""}`}>
           <section className="play-env-cell">

@@ -317,6 +317,8 @@ export const api = {
     invoke<ControlsIniState>("set_control_binding", { key, value }),
   applyControlsLayout: (layout: string) =>
     invoke<ControlsIniState>("apply_controls_layout", { layout }),
+  setControlsScrollScopeZoom: (enabled: boolean) =>
+    invoke<ControlsIniState>("set_controls_scroll_scope_zoom", { enabled }),
   resetControlsPreset: (preset: string, layout: string) =>
     invoke<ControlsIniState>("reset_controls_preset", { preset, layout }),
   openControlsIniFolder: () => invoke<void>("open_controls_ini_folder"),

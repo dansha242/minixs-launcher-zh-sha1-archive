@@ -19,9 +19,16 @@ pub struct ControlsIniState {
     pub exists: bool,
     /// `"modern"` (Standard), `"classic"` (Standard FPS), or `"custom"`.
     pub profile: String,
-    /// `"qwerty"`, `"azerty"`, or `"qwertz"`.
+    /// `"auto"` (physical scancodes), `"qwerty"`, `"azerty"`, or `"qwertz"`.
     pub layout: String,
+    /// Sniper/marksman scroll-wheel zoom (`scroll_scope_zoom = 1` or `0` in `controls.ini`).
+    #[serde(default = "default_scroll_scope_zoom")]
+    pub scroll_scope_zoom: bool,
     pub bindings: BTreeMap<String, String>,
+}
+
+fn default_scroll_scope_zoom() -> bool {
+    true
 }
 
 /// Ordered Standard (`profile = modern`) MiniXS keybind defaults.
@@ -272,6 +279,7 @@ fn write_ini_lines_atomic(path: &Path, lines: &[String]) -> Result<(), String> {
 
 pub fn normalize_layout(layout: &str) -> &'static str {
     match layout.trim().to_ascii_lowercase().as_str() {
+        "auto" => "auto",
         "azerty" => "azerty",
         "qwertz" => "qwertz",
         _ => "qwerty",
@@ -393,12 +401,38 @@ pub fn read_controls_ini_at(path: &Path) -> ControlsIniState {
         bindings.insert(k.to_owned(), val);
     }
 
-    let layout = infer_layout(&bindings).to_owned();
+    let layout = match entries
+        .get("keyboard_layout")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("auto") => "auto".to_owned(),
+        Some("qwerty") => "qwerty".to_owned(),
+        Some("azerty") => "azerty".to_owned(),
+        Some("qwertz") => "qwertz".to_owned(),
+        _ => {
+            if !exists {
+                "auto".to_owned()
+            } else {
+                infer_layout(&bindings).to_owned()
+            }
+        }
+    };
+    let scroll_scope_zoom = match entries
+        .get("scroll_scope_zoom")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("0" | "false" | "off") => false,
+        Some("1" | "true" | "on") => true,
+        _ => true,
+    };
     ControlsIniState {
         path: path.to_string_lossy().into_owned(),
         exists,
         profile,
         layout,
+        scroll_scope_zoom,
         bindings,
     }
 }
@@ -428,26 +462,43 @@ pub fn set_control_binding_at(
     Ok(read_controls_ini_at(path))
 }
 
-/// Applies a keyboard layout (`qwerty` / `azerty` / `qwertz`) to movement/cover/aim keys in
-/// `controls.ini` while preserving all other bindings and options.
+/// Applies a keyboard layout (`auto` / `qwerty` / `azerty` / `qwertz`) to `controls.ini`
+/// while preserving all other bindings and options.
 pub fn apply_controls_layout_at(path: &Path, layout: &str) -> Result<ControlsIniState, String> {
     let norm_layout = normalize_layout(layout);
     let current = read_controls_ini_at(path);
     let include_flight = has_active_flight_binds(&current.bindings);
 
     let mut lines = read_ini_lines(path);
-    if norm_layout != "qwerty" || current.profile == "custom" {
-        upsert_ini_key(&mut lines, "profile", "custom");
-    }
-    for (k, v) in layout_overrides(norm_layout, include_flight) {
-        upsert_ini_key(&mut lines, k, v);
+    upsert_ini_key(&mut lines, "keyboard_layout", norm_layout);
+    if norm_layout == "auto" {
+        // Physical-scancode Auto mode uses standard physical positions (W/A/S/D, Q, Z) so
+        // AZERTY/QWERTZ keyboards work natively without remapping letters.
+        for (k, v) in layout_overrides("qwerty", include_flight) {
+            upsert_ini_key(&mut lines, k, v);
+        }
+    } else {
+        if norm_layout != "qwerty" || current.profile == "custom" {
+            upsert_ini_key(&mut lines, "profile", "custom");
+        }
+        for (k, v) in layout_overrides(norm_layout, include_flight) {
+            upsert_ini_key(&mut lines, k, v);
+        }
     }
     write_ini_lines_atomic(path, &lines)?;
     Ok(read_controls_ini_at(path))
 }
 
+/// Sets `scroll_scope_zoom = 1` or `0` in `controls.ini`, preserving comments and all other keys.
+pub fn set_scroll_scope_zoom_at(path: &Path, enabled: bool) -> Result<ControlsIniState, String> {
+    let mut lines = read_ini_lines(path);
+    upsert_ini_key(&mut lines, "scroll_scope_zoom", if enabled { "1" } else { "0" });
+    write_ini_lines_atomic(path, &lines)?;
+    Ok(read_controls_ini_at(path))
+}
+
 /// Resets bindings in `controls.ini` to `"standard"` (`modern`) or `"standard_fps"` (`classic`)
-/// adapted to `layout` (`qwerty` / `azerty` / `qwertz`), preserving non-binding options such as
+/// adapted to `layout` (`auto` / `qwerty` / `azerty` / `qwertz`), preserving non-binding options such as
 /// `sensitivity`, `invert_y`, `keyboard_driving`, etc.
 pub fn reset_controls_preset_at(
     path: &Path,
@@ -461,7 +512,7 @@ pub fn reset_controls_preset_at(
     );
 
     let mut lines = read_ini_lines(path);
-    let profile_val = if norm_layout != "qwerty" {
+    let profile_val = if matches!(norm_layout, "azerty" | "qwertz") {
         "custom"
     } else if is_fps {
         "classic"
@@ -469,6 +520,7 @@ pub fn reset_controls_preset_at(
         "modern"
     };
     upsert_ini_key(&mut lines, "profile", profile_val);
+    upsert_ini_key(&mut lines, "keyboard_layout", norm_layout);
 
     let base = if is_fps {
         STANDARD_FPS_BINDINGS
@@ -482,7 +534,12 @@ pub fn reset_controls_preset_at(
             upsert_ini_key(&mut lines, k, v);
         }
     }
-    for (k, v) in layout_overrides(norm_layout, is_fps) {
+    let effective_override_layout = if norm_layout == "auto" {
+        "qwerty"
+    } else {
+        norm_layout
+    };
+    for (k, v) in layout_overrides(effective_override_layout, is_fps) {
         upsert_ini_key(&mut lines, k, v);
     }
 
@@ -502,7 +559,8 @@ mod tests {
         let state = read_controls_ini_at(&path);
         assert!(!state.exists);
         assert_eq!(state.profile, "modern");
-        assert_eq!(state.layout, "qwerty");
+        assert_eq!(state.layout, "auto");
+        assert!(state.scroll_scope_zoom);
         assert_eq!(state.bindings.get("move_up").map(String::as_str), Some("W"));
         assert_eq!(state.bindings.get("jump").map(String::as_str), Some("SPACE"));
         assert!(!path.exists());
@@ -611,5 +669,14 @@ mod tests {
         let raw = std::fs::read_to_string(&path).unwrap();
         assert!(raw.contains("sensitivity = 1.25"));
         assert!(!raw.contains("flight_pitch_down ="));
+
+        // Auto layout & scroll_scope_zoom toggle
+        let auto_state = apply_controls_layout_at(&path, "auto").unwrap();
+        assert_eq!(auto_state.layout, "auto");
+        let zoom_off = set_scroll_scope_zoom_at(&path, false).unwrap();
+        assert!(!zoom_off.scroll_scope_zoom);
+        let raw2 = std::fs::read_to_string(&path).unwrap();
+        assert!(raw2.contains("keyboard_layout = auto"));
+        assert!(raw2.contains("scroll_scope_zoom = 0"));
     }
 }

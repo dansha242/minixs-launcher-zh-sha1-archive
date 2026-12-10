@@ -81,6 +81,8 @@ export default function App() {
   const [whatsNewTab, setWhatsNewTab] = useState<WhatsNewTab | null>(null);
   const [faqOpen, setFaqOpen] = useState(false);
   const [doctorReport, setDoctorReport] = useState<DoctorReport | null>(null);
+  const [lastCrashDoctor, setLastCrashDoctor] = useState<DoctorReport | null>(null);
+  const [sdkRestartNotice, setSdkRestartNotice] = useState<string | null>(null);
   const [doctorBusyPath, setDoctorBusyPath] = useState<string | null>(null);
   const [syncingPipelines, setSyncingPipelines] = useState(false);
   const [advisories, setAdvisories] = useState<LauncherAdvisories | null>(null);
@@ -432,6 +434,26 @@ export default function App() {
               )
               .catch(() => {});
 
+            // Post-SDK install restart confirmation (KittyCat Rev 2 §1.4)
+            const labelLower = status.task_label.toLowerCase();
+            if (
+              status.phase === "exited_ok" &&
+              (labelLower.includes("get-mfg") ||
+                labelLower.includes("get-dlss") ||
+                labelLower.includes("get-fsr") ||
+                labelLower.includes("get-xess") ||
+                labelLower.includes("get-d3d12") ||
+                labelLower.includes("agility") ||
+                labelLower.includes("mfg") ||
+                labelLower.includes("dlss") ||
+                labelLower.includes("fsr") ||
+                labelLower.includes("xess"))
+            ) {
+              const msg = "Installed. Restart the game (or launcher) for it to take effect.";
+              setSdkRestartNotice(`${status.task_label}: ${msg}`);
+              showToast(msg);
+            }
+
             // Opt-in automatic sanitized report submission after gameplay runs exit
             const isHelper =
               status.task_label.includes("get-") ||
@@ -592,6 +614,7 @@ export default function App() {
       unlisteners.push(
         await api.onDoctorReportReady((report) => {
           setDoctorReport(report);
+          setLastCrashDoctor(report);
           api
             .listLogs()
             .then((victory_logs) =>
@@ -1046,6 +1069,7 @@ export default function App() {
     try {
       setLastPerfCandidate(null);
       setLiveSessionUploaded(false);
+      setLastCrashDoctor(null);
       await api.launchPlay();
       setState((prev) => {
         if (!prev) return prev;
@@ -1902,6 +1926,25 @@ export default function App() {
                   // Optimistic state already applied; ignore transient disk error.
                 }
               }}
+              sessionLogs={state.session_logs}
+              lastCrashDoctor={lastCrashDoctor}
+              onOpenDoctorReport={(report) => setDoctorReport(report)}
+              onDismissLastCrashDoctor={() => setLastCrashDoctor(null)}
+              onCopyDoctorReport={async (report) => {
+                const lines = [
+                  `**MiniXS Doctor: ${report.primary_code} — ${report.title}**`,
+                  `- **Summary:** ${report.summary}`,
+                  `- **Build:** ${report.build_version ?? "Unknown"}`,
+                  `- **GPU:** ${state.hardware.gpu.name} (${state.hardware.gpu.vram_gb_label})`,
+                  `- **RAM:** ${state.hardware.system_ram_gb_label}`,
+                ];
+                if (report.evidence_lines.length > 0) {
+                  lines.push("```", ...report.evidence_lines.slice(0, 5), "```");
+                }
+                await navigator.clipboard.writeText(lines.join("\n"));
+                showToast("Copied!");
+              }}
+              onExportReportZip={handleExportZip}
             />
           )}
 
@@ -1915,6 +1958,8 @@ export default function App() {
               processStatus={state.process_status}
               preloadProgress={state.preload_progress}
               sessionLogs={state.session_logs}
+              sdkRestartNotice={sdkRestartNotice}
+              onDismissSdkRestartNotice={() => setSdkRestartNotice(null)}
               onPickTitleDir={handlePickTitleDir}
               onPickTitleExe={handlePickTitleExe}
               gameFolderError={gameFolderError}
@@ -2567,6 +2612,8 @@ export default function App() {
                 });
               }}
               onViewRunCharts={handleOpenRunCharts}
+              onOpenDoctorReport={(report) => setDoctorReport(report)}
+              onExportReportZip={handleExportZip}
               onDeleteRun={async (runId) => {
                 try {
                   const next = await api.deleteLabRun(runId);

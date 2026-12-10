@@ -907,7 +907,7 @@ export function TesterFeedbackView({
                       >
                         {copiedTokenKind === "verify" ? <Check size={11} /> : <Copy size={11} />}
                         <span>
-                          {copiedTokenKind === "verify" ? "Copied !verify" : "Copy !verify Command"}
+                          {copiedTokenKind === "verify" ? "Copied!" : "Copy !verify Command"}
                         </span>
                       </button>
                     )}
@@ -919,7 +919,7 @@ export function TesterFeedbackView({
                         onClick={() => void handleCopyTokenAction("token")}
                       >
                         {copiedTokenKind === "token" ? <Check size={11} /> : <Copy size={11} />}
-                        <span>{copiedTokenKind === "token" ? "Copied Token" : "Copy Token"}</span>
+                        <span>{copiedTokenKind === "token" ? "Copied!" : "Copy Token"}</span>
                       </button>
                     )}
                   </div>

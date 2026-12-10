@@ -5972,3 +5972,154 @@ body,
   padding: 0 10px;
   font-size: 11.5px;
 }
+
+/* ── High-Visibility Shader Compilation Wait Notice (KittyCat Rev 2 §1.1) ── */
+.shader-wait-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+  padding: 10px 13px;
+  border-radius: 6px;
+  border: 1px solid rgba(245, 158, 11, 0.48);
+  border-left: 3px solid #f59e0b;
+  background: rgba(245, 158, 11, 0.1);
+}
+
+.shader-wait-notice.compact {
+  margin-top: 0;
+  padding: 8px 11px;
+}
+
+.shader-wait-text {
+  margin: 0;
+  font-size: 14.5px;
+  line-height: 1.5;
+  color: var(--text-primary);
+  flex: 1;
+  min-width: 240px;
+}
+
+.shader-wait-notice.compact .shader-wait-text {
+  font-size: 13.5px;
+}
+
+.shader-wait-accent {
+  color: #f59e0b;
+  font-weight: 700;
+}
+
+[data-theme="light"] .shader-wait-accent {
+  color: #c2410c;
+}
+
+.shader-wait-working {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+/* ── Prominent Inline Doctor Crash Summary (Play & Lab Runs §1.2) ────────── */
+.play-doctor-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 11px 14px;
+  border-radius: 7px;
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  border-left: 3px solid var(--err);
+  background: rgba(239, 68, 68, 0.08);
+}
+
+.play-doctor-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+  min-width: 260px;
+}
+
+.play-doctor-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.play-doctor-icon {
+  color: var(--err);
+  flex-shrink: 0;
+}
+
+.play-doctor-code {
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: rgba(239, 68, 68, 0.16);
+  border: 1px solid rgba(239, 68, 68, 0.42);
+  color: var(--err);
+}
+
+.play-doctor-title {
+  font-size: 13.5px;
+  color: var(--text-primary);
+}
+
+.play-doctor-summary {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.play-doctor-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+/* ── Running-State Focus Dimming on Play Secondary Sections ────────────────── */
+.is-running-dimmed {
+  opacity: 0.6;
+  transition: opacity 160ms ease;
+}
+
+.is-running-dimmed:hover,
+.is-running-dimmed:focus-within {
+  opacity: 1;
+}
+
+/* ── Friendly PortWatch Rule Check Box (LabRunsView) ─────────────────────── */
+.lab-rule-friendly-box {
+  margin-bottom: 12px;
+  padding: 9px 12px;
+  border-radius: 6px;
+  border: 1px solid rgba(245, 158, 11, 0.36);
+  background: rgba(245, 158, 11, 0.07);
+}
+
+.lab-rule-friendly-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.lab-rule-reasons {
+  margin: 8px 0 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
