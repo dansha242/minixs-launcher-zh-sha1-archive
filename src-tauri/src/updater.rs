@@ -70,6 +70,46 @@ static SELF_UPDATE_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 pub const LAUNCHER_SETUP_ASSET: &str = "MiniVI-Launcher-setup.exe";
 pub const LAUNCHER_PORTABLE_ASSET: &str = "MiniVI-Launcher-portable.exe";
 pub const LAUNCHER_SHA256SUMS_ASSET: &str = "SHA256SUMS.txt";
+pub const LAUNCHER_LINUX_APPIMAGE_ASSET: &str = "MiniXS-Launcher-linux-x86_64.AppImage";
+pub const LAUNCHER_LINUX_SHA256SUMS_ASSET: &str = "SHA256SUMS-linux.txt";
+
+/// Release asset names for the running platform: `(setup, portable, checksums)`.
+/// On Linux the AppImage takes the "portable" slot; there is no installer asset.
+fn platform_launcher_assets() -> (Option<&'static str>, &'static str, &'static str) {
+    if cfg!(windows) {
+        (
+            Some(LAUNCHER_SETUP_ASSET),
+            LAUNCHER_PORTABLE_ASSET,
+            LAUNCHER_SHA256SUMS_ASSET,
+        )
+    } else {
+        (
+            None,
+            LAUNCHER_LINUX_APPIMAGE_ASSET,
+            LAUNCHER_LINUX_SHA256SUMS_ASSET,
+        )
+    }
+}
+
+/// Path of the running AppImage (`$APPIMAGE`), if the launcher was started from one.
+#[cfg(not(windows))]
+fn running_appimage_path() -> Option<PathBuf> {
+    std::env::var_os("APPIMAGE")
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+}
+
+/// Whether this launcher instance can replace itself with a downloaded release.
+fn platform_can_self_update() -> bool {
+    #[cfg(windows)]
+    {
+        true
+    }
+    #[cfg(not(windows))]
+    {
+        running_appimage_path().is_some()
+    }
+}
 pub const LEGACY_INSTALL_DIR_NAME: &str = "MiniVI Launcher";
 pub const CURRENT_INSTALL_DIR_NAME: &str = "MiniXS Launcher";
 pub const LEGACY_CLEANUP_ARG: &str = "--cleanup-legacy-install";
@@ -1068,6 +1108,7 @@ pub fn build_launcher_update_from_tag(
     let latest_clean = clean_tag.trim_start_matches(['v', 'V']).to_owned();
     let update_available = is_newer_version(LAUNCHER_VERSION, &latest_clean);
     let dl_base = format!("{LAUNCHER_RELEASES_DOWNLOAD_BASE}/{clean_tag}");
+    let (setup_asset, portable_asset, sums_asset) = platform_launcher_assets();
     LauncherUpdateInfo {
         current_version: LAUNCHER_VERSION.to_owned(),
         latest_version: latest_clean,
@@ -1075,11 +1116,11 @@ pub fn build_launcher_update_from_tag(
         release_url: release_url.to_owned(),
         notes: String::new(),
         install_mode: install_mode.to_owned(),
-        setup_download_url: Some(format!("{dl_base}/{LAUNCHER_SETUP_ASSET}")),
-        portable_download_url: Some(format!("{dl_base}/{LAUNCHER_PORTABLE_ASSET}")),
-        checksums_url: Some(format!("{dl_base}/{LAUNCHER_SHA256SUMS_ASSET}")),
+        setup_download_url: setup_asset.map(|a| format!("{dl_base}/{a}")),
+        portable_download_url: Some(format!("{dl_base}/{portable_asset}")),
+        checksums_url: Some(format!("{dl_base}/{sums_asset}")),
         asset_size_bytes: None,
-        can_auto_update: cfg!(windows),
+        can_auto_update: platform_can_self_update(),
     }
 }
 
@@ -1698,18 +1739,18 @@ pub async fn check_launcher_update(
             let latest_clean = rel.tag_name.trim_start_matches(['v', 'V']).to_owned();
             let update_available = is_newer_version(LAUNCHER_VERSION, &latest_clean);
 
-            let setup_asset = rel
-                .assets
-                .iter()
-                .find(|a| a.name.eq_ignore_ascii_case(LAUNCHER_SETUP_ASSET));
+            let (setup_name, portable_name, sums_name) = platform_launcher_assets();
+            let setup_asset = setup_name.and_then(|n| {
+                rel.assets.iter().find(|a| a.name.eq_ignore_ascii_case(n))
+            });
             let portable_asset = rel
                 .assets
                 .iter()
-                .find(|a| a.name.eq_ignore_ascii_case(LAUNCHER_PORTABLE_ASSET));
+                .find(|a| a.name.eq_ignore_ascii_case(portable_name));
             let checksums_asset = rel
                 .assets
                 .iter()
-                .find(|a| a.name.eq_ignore_ascii_case(LAUNCHER_SHA256SUMS_ASSET));
+                .find(|a| a.name.eq_ignore_ascii_case(sums_name));
 
             let chosen_asset = if install_mode == "installed" {
                 setup_asset.or(portable_asset)
@@ -1728,7 +1769,7 @@ pub async fn check_launcher_update(
                 portable_download_url: portable_asset.and_then(GhAsset::resolved_download_url),
                 checksums_url: checksums_asset.and_then(GhAsset::resolved_download_url),
                 asset_size_bytes: chosen_asset.map(|a| a.size),
-                can_auto_update: cfg!(windows)
+                can_auto_update: platform_can_self_update()
                     && chosen_asset
                         .and_then(GhAsset::resolved_download_url)
                         .is_some(),
@@ -2062,8 +2103,7 @@ pub async fn install_launcher_update(
 ) -> Result<()> {
     #[cfg(not(windows))]
     {
-        let _ = (app, runner, update);
-        anyhow::bail!("Self-update is not available on Linux. Download the new release manually.");
+        install_launcher_update_appimage(app, runner, update).await
     }
 
     #[cfg(windows)]
@@ -2262,6 +2302,192 @@ pub async fn install_launcher_update(
     app.exit(0);
     Ok(())
     }
+}
+
+/// Linux self-update: downloads the release AppImage, verifies it against `SHA256SUMS-linux.txt`,
+/// atomically replaces the running `$APPIMAGE` and relaunches it.
+#[cfg(not(windows))]
+async fn install_launcher_update_appimage(
+    app: &AppHandle,
+    runner: &SharedRunner,
+    update: &LauncherUpdateInfo,
+) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::process::CommandExt;
+
+    let target = running_appimage_path().context(
+        "Self-update on Linux only works from the AppImage. Download the new release manually.",
+    )?;
+    let download_url = update
+        .portable_download_url
+        .as_deref()
+        .context("No AppImage asset was found on this release.")?;
+
+    {
+        let runner_guard = runner.lock().await;
+        check_self_update_allowed(&runner_guard)?;
+    }
+    if SELF_UPDATE_IN_PROGRESS.swap(true, Ordering::SeqCst) {
+        anyhow::bail!("An update is already in progress.");
+    }
+    let guard = UpdateInProgressGuard;
+
+    let emit = |stage: &str, percent: f64, message: String| {
+        let _ = app.emit(
+            "launcher-update-progress",
+            LauncherUpdateProgress {
+                stage: stage.to_owned(),
+                percent,
+                message,
+            },
+        );
+    };
+
+    // Download next to the target so the final rename is atomic (same filesystem).
+    let part_path = {
+        let mut name = target.file_name().unwrap_or_default().to_os_string();
+        name.push(".update.part");
+        target.with_file_name(name)
+    };
+    let cleanup = |p: &Path| {
+        let _ = std::fs::remove_file(p);
+    };
+
+    let client = reqwest::Client::builder()
+        .user_agent(USER_AGENT)
+        .timeout(std::time::Duration::from_secs(300))
+        .build()?;
+
+    emit(
+        "downloading",
+        4.0,
+        format!("Downloading MiniXS Launcher v{}...", update.latest_version),
+    );
+    let resp = client
+        .get(download_url)
+        .send()
+        .await
+        .context("downloading AppImage")?;
+    if !resp.status().is_success() {
+        anyhow::bail!("Download failed with HTTP {}", resp.status());
+    }
+    let total_bytes = resp
+        .content_length()
+        .or(update.asset_size_bytes)
+        .unwrap_or(0);
+    let mut downloaded: u64 = 0;
+    let mut hasher = Sha256::new();
+    let mut file = std::fs::File::create(&part_path).with_context(|| {
+        format!(
+            "creating {} (is the AppImage folder writable?)",
+            part_path.display()
+        )
+    })?;
+    let mut stream = resp.bytes_stream();
+    let mut last_pct_emit = 0.0_f64;
+    while let Some(chunk) = stream.next().await {
+        let bytes = match chunk {
+            Ok(b) => b,
+            Err(e) => {
+                cleanup(&part_path);
+                return Err(e).context("reading launcher update download stream");
+            }
+        };
+        file.write_all(&bytes)?;
+        hasher.update(&bytes);
+        downloaded += bytes.len() as u64;
+        if total_bytes > 0 {
+            let pct = 5.0 + (downloaded as f64 / total_bytes as f64) * 75.0;
+            if pct - last_pct_emit >= 2.0 {
+                last_pct_emit = pct;
+                emit(
+                    "downloading",
+                    pct,
+                    format!(
+                        "Downloading v{} ({:.1} / {:.1} MB)...",
+                        update.latest_version,
+                        downloaded as f64 / (1024.0 * 1024.0),
+                        total_bytes as f64 / (1024.0 * 1024.0),
+                    ),
+                );
+            }
+        }
+    }
+    file.flush()?;
+    drop(file);
+
+    let actual_sha: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    emit("verifying", 85.0, "Verifying SHA-256 checksum...".to_owned());
+
+    // Checksums are mandatory on Linux: we are about to overwrite our own executable.
+    let verify = async {
+        let sums_url = update
+            .checksums_url
+            .as_deref()
+            .context("This release has no SHA256SUMS-linux.txt")?;
+        let sums_resp = client
+            .get(sums_url)
+            .send()
+            .await
+            .context("downloading SHA256SUMS-linux.txt")?;
+        if !sums_resp.status().is_success() {
+            anyhow::bail!(
+                "Could not fetch SHA256SUMS-linux.txt (HTTP {})",
+                sums_resp.status()
+            );
+        }
+        let sums_text = sums_resp.text().await?;
+        let expected = parse_sha256_for_exact_file(&sums_text, LAUNCHER_LINUX_APPIMAGE_ASSET)
+            .with_context(|| {
+                format!("SHA256SUMS-linux.txt has no entry for {LAUNCHER_LINUX_APPIMAGE_ASSET}")
+            })?;
+        verify_sha256(&actual_sha, &expected)
+    };
+    if let Err(e) = verify.await {
+        cleanup(&part_path);
+        return Err(e);
+    }
+
+    {
+        let runner_guard = runner.lock().await;
+        if let Err(e) = check_self_update_allowed(&runner_guard) {
+            cleanup(&part_path);
+            return Err(e);
+        }
+    }
+
+    emit(
+        "installing",
+        96.0,
+        format!("Installing v{} — restarting launcher...", update.latest_version),
+    );
+    if let Err(e) = std::fs::set_permissions(&part_path, std::fs::Permissions::from_mode(0o755))
+        .and_then(|_| std::fs::rename(&part_path, &target))
+    {
+        cleanup(&part_path);
+        return Err(e).with_context(|| format!("replacing {}", target.display()));
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(650)).await;
+
+    // Relaunch the new AppImage once this process has exited.
+    let mut cmd = std::process::Command::new("sh");
+    cmd.args(["-c", "sleep 1; exec \"$0\"", &target.to_string_lossy()])
+        .env_remove("APPDIR")
+        .env_remove("ARGV0")
+        .env_remove("OWD")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0);
+    cmd.spawn().context("relaunching updated AppImage")?;
+
+    std::mem::forget(guard);
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        std::process::exit(0);
+    });
+    app.exit(0);
+    Ok(())
 }
 
 fn quick_version_probe(program: &str, args: &[&str]) -> Option<String> {
@@ -3383,15 +3609,28 @@ mod tests {
             "installed",
         );
         assert!(upd.update_available);
-        assert_eq!(upd.can_auto_update, cfg!(windows));
-        assert_eq!(
-            upd.setup_download_url.as_deref(),
-            Some("https://github.com/Androtim/MiniXS-Launcher/releases/download/v9.9.9/MiniVI-Launcher-setup.exe")
-        );
-        assert_eq!(
-            upd.checksums_url.as_deref(),
-            Some("https://github.com/Androtim/MiniXS-Launcher/releases/download/v9.9.9/SHA256SUMS.txt")
-        );
+        let base = "https://github.com/Androtim/MiniXS-Launcher/releases/download/v9.9.9";
+        if cfg!(windows) {
+            assert_eq!(upd.can_auto_update, true);
+            assert_eq!(
+                upd.setup_download_url.as_deref(),
+                Some(format!("{base}/MiniVI-Launcher-setup.exe").as_str())
+            );
+            assert_eq!(
+                upd.checksums_url.as_deref(),
+                Some(format!("{base}/SHA256SUMS.txt").as_str())
+            );
+        } else {
+            assert_eq!(upd.setup_download_url, None);
+            assert_eq!(
+                upd.portable_download_url.as_deref(),
+                Some(format!("{base}/MiniXS-Launcher-linux-x86_64.AppImage").as_str())
+            );
+            assert_eq!(
+                upd.checksums_url.as_deref(),
+                Some(format!("{base}/SHA256SUMS-linux.txt").as_str())
+            );
+        }
     }
 
     #[test]

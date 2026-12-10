@@ -46,6 +46,13 @@ const STREAMLINE_DLLS: [&str; 8] = [
     "nvngx_dlssg.dll",
 ];
 
+const MFG_URL: &str =
+    "https://github.com/dashdogy/MFG-Unlocker/releases/download/v1.7.2/MFGUnlocker-v1.7.2.zip";
+pub const MFG_ZIP_SHA256: &str =
+    "e002d624e3e7ba5cedab7211043c096fe8f555c30ff43500235a0686c7893f22";
+pub const MFG_DLL_SHA256: &str =
+    "a9b1c01727fa72763bef8f604e44ec165ce1c98272de00719572b766a11cf28f";
+
 /// The folder that still needs the compiler: beside `build_exe`, if that is a Windows program
 /// without one. A compiler already there is never replaced.
 pub fn missing_compiler_dir(build_exe: &Path) -> Option<&Path> {
@@ -203,6 +210,149 @@ pub async fn install_dlss(
     extract_streamline_dlls_from_zip(&bytes, &dest_dir)
 }
 
+fn is_mfg_doc_file(file_name: &str) -> bool {
+    let upper = file_name.to_ascii_uppercase();
+    upper == "LICENSE"
+        || upper.starts_with("LICENSE.")
+        || upper == "NOTICE"
+        || upper.starts_with("NOTICE.")
+        || upper == "README"
+        || upper.starts_with("README.")
+}
+
+fn write_atomic(dir: &Path, file_name: &str, bytes: &[u8]) -> Result<(), String> {
+    let part = dir.join(format!("{file_name}.part"));
+    std::fs::write(&part, bytes)
+        .and_then(|()| std::fs::rename(&part, dir.join(file_name)))
+        .map_err(|e| format!("Could not write {file_name} to {}: {e}", dir.display()))
+}
+
+/// Extracts `MFGUnlocker.dll` (verifying PE header and optional zip/DLL SHA-256 checksums) plus
+/// any bundled `LICENSE`/`NOTICE`/`README` files into `dest_dir` atomically via `.part` + rename.
+pub fn extract_mfg_from_zip_with_hashes(
+    zip_bytes: &[u8],
+    dest_dir: &Path,
+    expected_zip_sha256: Option<&str>,
+    expected_dll_sha256: Option<&str>,
+) -> Result<Vec<String>, String> {
+    use std::io::Read;
+
+    if let Some(expected_zip) = expected_zip_sha256 {
+        let actual_zip = format!("{:x}", Sha256::digest(zip_bytes));
+        if !actual_zip.eq_ignore_ascii_case(expected_zip) {
+            return Err(format!(
+                "MFGUnlocker-v1.7.2.zip failed its SHA-256 checksum ({actual_zip}); not installed."
+            ));
+        }
+    }
+
+    let cursor = std::io::Cursor::new(zip_bytes);
+    let mut archive = zip::ZipArchive::new(cursor)
+        .map_err(|e| format!("Downloaded MFG Unlocker archive is invalid: {e}"))?;
+
+    let mut dll_bytes: Option<Vec<u8>> = None;
+    let mut doc_entries: Vec<(String, Vec<u8>)> = Vec::new();
+
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| format!("Could not read MFG Unlocker archive entry: {e}"))?;
+        if entry.is_dir() {
+            continue;
+        }
+        let norm_name = entry.name().replace('\\', "/");
+        if norm_name.split('/').any(|seg| seg == "..") {
+            continue;
+        }
+        let Some(base_name) = norm_name.rsplit('/').next().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+
+        if base_name.eq_ignore_ascii_case("MFGUnlocker.dll") {
+            let mut buf = Vec::with_capacity(entry.size().min(32 * 1024 * 1024) as usize);
+            entry
+                .read_to_end(&mut buf)
+                .map_err(|e| format!("Could not extract MFGUnlocker.dll: {e}"))?;
+            if buf.len() < 2 || &buf[..2] != b"MZ" {
+                return Err("MFGUnlocker.dll in archive is not a valid PE DLL.".to_owned());
+            }
+            if let Some(expected_dll) = expected_dll_sha256 {
+                let actual_dll = format!("{:x}", Sha256::digest(&buf));
+                if !actual_dll.eq_ignore_ascii_case(expected_dll) {
+                    return Err(format!(
+                        "MFGUnlocker.dll failed its SHA-256 checksum ({actual_dll}); not installed."
+                    ));
+                }
+            }
+            dll_bytes = Some(buf);
+        } else if is_mfg_doc_file(base_name) && entry.size() <= 2 * 1024 * 1024 {
+            let mut buf = Vec::with_capacity(entry.size() as usize);
+            if entry.read_to_end(&mut buf).is_ok() {
+                if !doc_entries
+                    .iter()
+                    .any(|(existing, _)| existing.eq_ignore_ascii_case(base_name))
+                {
+                    doc_entries.push((base_name.to_owned(), buf));
+                }
+            }
+        }
+    }
+
+    let Some(dll_buf) = dll_bytes else {
+        return Err("MFGUnlocker.dll was not found inside the MFG Unlocker archive.".to_owned());
+    };
+
+    std::fs::create_dir_all(dest_dir)
+        .map_err(|e| format!("Could not create {}: {e}", dest_dir.display()))?;
+
+    let mut extracted = Vec::new();
+    write_atomic(dest_dir, "MFGUnlocker.dll", &dll_buf)?;
+    extracted.push("MFGUnlocker.dll".to_owned());
+    for (doc_name, doc_buf) in doc_entries {
+        write_atomic(dest_dir, &doc_name, &doc_buf)?;
+        extracted.push(doc_name);
+    }
+
+    Ok(extracted)
+}
+
+/// Verifies pinned SHA-256 hashes for both `MFGUnlocker-v1.7.2.zip` and `MFGUnlocker.dll` and
+/// extracts `MFGUnlocker.dll` + license/readme docs into `dest_dir`.
+pub fn extract_mfg_from_zip(zip_bytes: &[u8], dest_dir: &Path) -> Result<Vec<String>, String> {
+    extract_mfg_from_zip_with_hashes(
+        zip_bytes,
+        dest_dir,
+        Some(MFG_ZIP_SHA256),
+        Some(MFG_DLL_SHA256),
+    )
+}
+
+/// Native Linux downloader for MFG Unlocker v1.7.2 (avoids `MiniXS.exe get-mfg` invoking Windows
+/// `powershell.exe` under Wine/Proton). Verifies both archive and DLL SHA-256 checksums and writes
+/// `<victory_home>/mfg-unlocker/MFGUnlocker.dll` atomically.
+pub async fn install_mfg(
+    victory_home: &Path,
+    on_status: impl Fn(&str),
+) -> Result<Vec<String>, String> {
+    let dest_dir = victory_home.join("mfg-unlocker");
+    on_status("Downloading MFG Unlocker v1.7.2...");
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(300))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let bytes = client
+        .get(MFG_URL)
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(|e| format!("Could not download MFG Unlocker v1.7.2: {e}"))?
+        .bytes()
+        .await
+        .map_err(|e| format!("Could not download MFG Unlocker v1.7.2: {e}"))?;
+    on_status("Verifying SHA-256 and extracting MFGUnlocker.dll...");
+    extract_mfg_from_zip(&bytes, &dest_dir)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -286,5 +436,109 @@ mod tests {
         let bad_dest = tempfile::tempdir().unwrap();
         let err = extract_streamline_dlls_from_zip(bad_buf.get_ref(), bad_dest.path()).unwrap_err();
         assert!(err.contains("sl.interposer.dll"), "unexpected err: {err}");
+    }
+
+    #[test]
+    fn extracts_mfg_dll_and_docs_with_sha256_verification_and_rejects_mismatches() {
+        use std::io::Write;
+
+        // Verify pinned SHA-256 constants match expected v1.7.2 hashes
+        assert_eq!(
+            MFG_ZIP_SHA256,
+            "e002d624e3e7ba5cedab7211043c096fe8f555c30ff43500235a0686c7893f22"
+        );
+        assert_eq!(
+            MFG_DLL_SHA256,
+            "a9b1c01727fa72763bef8f604e44ec165ce1c98272de00719572b766a11cf28f"
+        );
+
+        let fake_dll = b"MZ-synthetic-mfg-unlocker-pe-bytes";
+        let expected_dll_sha = format!("{:x}", Sha256::digest(fake_dll));
+
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("MFGUnlocker-v1.7.2/MFGUnlocker.dll", opts)
+                .unwrap();
+            zw.write_all(fake_dll).unwrap();
+            zw.start_file("MFGUnlocker-v1.7.2/LICENSE", opts).unwrap();
+            zw.write_all(b"MIT License").unwrap();
+            zw.start_file("MFGUnlocker-v1.7.2/README.md", opts).unwrap();
+            zw.write_all(b"# MFG Unlocker").unwrap();
+            zw.start_file("MFGUnlocker-v1.7.2/NOTICE.txt", opts)
+                .unwrap();
+            zw.write_all(b"Third-party notices").unwrap();
+            zw.start_file("MFGUnlocker-v1.7.2/extra.pdb", opts)
+                .unwrap();
+            zw.write_all(b"ignore me").unwrap();
+            zw.finish().unwrap();
+        }
+        let zip_bytes = buf.into_inner();
+        let expected_zip_sha = format!("{:x}", Sha256::digest(&zip_bytes));
+
+        // 1. Valid zip + DLL SHA-256 extracts MFGUnlocker.dll + docs atomically
+        let dest = tempfile::tempdir().unwrap();
+        let extracted = extract_mfg_from_zip_with_hashes(
+            &zip_bytes,
+            dest.path(),
+            Some(&expected_zip_sha),
+            Some(&expected_dll_sha),
+        )
+        .unwrap();
+        assert_eq!(extracted.len(), 4);
+        assert!(dest.path().join("MFGUnlocker.dll").is_file());
+        assert_eq!(std::fs::read(dest.path().join("MFGUnlocker.dll")).unwrap(), fake_dll);
+        assert!(dest.path().join("LICENSE").is_file());
+        assert!(dest.path().join("README.md").is_file());
+        assert!(dest.path().join("NOTICE.txt").is_file());
+        assert!(!dest.path().join("extra.pdb").exists());
+        assert!(!dest.path().join("MFGUnlocker.dll.part").exists());
+
+        // 2. Wrong zip SHA-256 rejects without writing any file
+        let bad_zip_dest = tempfile::tempdir().unwrap();
+        let err_zip = extract_mfg_from_zip_with_hashes(
+            &zip_bytes,
+            bad_zip_dest.path(),
+            Some("0000000000000000000000000000000000000000000000000000000000000000"),
+            Some(&expected_dll_sha),
+        )
+        .unwrap_err();
+        assert!(err_zip.contains("SHA-256 checksum"), "unexpected err: {err_zip}");
+        assert!(!bad_zip_dest.path().join("MFGUnlocker.dll").exists());
+
+        // 3. Matching zip SHA-256 but wrong DLL SHA-256 rejects without writing MFGUnlocker.dll
+        let bad_dll_dest = tempfile::tempdir().unwrap();
+        let err_dll = extract_mfg_from_zip_with_hashes(
+            &zip_bytes,
+            bad_dll_dest.path(),
+            Some(&expected_zip_sha),
+            Some("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"),
+        )
+        .unwrap_err();
+        assert!(
+            err_dll.contains("MFGUnlocker.dll") && err_dll.contains("SHA-256 checksum"),
+            "unexpected err: {err_dll}"
+        );
+        assert!(!bad_dll_dest.path().join("MFGUnlocker.dll").exists());
+
+        // 4. Archive missing MFGUnlocker.dll fails cleanly
+        let mut empty_zip = std::io::Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut empty_zip);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("README.md", opts).unwrap();
+            zw.write_all(b"only docs").unwrap();
+            zw.finish().unwrap();
+        }
+        let missing_dest = tempfile::tempdir().unwrap();
+        let err_missing = extract_mfg_from_zip_with_hashes(
+            empty_zip.get_ref(),
+            missing_dest.path(),
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert!(err_missing.contains("MFGUnlocker.dll"), "unexpected err: {err_missing}");
     }
 }

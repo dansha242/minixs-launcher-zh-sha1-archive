@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Check,
@@ -62,6 +62,17 @@ import type {
 
 export default function App() {
   const [state, setState] = useState<BootstrapState | null>(null);
+  // Hardware with `gpu` swapped for the adapter pinned in Settings, so every capability
+  // check (RT, mesh shaders, DLSS) follows the GPU the game will actually run on.
+  const hw = useMemo(() => {
+    const hardware = state?.hardware;
+    if (!hardware) return null;
+    const pinned = state?.config.launch_settings.gpu_adapter;
+    const selected = pinned
+      ? hardware.all_gpus.find((g) => g.name === pinned)
+      : undefined;
+    return selected ? { ...hardware, gpu: selected } : hardware;
+  }, [state?.hardware, state?.config.launch_settings.gpu_adapter]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<NavTab>("play");
 
@@ -1135,7 +1146,7 @@ export default function App() {
 
         // Guardrail 2: 6 GB VRAM GPU with RT On or >1080p enabled
         const is6GbCard =
-          state.hardware.gpu.vram_mb > 0 && state.hardware.gpu.vram_mb <= 6656;
+          (hw ?? state.hardware).gpu.vram_mb > 0 && (hw ?? state.hardware).gpu.vram_mb <= 6656;
         const isAbove1080p =
           (s.console_profile !== "series-s" &&
             ["1440", "4k", "1080to1440", "native"].includes(s.resolution)) ||
@@ -1162,7 +1173,7 @@ export default function App() {
           : `Series X ${s.resolution === "native" ? "Native" : s.resolution}`;
       const rtLabel = s.ray_tracing_mode === "hw" ? "HW RT On" : "RT Off";
       showToast(
-        `Auto-Tuned for ${state.hardware.gpu.name}: ${resLabel}, ${rtLabel}, Auto Stream Budget.`
+        `Auto-Tuned for ${(hw ?? state.hardware).gpu.name}: ${resLabel}, ${rtLabel}, Auto Stream Budget.`
       );
     } catch (e) {
       showToast(`Auto-Tune failed: ${e}`, "error");
@@ -1763,7 +1774,7 @@ export default function App() {
           {activeTab === "play" && (
             <PlayView
               isWindows={state.platform === "windows"}
-              hardware={state.hardware}
+              hardware={hw ?? state.hardware}
               config={state.config}
               preflight={state.preflight}
               toolchain={state.toolchain}
@@ -1889,7 +1900,7 @@ export default function App() {
             <SetupView
               isWindows={state.platform === "windows"}
               victoryHomePath={state.victory_home_path}
-              hardware={state.hardware}
+              hardware={hw ?? state.hardware}
               config={state.config}
               preflight={state.preflight}
               processStatus={state.process_status}
@@ -1932,7 +1943,7 @@ export default function App() {
                   />
                 )
               }
-              hardware={state.hardware}
+              hardware={hw ?? state.hardware}
               recommendation={state.recommendation}
               activeBuildVersion={activeBuild?.version ?? null}
               activeBuildExeName={
@@ -2654,7 +2665,7 @@ export default function App() {
               appliedApplicationId={state.config.tester_application_id ?? null}
               autoOpenApplication={autoOpenTesterApp}
               onConsumeAutoOpenApplication={() => setAutoOpenTesterApp(false)}
-              hardware={state.hardware}
+              hardware={hw ?? state.hardware}
               activeBuildVersion={activeBuild?.version ?? null}
               activeProfileId={state.config.active_profile_id}
               settings={state.config.launch_settings}
@@ -2759,10 +2770,10 @@ export default function App() {
       {/* Native Bottom Hardware & Status Bar */}
       <footer className="statusbar mono">
         <div className="statusbar-group">
-          <span>{state.hardware.gpu.name}</span>
-          <span>{state.hardware.gpu.vram_gb_label}</span>
-          <span>{state.hardware.system_ram_gb_label} RAM</span>
-          <span>{state.hardware.os_name.replace(/\s*\(Build\s+\d+\)/i, "")}</span>
+          <span>{(hw ?? state.hardware).gpu.name}</span>
+          <span>{(hw ?? state.hardware).gpu.vram_gb_label}</span>
+          <span>{(hw ?? state.hardware).system_ram_gb_label} RAM</span>
+          <span>{(hw ?? state.hardware).os_name.replace(/\s*\(Build\s+\d+\)/i, "")}</span>
         </div>
         <div className="statusbar-group">
           {isSourceBuild && (
@@ -3149,7 +3160,7 @@ export default function App() {
                 <AlertTriangle size={22} strokeWidth={2.1} className="prelaunch-warn-icon" />
                 <div>
                   <h2 id="vram-6gb-guard-title" className="modal-title">
-                    6 GB VRAM GPU detected ({state.hardware.gpu.vram_gb_label})
+                    6 GB VRAM GPU detected ({(hw ?? state.hardware).gpu.vram_gb_label})
                   </h2>
                   <p className="modal-desc" style={{ marginTop: 4 }}>
                     Windows and open browsers reserve roughly <strong>~1 GB of VRAM</strong>,
@@ -3292,10 +3303,10 @@ export default function App() {
               <button
                 type="button"
                 className="prelaunch-warn-action-btn"
-                disabled={seriesXrtModalBusy || !state.hardware.gpu.supports_dxr11}
+                disabled={seriesXrtModalBusy || !(hw ?? state.hardware).gpu.supports_dxr11}
                 onClick={handleSeriesXModalEnableHwRt}
                 title={
-                  state.hardware.gpu.supports_dxr11
+                  (hw ?? state.hardware).gpu.supports_dxr11
                     ? "Enable Hardware RT (DXR 1.1) on Series X and launch"
                     : "Requires a DXR 1.1 GPU (NVIDIA RTX, AMD RDNA 2+, or Intel Arc)"
                 }
@@ -3307,7 +3318,7 @@ export default function App() {
                   )}
                 </span>
                 <span className="prelaunch-warn-action-sub">
-                  {state.hardware.gpu.supports_dxr11
+                  {(hw ?? state.hardware).gpu.supports_dxr11
                     ? "Full Series X RTGI indirect lighting (~270 MB VRAM, no overexposure)."
                     : "Unavailable — detected GPU does not report DXR 1.1 Hardware RT support."}
                 </span>
@@ -3424,7 +3435,7 @@ export default function App() {
       {doctorReport && (
         <DoctorModal
           report={doctorReport}
-          hardware={state.hardware}
+          hardware={hw ?? state.hardware}
           launcherVersion={state.launcher_version}
           onCleanStaleCache={async () => {
             try {
