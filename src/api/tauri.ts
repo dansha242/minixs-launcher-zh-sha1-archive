@@ -8,6 +8,7 @@ import type {
   BuildToolchainStatus,
   ClearCacheResult,
   ConfigAndPreflight,
+  ControlsIniState,
   DoctorBadge,
   DoctorReport,
   F10SettingsSyncedPayload,
@@ -307,6 +308,18 @@ export const api = {
     invoke<PresentMonRecordingState>("start_presentmon_capture_cmd"),
   stopPresentmonCapture: () =>
     invoke<PresentMonRecordingState>("stop_presentmon_capture_cmd"),
+
+  dismissBanner: (bannerId: string) =>
+    invoke<LauncherConfig>("dismiss_banner", { bannerId }),
+  resetDismissedBanners: () => invoke<LauncherConfig>("reset_dismissed_banners"),
+  getControlsIni: () => invoke<ControlsIniState>("get_controls_ini"),
+  setControlBinding: (key: string, value: string) =>
+    invoke<ControlsIniState>("set_control_binding", { key, value }),
+  applyControlsLayout: (layout: string) =>
+    invoke<ControlsIniState>("apply_controls_layout", { layout }),
+  resetControlsPreset: (preset: string, layout: string) =>
+    invoke<ControlsIniState>("reset_controls_preset", { preset, layout }),
+  openControlsIniFolder: () => invoke<void>("open_controls_ini_folder"),
 
   syncF10Settings: () => invoke<F10SettingsSyncedPayload | null>("sync_f10_settings"),
 

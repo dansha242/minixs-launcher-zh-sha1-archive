@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { ArrowRight, ChevronDown, ChevronRight, FolderOpen, Puzzle, RefreshCw, Save, Trash2, X } from "lucide-react";
 
+import { ControlsKeybindsSection } from "./ControlsKeybindsSection";
 import { MemoryBudgetBar } from "./MemoryBudgetBar";
 import { resolveSelectedGpu } from "../utils/memoryEstimate";
 
@@ -89,6 +90,8 @@ interface SettingsViewProps {
   onInstallDlssSdk?: () => void;
   onOpenSetupTab?: () => void;
   installingFsrSdk?: boolean;
+  dismissedBannersCount?: number;
+  onResetDismissedBanners?: () => void;
   isWindows: boolean;
   linuxRunnerSection: ReactNode;
 }
@@ -286,6 +289,8 @@ export function SettingsView({
   onInstallDlssSdk,
   onOpenSetupTab,
   installingFsrSdk = false,
+  dismissedBannersCount = 0,
+  onResetDismissedBanners,
 }: SettingsViewProps) {
   const [advancedGraphicsOpen, setAdvancedGraphicsOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -1854,6 +1859,10 @@ export function SettingsView({
             </div>
           )}
 
+          {isV2Build && (
+            <ControlsKeybindsSection dataDirKey={settings.data_dir ?? defaultDataDir} />
+          )}
+
           <div className="flat-row">
             <div className="flat-row-main">
               <span className="flat-row-title">Skip Intro Videos</span>
@@ -2250,6 +2259,22 @@ export function SettingsView({
               <span className="switch-track"><span className="switch-thumb" /></span>
             </label>
           </div>
+
+          {dismissedBannersCount > 0 && onResetDismissedBanners && (
+            <div className="flat-row">
+              <div className="flat-row-main">
+                <span className="flat-row-title">Dismissed Play Notifications</span>
+                <span className="flat-row-sub">
+                  {dismissedBannersCount} notification{" "}
+                  {dismissedBannersCount === 1 ? "banner is" : "banners are"} currently hidden on
+                  the Play tab.
+                </span>
+              </div>
+              <button type="button" className="btn" onClick={onResetDismissedBanners}>
+                Restore Banners
+              </button>
+            </div>
+          )}
 
           <div className="flat-row">
             <div className="flat-row-main">

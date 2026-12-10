@@ -377,6 +377,26 @@ pub struct LauncherConfig {
     /// Linux Wine/umu/Proton runner configuration (ignored on Windows).
     #[serde(default)]
     pub linux_runner: crate::wine::LinuxRunnerConfig,
+    /// Notification/advisory banner IDs explicitly dismissed by the user (persisted across restarts).
+    #[serde(default)]
+    pub dismissed_banner_ids: Vec<String>,
+}
+
+/// Persists `banner_id` in `cfg.dismissed_banner_ids` (deduplicated, capped to 128 most recent).
+pub fn record_dismissed_banner(cfg: &mut LauncherConfig, banner_id: &str) -> bool {
+    let trimmed = banner_id.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if cfg.dismissed_banner_ids.iter().any(|id| id == trimmed) {
+        return false;
+    }
+    cfg.dismissed_banner_ids.push(trimmed.to_owned());
+    if cfg.dismissed_banner_ids.len() > 128 {
+        let excess = cfg.dismissed_banner_ids.len() - 128;
+        cfg.dismissed_banner_ids.drain(0..excess);
+    }
+    true
 }
 
 /// Records a Play launch on `minivi_version` and automatically marks `last_warmed_minivi_version`
@@ -452,6 +472,7 @@ impl Default for LauncherConfig {
             pre_lab_settings: None,
             share_pipeline_hashes: None,
             linux_runner: crate::wine::LinuxRunnerConfig::default(),
+            dismissed_banner_ids: Vec::new(),
         }
     }
 }
@@ -5886,5 +5907,28 @@ mod tests {
         assert_eq!(cfg.launch_settings.fsr_fg_version, "auto");
         assert!(cfg.launch_settings.reflex_sleep);
         assert_eq!(payload2.changed_keys.len(), 5);
+    }
+
+    #[test]
+    fn dismissed_banner_ids_defaults_empty_deduplicates_and_persists() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let legacy: LauncherConfig = serde_json::from_str("{}").unwrap();
+        assert!(legacy.dismissed_banner_ids.is_empty());
+
+        let mut cfg = LauncherConfig::default();
+        assert!(record_dismissed_banner(&mut cfg, "builtin:portwatch-lab-v2"));
+        assert!(!record_dismissed_banner(&mut cfg, "builtin:portwatch-lab-v2"));
+        assert!(record_dismissed_banner(&mut cfg, "inline:playability-live"));
+        save_config_to(&path, &cfg).unwrap();
+
+        let loaded = load_config_from(&path);
+        assert_eq!(
+            loaded.dismissed_banner_ids,
+            vec![
+                "builtin:portwatch-lab-v2".to_owned(),
+                "inline:playability-live".to_owned()
+            ]
+        );
     }
 }

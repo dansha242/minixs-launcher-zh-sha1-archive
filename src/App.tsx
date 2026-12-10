@@ -1882,6 +1882,26 @@ export default function App() {
                   setModsBusy(false);
                 }
               }}
+              onDismissBanner={async (bannerId) => {
+                setState((prev) => {
+                  if (!prev) return prev;
+                  const existing = prev.config.dismissed_banner_ids ?? [];
+                  if (existing.includes(bannerId)) return prev;
+                  return {
+                    ...prev,
+                    config: {
+                      ...prev.config,
+                      dismissed_banner_ids: [...existing, bannerId],
+                    },
+                  };
+                });
+                try {
+                  const config = await api.dismissBanner(bannerId);
+                  setState((prev) => (prev ? { ...prev, config } : prev));
+                } catch {
+                  // Optimistic state already applied; ignore transient disk error.
+                }
+              }}
             />
           )}
 
@@ -2190,6 +2210,16 @@ export default function App() {
                 state.process_status.phase === "preloading" ||
                 state.process_status.phase === "helper_running"
               }
+              dismissedBannersCount={state.config.dismissed_banner_ids?.length ?? 0}
+              onResetDismissedBanners={async () => {
+                try {
+                  const config = await api.resetDismissedBanners();
+                  setState((prev) => (prev ? { ...prev, config } : prev));
+                  showToast("Restored dismissed Play tab banners.");
+                } catch (e) {
+                  showToast(`Could not restore banners: ${e}`, "error");
+                }
+              }}
             />
           )}
 
