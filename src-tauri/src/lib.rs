@@ -1045,6 +1045,7 @@ async fn auto_tune_for_pc(state: State<'_, AppState>) -> Result<LauncherConfig, 
     tuned.frame_gen_type = effective_frame_gen_type(
         &tuned.frame_gen_type,
         state.hardware.gpu.supports_dlss_fg,
+        tuned.mfg_unlocker && state.hardware.gpu.vendor == crate::hardware::GpuVendor::Nvidia,
     )
     .to_owned();
     if crate::config::is_minivi_v2_1_or_newer(active_ver.as_deref()) {
@@ -1401,6 +1402,8 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
     cfg.launch_settings.frame_gen_type = effective_frame_gen_type(
         &cfg.launch_settings.frame_gen_type,
         state.hardware.gpu.supports_dlss_fg,
+        cfg.launch_settings.mfg_unlocker
+            && state.hardware.gpu.vendor == crate::hardware::GpuVendor::Nvidia,
     )
     .to_owned();
     let build = cfg

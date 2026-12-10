@@ -62,6 +62,10 @@ pub struct PreflightReport {
     pub xess_fg_expected_dir: Option<String>,
     #[serde(default)]
     pub pc_host_upscaler_installed: bool,
+    #[serde(default)]
+    pub dlss_sdk_installed: bool,
+    #[serde(default)]
+    pub mfg_unlocker_installed: bool,
     pub items: Vec<PreflightItem>,
     pub mod_proxy_dlls: Vec<String>,
 }
@@ -203,6 +207,26 @@ fn find_streamline(victory_home: &Path, build_dir: Option<&Path>) -> Option<Path
     candidates
         .into_iter()
         .find(|d| d.join("sl.interposer.dll").is_file())
+}
+
+/// Locates `MFGUnlocker.dll` (installed via `MiniXS.exe get-mfg` into
+/// `%LOCALAPPDATA%\victory\mfg-unlocker\MFGUnlocker.dll`, or via `LARP_MFG_UNLOCKER_DLL`).
+pub fn find_mfg_unlocker(victory_home: &Path, build_dir: Option<&Path>) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(env_path) = std::env::var("LARP_MFG_UNLOCKER_DLL") {
+        let trimmed = env_path.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            candidates.push(p.clone());
+            candidates.push(p.join("MFGUnlocker.dll"));
+        }
+    }
+    candidates.push(victory_home.join("mfg-unlocker").join("MFGUnlocker.dll"));
+    if let Some(bd) = build_dir {
+        candidates.push(bd.join("mfg-unlocker").join("MFGUnlocker.dll"));
+        candidates.push(bd.join("MFGUnlocker.dll"));
+    }
+    candidates.into_iter().find(|p| p.is_file())
 }
 
 fn find_fsr(victory_home: &Path, build_dir: Option<&Path>) -> Option<PathBuf> {
@@ -1194,9 +1218,11 @@ pub fn run_preflight_full_inner(
     };
 
     // 4. NVIDIA DLSS / Streamline SDK
+    let mut dlss_sdk_installed = false;
     match find_streamline(victory_home, build_dir) {
         Some(dir) => match validate_dll(&dir.join("sl.interposer.dll")) {
             Ok(_) => {
+                dlss_sdk_installed = true;
                 items.push(PreflightItem {
                     id: "dlss_sdk".to_owned(),
                     label: "NVIDIA DLSS & Frame Gen SDK".to_owned(),
@@ -1455,6 +1481,9 @@ pub fn run_preflight_full_inner(
 
     let pc_host_upscaler_installed =
         find_pc_host_upscaler_for_xess(Some(victory_home), build_dir, None).is_some();
+    let mfg_unlocker_installed = find_mfg_unlocker(victory_home, build_dir)
+        .map(|p| validate_dll(&p).is_ok())
+        .unwrap_or(false);
 
     PreflightReport {
         ready_to_play: title_dir_valid && build_valid && agility_ok_for_v2 && linux_runner_ok,
@@ -1465,6 +1494,8 @@ pub fn run_preflight_full_inner(
         xess_fg_installed,
         xess_fg_expected_dir,
         pc_host_upscaler_installed,
+        dlss_sdk_installed,
+        mfg_unlocker_installed,
         items,
         mod_proxy_dlls,
     }
@@ -2384,5 +2415,61 @@ mod tests {
         assert_eq!(fsr_item.status, CheckStatus::Warning);
         assert!(fsr_item.summary.contains("Series S"));
         assert_eq!(fsr_item.helper_action.as_deref(), Some("get-fsr"));
+    }
+
+    #[test]
+    fn detects_mfg_unlocker_and_dlss_sdk_status_in_preflight() {
+        let temp = tempfile::tempdir().unwrap();
+        let victory_home = temp.path().join("victory");
+        std::fs::create_dir_all(&victory_home).unwrap();
+
+        let hw = sample_hw(false);
+        let before = run_preflight_full_inner(
+            None,
+            None,
+            None,
+            Some("v2.1.2"),
+            &hw,
+            &victory_home,
+            "series-x",
+            None,
+            None,
+            None,
+            None,
+        );
+        assert!(!before.dlss_sdk_installed);
+        assert!(!before.mfg_unlocker_installed);
+
+        let mut fake_dll = vec![0u8; 2048];
+        fake_dll[0] = b'M';
+        fake_dll[1] = b'Z';
+
+        let sl = victory_home
+            .join("nvidia-sdk")
+            .join("Streamline")
+            .join("bin")
+            .join("x64");
+        std::fs::create_dir_all(&sl).unwrap();
+        std::fs::write(sl.join("sl.interposer.dll"), &fake_dll).unwrap();
+
+        let mfg = victory_home.join("mfg-unlocker");
+        std::fs::create_dir_all(&mfg).unwrap();
+        std::fs::write(mfg.join("MFGUnlocker.dll"), &fake_dll).unwrap();
+
+        let after = run_preflight_full_inner(
+            None,
+            None,
+            None,
+            Some("v2.1.2"),
+            &hw,
+            &victory_home,
+            "series-x",
+            None,
+            None,
+            None,
+            None,
+        );
+        assert!(after.dlss_sdk_installed);
+        assert!(after.mfg_unlocker_installed);
     }
 }

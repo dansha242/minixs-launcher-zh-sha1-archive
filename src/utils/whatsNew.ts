@@ -187,11 +187,8 @@ export function parseWhatsNewBullets(
 }
 
 export const FALLBACK_LAUNCHER_HIGHLIGHTS: string[] = [
-  "Linux Support (Beta — Wine & Proton) by @arthurvanl: native x86_64 Linux builds (AppImage & .deb) with installed Wine/Proton picker, automatic Proton prefix & shader compiler setup, Linux GPU/VRAM detection, and cross-platform path privacy redaction.",
-  "Fixed Saves tab for MiniXS v2.0/v2.1 (7952987A\\saves) & LarpCity migration: Open Saves Folder, Backup, Restore, and Import now target 7952987A\\saves with raised recursion depth (12 levels) for deep XGameSave trees, smart zero-double-nesting normalization, and 1-click LarpCity / legacy v1 save migration.",
-  "Added AMD / Intel XeSS Frame Generation host-upscaler hint in Settings: clearly warns when XeSS FG needs a PC host upscaler (LARP_FSR_PATH or dittosr\\amd_fidelityfx_dx12.dll + Upscaler: FSR) so it doesn't sit at 0 generated frames.",
-  "Zero-config MiniXS v2.1.1 Settings & Setup: added NVIDIA Streamline DLSS FG backend toggle (LARP_FG_BACKEND=streamline), DLSS Ultra Quality & Ultra Performance modes, 1-click W / S Keyboard Driving toggle (LARP_KEYBOARD_DRIVING=1), automatic AMD FidelityFX SDK detection & 1-click install for Series S / XeSS FG, and skipping empty custom env overrides.",
-  "Live Estimated VRAM & RAM Budget Bar (calibrated to v2.1.1-rc.8): shows usable Windows DXGI / Linux VRAM cap vs total GPU VRAM and system RAM/commit in real time across Settings and the Play launch bar, with clear <10 GB VRAM guidance.",
-  "Play tab UX polish: MiniXS hero & Play bar now lead above the fold, Updates Available has a higher-contrast blue/teal bar with inline actions, the Status pill sits right above Play (clickable on errors + dismissible), What's New sits next to the build version selector, and Setup | Saved Builds sit compactly above full-width Updates & Builds.",
-  "Credits: huge thanks to Kelvaroq (https://kelvaroq.eu) for inspiring the crowdsourced shader/pipeline hash catalogue feature introduced in v0.2.12!",
+  "Zero-config MFG Unlocker (RTX 20 / 30 / 40) in Settings: 1-click toggle emits LARP_MFG_UNLOCKER=1 + LARP_FG_BACKEND=streamline, preserves --fg-type dlss on RTX 20/30, auto-detects MFGUnlocker.dll + sl.interposer.dll, and offers 1-click Install MFG / Install DLSS SDK buttons.",
+  "MiniXS v2.1.2 QoL controls in Settings: Performance Overlay Mode (Off / Full / Mini) + Corner picker (Top-Left / Top-Right / Bottom-Left / Bottom-Right), Hide Mouse Cursor on Gamepad toggle, and opt-in Dynamic Weather & Season Fix (LARP_WEATHER_FIX=1).",
+  "Live Estimated VRAM & RAM Budget Bar (calibrated to v2.1.1-rc.8) and Play tab UX polish (Hero-first layout, high-contrast Updates Available bar, clickable Status pill, unified Build | What's New control).",
+  "Linux Support (Beta — Wine & Proton) by @arthurvanl and Kelvaroq (https://kelvaroq.eu) credits.",
 ];

@@ -1910,6 +1910,8 @@ export default function App() {
               xessFgInstalled={Boolean(state.preflight.xess_fg_installed)}
               xessFgExpectedDir={state.preflight.xess_fg_expected_dir ?? null}
               pcHostUpscalerInstalled={Boolean(state.preflight.pc_host_upscaler_installed)}
+              dlssSdkInstalled={Boolean(state.preflight.dlss_sdk_installed)}
+              mfgUnlockerInstalled={Boolean(state.preflight.mfg_unlocker_installed)}
               onOpenCacheFolder={(legacy = false) => {
                 api
                   .openCacheFolder(legacy)
@@ -2122,6 +2124,15 @@ export default function App() {
                 await handleRunHelper("get-fsr");
                 setActiveTab("setup");
               }}
+              onInstallMfg={async () => {
+                await handleRunHelper("get-mfg");
+                setActiveTab("setup");
+              }}
+              onInstallDlssSdk={async () => {
+                await handleRunHelper("get-dlss");
+                setActiveTab("setup");
+              }}
+              onOpenSetupTab={() => setActiveTab("setup")}
               installingFsrSdk={
                 !state.preflight.build_valid ||
                 state.process_status.phase === "running" ||

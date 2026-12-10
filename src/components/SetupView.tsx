@@ -254,14 +254,23 @@ export function SetupView({
             </div>
           ))}
 
-          {hardware.gpu.older_rtx && (
+          {hardware.gpu.vendor === "nvidia" && (
             <div className="flat-row" style={{ padding: "11px 2px" }}>
               <div style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
-                <span className="dot" style={{ marginTop: 6 }} />
+                <span
+                  className={`dot ${preflight.mfg_unlocker_installed ? "ok" : ""}`}
+                  style={{ marginTop: 6 }}
+                />
                 <div className="flat-row-main">
-                  <span className="flat-row-title">MFG Unlocker (Optional, RTX 20 / 30)</span>
+                  <span className="flat-row-title">MFG Unlocker (Optional, RTX 20 / 30 / 40)</span>
+                  <span className="flat-row-sub" style={{ color: "var(--text-primary)" }}>
+                    {preflight.mfg_unlocker_installed
+                      ? "Installed (MFGUnlocker.dll verified)"
+                      : "Not installed (optional)"}
+                  </span>
                   <span className="flat-row-sub">
-                    Third-party mod unlocking DLSS Frame Gen on RTX 20/30 cards. Toggle via F1 in-game.
+                    Unlocks NVIDIA Streamline Multi-Frame Generation (2x&ndash;4x) on RTX 20/30/40
+                    cards. Enable in Settings &rarr; Frame Generation.
                   </span>
                 </div>
               </div>
@@ -271,7 +280,7 @@ export function SetupView({
                 disabled={isBusy || !preflight.build_valid}
                 onClick={() => onRunHelper("get-mfg")}
               >
-                Install MFG
+                {preflight.mfg_unlocker_installed ? "Reinstall" : "Install MFG"}
               </button>
             </div>
           )}

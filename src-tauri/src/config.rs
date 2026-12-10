@@ -35,6 +35,10 @@ pub struct LaunchSettings {
     /// `%LOCALAPPDATA%\victory\nvidia-sdk\Streamline\bin\x64`).
     #[serde(default = "default_dlss_fg_backend")]
     pub dlss_fg_backend: String,
+    /// Enable MFG Unlocker (`--set LARP_MFG_UNLOCKER=1` + `--set LARP_FG_BACKEND=streamline`)
+    /// so NVIDIA RTX 20/30/40 cards can use Streamline Multi-Frame Generation (2x–4x).
+    #[serde(default)]
+    pub mfg_unlocker: bool,
     /// Passes `--framegen-ready` so frame generation can be toggled in the F1 menu.
     pub frame_gen_ready: bool,
     /// Legacy boolean ray tracing flag kept in sync with `ray_tracing_mode` for backwards
@@ -50,8 +54,25 @@ pub struct LaunchSettings {
     /// Enables HDR10 swapchain output on HDR displays (`LARP_HDR=1`, MiniXS v2.0+).
     #[serde(default)]
     pub hdr: bool,
-    /// Shows the F3 stats overlay on start (`VICTORY_OVERLAY=1`).
+    /// Shows the F3 stats overlay on start (`VICTORY_OVERLAY=1`). Kept in sync with `overlay_mode`
+    /// for backwards compatibility with saved configs and legacy v1 builds.
     pub stats_overlay: bool,
+    /// Performance overlay mode (`""` = infer from `stats_overlay`, `"off"`, `"full"`, or `"mini"`
+    /// -> `LARP_PERF_OVERLAY=1` vs `LARP_PERF_OVERLAY=mini` on MiniXS v2.1.2+).
+    #[serde(default)]
+    pub overlay_mode: String,
+    /// Performance overlay corner (`"tl"`, `"tr"`, `"bl"`, `"br"` ->
+    /// `LARP_PERF_OVERLAY_CORNER=<tr|bl|br>`, omitted when `"tl"` default).
+    #[serde(default = "default_overlay_corner")]
+    pub overlay_corner: String,
+    /// Automatically hide the OS mouse cursor on gamepad/controller input (MiniXS v2.1.2+ default
+    /// `true`; only emits `--set LARP_GAMEPAD_HIDE_CURSOR=0` when explicitly disabled).
+    #[serde(default = "default_true")]
+    pub gamepad_hide_cursor: bool,
+    /// Opt-in experimental dynamic weather & seasonal schedule fix (`--set LARP_WEATHER_FIX=1` on
+    /// MiniXS v2.1.2-rc.2+, replacing external `weatherfix.dll`).
+    #[serde(default)]
+    pub weather_fix: bool,
     /// Max FPS cap (`1000` = uncapped).
     pub fps_limit: u32,
     /// Runs `MiniVI.exe preload` before launching (`--preload`).
@@ -102,6 +123,38 @@ fn default_dlss_fg_backend() -> String {
     "ngx".to_owned()
 }
 
+fn default_overlay_corner() -> String {
+    "tl".to_owned()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+pub fn effective_overlay_mode(settings: &LaunchSettings) -> &'static str {
+    match settings.overlay_mode.trim().to_ascii_lowercase().as_str() {
+        "off" => "off",
+        "full" | "1" | "on" => "full",
+        "mini" => "mini",
+        _ => {
+            if settings.stats_overlay {
+                "full"
+            } else {
+                "off"
+            }
+        }
+    }
+}
+
+pub fn normalize_overlay_corner(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "tr" => "tr",
+        "bl" => "bl",
+        "br" => "br",
+        _ => "tl",
+    }
+}
+
 pub fn normalize_preload_threads(raw: &str) -> &'static str {
     match raw.trim().to_ascii_lowercase().as_str() {
         "low" => "low",
@@ -123,12 +176,17 @@ impl Default for LaunchSettings {
             frame_gen: "off".to_owned(),
             frame_gen_type: "auto".to_owned(),
             dlss_fg_backend: "ngx".to_owned(),
+            mfg_unlocker: false,
             frame_gen_ready: false,
             ray_tracing: false,
             ray_tracing_mode: String::new(),
             fullscreen: false,
             hdr: false,
             stats_overlay: false,
+            overlay_mode: String::new(),
+            overlay_corner: "tl".to_owned(),
+            gamepad_hide_cursor: true,
+            weather_fix: false,
             fps_limit: 1000,
             preload_before_launch: false,
             auto_preload_first_run: true,
@@ -843,6 +901,13 @@ pub fn apply_launch_settings_to_config(cfg: &mut LauncherConfig, mut settings: L
     let mode = effective_ray_tracing_mode(&settings);
     settings.ray_tracing_mode = mode.to_owned();
     settings.ray_tracing = mode != "off";
+    let ov_mode = effective_overlay_mode(&settings);
+    settings.overlay_mode = ov_mode.to_owned();
+    settings.stats_overlay = ov_mode != "off";
+    settings.overlay_corner = normalize_overlay_corner(&settings.overlay_corner).to_owned();
+    if settings.mfg_unlocker {
+        settings.dlss_fg_backend = "streamline".to_owned();
+    }
     cfg.launch_settings = settings.clone();
     cfg.auto_settings_applied = true;
     let active_pid = cfg.active_profile_id.clone();
@@ -2464,13 +2529,19 @@ pub fn build_portwatch_lab_isolated_settings(
     locked.preload_threads = "auto".to_owned();
     locked.frame_gen = "off".to_owned();
     locked.frame_gen_type = "auto".to_owned();
+    locked.dlss_fg_backend = "ngx".to_owned();
+    locked.mfg_unlocker = false;
     locked.frame_gen_ready = false;
     locked.fps_limit = 1000;
     locked.stats_overlay = true;
+    locked.overlay_mode = "full".to_owned();
+    locked.overlay_corner = "tl".to_owned();
+    locked.weather_fix = false;
 
     // Preserve safe non-benchmark UX preferences.
     locked.fullscreen = current.fullscreen;
     locked.mouse_keyboard = current.mouse_keyboard;
+    locked.gamepad_hide_cursor = current.gamepad_hide_cursor;
     locked.gpu_adapter = current.gpu_adapter.clone();
     locked.cache_dir = current.cache_dir.clone();
     locked.data_dir = current.data_dir.clone();
@@ -2527,9 +2598,14 @@ pub fn apply_portwatch_lab_isolation(args: &mut Vec<String>, env: &mut Vec<(Stri
 /// Translates `LaunchSettings` into exact `MiniVI.exe play` CLI arguments.
 /// The frame-generation backend to launch with. MiniXS never substitutes a generator that
 /// was named: `--fg-type dlss` on a card without native DLSS Frame Generation (RTX 20/30)
-/// leaves frame generation off. `auto` takes DLSS where it can generate, else FSR 3.
-pub fn effective_frame_gen_type(requested: &str, gpu_supports_dlss_fg: bool) -> &str {
-    if requested == "dlss" && !gpu_supports_dlss_fg {
+/// leaves frame generation off unless `mfg_unlocker` is enabled. `auto` takes DLSS where it can
+/// generate, else FSR 3.
+pub fn effective_frame_gen_type(
+    requested: &str,
+    gpu_supports_dlss_fg: bool,
+    mfg_unlocker: bool,
+) -> &str {
+    if requested == "dlss" && !gpu_supports_dlss_fg && !mfg_unlocker {
         "auto"
     } else {
         requested
@@ -2665,12 +2741,17 @@ pub fn build_play_args_for_build(
         }
     }
 
+    if is_v2_build && settings.mfg_unlocker {
+        push_larp(&mut args, "MFG_UNLOCKER", "1");
+    }
+
     if is_v2_build
-        && matches!(fg_type, "auto" | "dlss")
-        && settings
-            .dlss_fg_backend
-            .trim()
-            .eq_ignore_ascii_case("streamline")
+        && (settings.mfg_unlocker
+            || (matches!(fg_type, "auto" | "dlss")
+                && settings
+                    .dlss_fg_backend
+                    .trim()
+                    .eq_ignore_ascii_case("streamline")))
     {
         push_larp(&mut args, "FG_BACKEND", "streamline");
     }
@@ -2725,11 +2806,36 @@ pub fn build_play_args_for_build(
         }
     }
 
-    if settings.stats_overlay {
-        push_set(&mut args, "OVERLAY", "1");
-        if is_v2_build {
-            push_larp(&mut args, "PERF_OVERLAY", "1");
+    match effective_overlay_mode(settings) {
+        "full" => {
+            push_set(&mut args, "OVERLAY", "1");
+            if is_v2_build {
+                push_larp(&mut args, "PERF_OVERLAY", "1");
+                let corner = normalize_overlay_corner(&settings.overlay_corner);
+                if corner != "tl" {
+                    push_larp(&mut args, "PERF_OVERLAY_CORNER", corner);
+                }
+            }
         }
+        "mini" => {
+            push_set(&mut args, "OVERLAY", "1");
+            if is_v2_build {
+                push_larp(&mut args, "PERF_OVERLAY", "mini");
+                let corner = normalize_overlay_corner(&settings.overlay_corner);
+                if corner != "tl" {
+                    push_larp(&mut args, "PERF_OVERLAY_CORNER", corner);
+                }
+            }
+        }
+        _ => {}
+    }
+
+    if is_v2_build && !settings.gamepad_hide_cursor {
+        push_larp(&mut args, "GAMEPAD_HIDE_CURSOR", "0");
+    }
+
+    if is_v2_build && settings.weather_fix {
+        push_larp(&mut args, "WEATHER_FIX", "1");
     }
 
     if matches!(settings.dred_mode.as_str(), "light" | "full") {
@@ -2977,12 +3083,13 @@ mod tests {
     fn dlss_backend_falls_back_to_auto_without_native_dlss_fg() {
         // RTX 20/30: a named `dlss` generator is never substituted by MiniXS, so frame
         // generation would stay off. `auto` lets it take DLSS where present, else FSR.
-        assert_eq!(effective_frame_gen_type("dlss", false), "auto");
-        assert_eq!(effective_frame_gen_type("dlss", true), "dlss");
-        assert_eq!(effective_frame_gen_type("fsr", false), "fsr");
-        assert_eq!(effective_frame_gen_type("xess", false), "xess");
-        assert_eq!(effective_frame_gen_type("xess", true), "xess");
-        assert_eq!(effective_frame_gen_type("auto", false), "auto");
+        assert_eq!(effective_frame_gen_type("dlss", false, false), "auto");
+        assert_eq!(effective_frame_gen_type("dlss", false, true), "dlss");
+        assert_eq!(effective_frame_gen_type("dlss", true, false), "dlss");
+        assert_eq!(effective_frame_gen_type("fsr", false, false), "fsr");
+        assert_eq!(effective_frame_gen_type("xess", false, false), "xess");
+        assert_eq!(effective_frame_gen_type("xess", true, false), "xess");
+        assert_eq!(effective_frame_gen_type("auto", false, false), "auto");
     }
 
     #[test]
@@ -4509,5 +4616,81 @@ mod tests {
         assert!(!args2
             .iter()
             .any(|a| a.starts_with("LARP_KEYBOARD_DRIVING=")));
+    }
+
+    #[test]
+    fn v212_mfg_unlocker_overlay_mode_corner_gamepad_cursor_and_weather_fix() {
+        // 1. MFG Unlocker on RTX 30-series (supports_dlss_fg = false) preserves --fg-type dlss
+        //    and emits --set LARP_MFG_UNLOCKER=1 --set LARP_FG_BACKEND=streamline.
+        let mut s = LaunchSettings::default();
+        s.frame_gen = "2x".to_owned();
+        s.frame_gen_type = effective_frame_gen_type("dlss", false, true).to_owned();
+        s.mfg_unlocker = true;
+        s.dlss_fg_backend = "ngx".to_owned(); // even if stale, mfg_unlocker forces streamline
+        s.overlay_mode = "mini".to_owned();
+        s.overlay_corner = "br".to_owned();
+        s.gamepad_hide_cursor = true; // default: must NOT emit LARP_GAMEPAD_HIDE_CURSOR
+        s.weather_fix = true;
+
+        let args = build_play_args_for_build(
+            Path::new(r"D:\Title\sample_title.exe"),
+            &s,
+            "VICTORY_",
+            true,
+        );
+        assert!(args.windows(2).any(|w| w == ["--fg-type", "dlss"]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_MFG_UNLOCKER=1"]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_FG_BACKEND=streamline"]));
+        assert_eq!(
+            args.iter()
+                .filter(|a| a.as_str() == "LARP_FG_BACKEND=streamline")
+                .count(),
+            1,
+            "must not duplicate LARP_FG_BACKEND=streamline"
+        );
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_PERF_OVERLAY=mini"]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_PERF_OVERLAY_CORNER=br"]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_WEATHER_FIX=1"]));
+        assert!(!args
+            .iter()
+            .any(|a| a.starts_with("LARP_GAMEPAD_HIDE_CURSOR=")));
+
+        // 2. Top-left default corner omits LARP_PERF_OVERLAY_CORNER; gamepad_hide_cursor=false emits =0;
+        //    legacy stats_overlay=true with empty overlay_mode maps cleanly to LARP_PERF_OVERLAY=1.
+        let mut legacy = LaunchSettings::default();
+        legacy.stats_overlay = true;
+        legacy.overlay_mode = String::new();
+        legacy.overlay_corner = "tl".to_owned();
+        legacy.gamepad_hide_cursor = false;
+        legacy.weather_fix = false;
+
+        let legacy_args = build_play_args_for_build(
+            Path::new(r"D:\Title\sample_title.exe"),
+            &legacy,
+            "VICTORY_",
+            true,
+        );
+        assert!(legacy_args
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_PERF_OVERLAY=1"]));
+        assert!(!legacy_args
+            .iter()
+            .any(|a| a.starts_with("LARP_PERF_OVERLAY_CORNER=")));
+        assert!(legacy_args
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_GAMEPAD_HIDE_CURSOR=0"]));
+        assert!(!legacy_args
+            .iter()
+            .any(|a| a.starts_with("LARP_WEATHER_FIX=")));
     }
 }
