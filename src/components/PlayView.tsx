@@ -20,6 +20,7 @@ import {
 
 import { MemoryBudgetBar } from "./MemoryBudgetBar";
 import { PreloadProgressBar } from "./PreloadProgressBar";
+import { resolveSelectedGpu } from "../utils/memoryEstimate";
 import {
   extractReleaseSummaryLine,
   filterVisibleMiniViReleases,
@@ -509,10 +510,11 @@ export function PlayView({
       item.status === "warning"
   );
 
-  const gpuLacksMeshShaders = hardware.gpu.supports_mesh_shaders === false;
+  const selectedGpu = resolveSelectedGpu(hardware, config.launch_settings.gpu_adapter);
+  const gpuLacksMeshShaders = selectedGpu.supports_mesh_shaders === false;
   const compatibleAltGpu = gpuLacksMeshShaders
     ? hardware.all_gpus.find(
-        (g) => g.supports_mesh_shaders !== false && g.name !== hardware.gpu.name
+        (g) => g.supports_mesh_shaders !== false && g.name !== selectedGpu.name
       ) ?? null
     : null;
 
@@ -798,7 +800,7 @@ export function PlayView({
                     GPU WARNING · FEATURE LEVEL 12_2 REQUIRED
                   </span>
                   <strong className="gpu-compat-title">
-                    {hardware.gpu.name} does not support DirectX 12 Mesh Shaders
+                    {selectedGpu.name} does not support DirectX 12 Mesh Shaders
                   </strong>
                 </div>
                 <p className="gpu-compat-desc">
@@ -1384,7 +1386,7 @@ export function PlayView({
               }
               onClick={onAutoTuneForPc}
               disabled={isBusy || autoTuning}
-              title={`Automatically tune resolution, RT, DXGI Auto Stream Budget, and Frame Generation backend for ${hardware.gpu.name} (${hardware.gpu.vram_gb_label} / ${hardware.system_ram_gb_label} RAM)`}
+              title={`Automatically tune resolution, RT, DXGI Auto Stream Budget, and Frame Generation backend for ${selectedGpu.name} (${selectedGpu.vram_gb_label} / ${hardware.system_ram_gb_label} RAM)`}
             >
               <Sparkles size={13} />
               <span>{autoTuning ? "Tuning..." : "Auto-Tune for My PC"}</span>
@@ -1512,7 +1514,7 @@ export function PlayView({
                     <strong style={{ color: "var(--text-primary)" }}>
                       8 GB VRAM / 16 GB RAM Safe Profile active
                     </strong>{" "}
-                    (Series S &middot; {hardware.gpu.supports_dlss ? "DLSS Quality" : "FSR Quality"} &middot; RT Off &middot;{" "}
+                    (Series S &middot; {selectedGpu.supports_dlss ? "DLSS Quality" : "FSR Quality"} &middot; RT Off &middot;{" "}
                     {config.launch_settings.stream_budget_mb ? (
                       <span className="mono">
                         --stream-budget {config.launch_settings.stream_budget_mb}
@@ -1521,7 +1523,7 @@ export function PlayView({
                       <span>Auto Stream Budget (DXGI Smart Memory)</span>
                     )}
                     ).
-                    {isWindows && hardware.gpu.vendor === "nvidia" && !isSafeNv1024Applied && (
+                    {isWindows && selectedGpu.vendor === "nvidia" && !isSafeNv1024Applied && (
                       <>
                         {" "}
                         Recommended on 16 GB RAM NVIDIA rigs: apply{" "}
@@ -1530,7 +1532,7 @@ export function PlayView({
                     )}
                   </span>
                 </div>
-                {isWindows && hardware.gpu.vendor === "nvidia" && activeBuild && (
+                {isWindows && selectedGpu.vendor === "nvidia" && activeBuild && (
                   isSafeNv1024Applied ? (
                     <span className="lab-badge ok" style={{ flexShrink: 0 }}>
                       &#x2713; 1024 MB heap applied
@@ -1553,7 +1555,7 @@ export function PlayView({
         })()}
 
       {!isBusy &&
-        hardware.gpu.vram_tier === "low8_gb" &&
+        selectedGpu.vram_tier === "low8_gb" &&
         hardware.system_ram_mb > 0 &&
         hardware.system_ram_mb <= 18432 &&
         config.active_profile_id !== "safe-8gb-16gb" &&
@@ -1569,10 +1571,10 @@ export function PlayView({
                 <Sparkles size={15} strokeWidth={1.9} style={{ color: "var(--accent)", flexShrink: 0, marginTop: 1 }} />
                 <span style={{ fontSize: 12, color: "var(--text-secondary)", lineHeight: 1.45 }}>
                   <strong style={{ color: "var(--text-primary)" }}>
-                    8 GB VRAM + 16 GB RAM rig detected ({hardware.gpu.vram_gb_label} / {hardware.system_ram_gb_label}):
+                    8 GB VRAM + 16 GB RAM rig detected ({selectedGpu.vram_gb_label} / {hardware.system_ram_gb_label}):
                   </strong>{" "}
                   Switch in 1 click to the <strong>8 GB VRAM / 16 GB RAM Safe</strong> profile
-                  (Series S, {hardware.gpu.supports_dlss ? "DLSS" : "FSR"} Quality,{" "}
+                  (Series S, {selectedGpu.supports_dlss ? "DLSS" : "FSR"} Quality,{" "}
                   Auto Stream Budget (DXGI Smart Memory)) for rock-solid memory headroom.
                 </span>
               </div>

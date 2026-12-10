@@ -35,6 +35,7 @@ use crate::config::{
     delete_save_backup as delete_save_backup_files, detect_migratable_save_sources,
     discover_save_folders, effective_env_prefix,
     effective_frame_gen_type, ensure_builtin_profiles, existing_legacy_victory_cache_dir,
+    f10_sync_file_path, has_explicit_launcher_sync_disabled,
     import_save_folder as import_save_folder_files, is_builtin_profile_id, is_minivi_v2_version,
     list_save_backups as list_save_backup_entries, load_config_from, migrate_config_rt_modes,
     normalize_perf_log_share_mode, reconcile_builtin_profiles_for_version,
@@ -43,7 +44,8 @@ use crate::config::{
     select_profile_in_config, should_auto_run_v1_shader_warmup, sync_victory_menu_file,
     update_custom_profile_in_config, validate_game_dir_path, validate_game_dir_structure,
     validate_game_exe_path, version_supports_hw_rt, victory_home_dir, v2_saves_slot_dir,
-    InstalledBuild, LaunchProfile, LaunchSettings, LauncherConfig, SaveBackupInfo,
+    F10SettingsSyncedPayload, InstalledBuild, LaunchProfile, LaunchSettings, LauncherConfig,
+    SaveBackupInfo,
     SaveFolderInfo, SaveMigrationSource,
 };
 use crate::hardware::{
@@ -1511,7 +1513,21 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
     let mut extra_env = build_play_env(&runtime_home, &effective_settings);
     if is_lab_run {
         apply_portwatch_lab_isolation(&mut play_args, &mut extra_env);
+        extra_env.retain(|(k, _)| {
+            !k.eq_ignore_ascii_case("LARP_LAUNCHER_SYNC")
+                && !k.eq_ignore_ascii_case("LARP_F10_SYNC_PATH")
+        });
     }
+    let f10_sync_path = if !is_lab_run && !has_explicit_launcher_sync_disabled(&effective_settings) {
+        let p = f10_sync_file_path(&runtime_home, &effective_settings);
+        if let Some(parent) = p.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::remove_file(&p);
+        Some(p)
+    } else {
+        None
+    };
     let play_label = format!("MiniXS ({})", build.version);
 
     // Fire-and-forget opt-in anonymous presence/telemetry ping (never blocks launch).
@@ -1597,6 +1613,7 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
         minivi_version: build.version.clone(),
         active_profile_id: cfg.active_profile_id.clone(),
         build_sha: Some(build.sha256.clone()),
+        f10_sync_path,
     };
 
     if should_auto_warm {
@@ -1701,6 +1718,74 @@ async fn run_helper(
         if action == "get-fsr" {
             return Ok(());
         }
+    }
+
+    #[cfg(not(windows))]
+    if action == "get-dlss" {
+        let task_label = "Install NVIDIA DLSS / Streamline SDK".to_owned();
+        let emit_status = |phase: ProcessPhase, exit_code: Option<i32>, message: &str| {
+            let _ = app.emit(
+                "process-status",
+                ProcessStatusPayload {
+                    phase,
+                    task_label: task_label.clone(),
+                    exit_code,
+                    message: message.to_owned(),
+                },
+            );
+        };
+        let emit_log = |text: String| {
+            let entry = ProcessLogLine {
+                timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
+                stream: "launcher".to_owned(),
+                text,
+            };
+            let _ = app.emit("process-log", &entry);
+        };
+
+        let runner_cfg = crate::wine::active_runner();
+        if crate::wine::is_proton(&runner_cfg)
+            && crate::wine::resolve_local_appdata(&runner_cfg).is_none()
+        {
+            emit_status(
+                ProcessPhase::HelperRunning,
+                None,
+                "Creating the Proton prefix (first start only)...",
+            );
+            tokio::task::spawn_blocking(move || {
+                crate::wine::create_missing_proton_prefix(&runner_cfg, &crate::wine::which_on_path)
+            })
+            .await
+            .map_err(|e| format!("Proton prefix creation failed: {e}"))??;
+        }
+
+        let home = victory_home_dir();
+        emit_log(format!(
+            "[launcher] Downloading NVIDIA Streamline v2.14.16 into {}/nvidia-sdk/Streamline/bin/x64...",
+            home.display()
+        ));
+        let res = linux_deps::install_dlss(&home, |msg| {
+            emit_status(ProcessPhase::HelperRunning, None, msg);
+        })
+        .await;
+
+        return match res {
+            Ok(extracted) => {
+                let msg = format!(
+                    "Installed NVIDIA Streamline SDK ({} DLLs: {}).",
+                    extracted.len(),
+                    extracted.join(", ")
+                );
+                emit_log(format!("[launcher] {msg}"));
+                emit_status(ProcessPhase::ExitedOk, Some(0), &msg);
+                Ok(())
+            }
+            Err(err) => {
+                emit_log(format!("[launcher] NVIDIA DLSS install failed: {err}"));
+                emit_status(ProcessPhase::ExitedWithError, Some(1), &err);
+                Err(err)
+            }
+        };
     }
 
     let runtime_home = victory_home_dir();
@@ -1963,6 +2048,20 @@ async fn run_helper(
     )
     .await
     .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn sync_f10_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<F10SettingsSyncedPayload>, String> {
+    let sync_path = {
+        let cfg = state.config.lock().await;
+        f10_sync_file_path(&victory_home_dir(), &cfg.launch_settings)
+    };
+    crate::runner::sync_f10_settings_from_disk(&app, &sync_path)
+        .await
+        .map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
@@ -3855,6 +3954,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_bootstrap_state,
+            sync_f10_settings,
             list_save_folders,
             list_migratable_save_sources,
             list_save_backups,

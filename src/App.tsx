@@ -600,6 +600,41 @@ export default function App() {
             .catch(() => {});
         })
       );
+
+      unlisteners.push(
+        await api.onF10SettingsSynced((payload) => {
+          setState((prev) => {
+            if (!prev) return prev;
+            const profiles = prev.config.profiles.map((p) =>
+              p.id === payload.active_profile_id &&
+              p.id !== "default" &&
+              p.id !== "safe-8gb-16gb" &&
+              p.id !== "portwatch-lab" &&
+              p.id !== "portwatch-lab-rt"
+                ? { ...p, settings: payload.settings }
+                : p
+            );
+            return {
+              ...prev,
+              config: {
+                ...prev.config,
+                launch_settings: payload.settings,
+                profiles,
+              },
+            };
+          });
+          api
+            .refreshPreflight()
+            .then((preflight) =>
+              setState((prev) => (prev ? { ...prev, preflight } : prev))
+            )
+            .catch(() => {});
+          if (payload.changed_keys.length > 0) {
+            const count = payload.changed_keys.length;
+            showToast(`Synced ${count} setting${count === 1 ? "" : "s"} changed in-game`);
+          }
+        })
+      );
     })();
 
     refreshReleases();
@@ -633,6 +668,8 @@ export default function App() {
     // Re-check launcher updates when refocusing (online count is updated automatically by Rust:
     // piggybacked on the 240s POST /ping heartbeat for opted-in users, or 300s visible fallback).
     const onWindowFocus = () => {
+      // Check for any mid-session or alt-tabbed in-game F10 setting edits.
+      api.syncF10Settings().catch(() => {});
       if (Date.now() - lastUpdateCheckRef.current >= 2 * 60 * 1000) {
         silentCheckForUpdate(false, false);
       }

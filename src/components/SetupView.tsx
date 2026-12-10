@@ -1,6 +1,7 @@
 import { AlertTriangle, X } from "lucide-react";
 
 import { PreloadProgressBar } from "./PreloadProgressBar";
+import { resolveSelectedGpu } from "../utils/memoryEstimate";
 import type {
   CheckStatus,
   HardwareInfo,
@@ -95,6 +96,7 @@ export function SetupView({
     processStatus.phase === "preloading" ||
     processStatus.phase === "helper_running";
 
+  const selectedGpu = resolveSelectedGpu(hardware, config.launch_settings.gpu_adapter);
   const recentLogs = sessionLogs.slice(-30);
   const titleDirItem = preflight.items.find((i) => i.id === "title_dir");
   const titleDirCorrupt = titleDirItem?.status === "corrupt";
@@ -255,7 +257,7 @@ export function SetupView({
             </div>
           ))}
 
-          {hardware.gpu.vendor === "nvidia" && (
+          {selectedGpu.vendor === "nvidia" && (
             <div className="flat-row" style={{ padding: "11px 2px" }}>
               <div style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
                 <span

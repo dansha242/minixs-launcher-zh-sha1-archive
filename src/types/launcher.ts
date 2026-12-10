@@ -52,7 +52,10 @@ export interface LaunchSettings {
     | string;
   frame_gen: "off" | "auto" | "2x" | "3x" | "4x" | string;
   frame_gen_type: "auto" | "dlss" | "fsr" | "xess" | string;
-  dlss_fg_backend?: "ngx" | "streamline" | string;
+  dlss_fg_backend?: "auto" | "ngx" | "streamline" | string;
+  fsr_version?: "auto" | "3.1" | "4.0" | string;
+  fsr_fg_version?: "auto" | "3.1" | "4.0" | string;
+  reflex_sleep?: boolean;
   mfg_unlocker?: boolean;
   frame_gen_ready: boolean;
   ray_tracing: boolean;
@@ -455,6 +458,12 @@ export interface PipelineSyncResult {
   added_quad: number;
   status: PipelineSyncStatus;
   message: string;
+}
+
+export interface F10SettingsSyncedPayload {
+  settings: LaunchSettings;
+  changed_keys: string[];
+  active_profile_id: string;
 }
 
 export interface BootstrapState {
