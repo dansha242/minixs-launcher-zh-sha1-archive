@@ -902,7 +902,7 @@ export function TesterFeedbackView({
                       <button
                         type="button"
                         className="qa-token-btn"
-                        title="Copy !verify command to DM MiniVI_Bot on Fluxer and unlock #testers"
+                        title="Copy !verify command to DM MiniXS_Bot on Fluxer and unlock #testers"
                         onClick={() => void handleCopyTokenAction("verify")}
                       >
                         {copiedTokenKind === "verify" ? <Check size={11} /> : <Copy size={11} />}
@@ -1263,7 +1263,7 @@ export function TesterFeedbackView({
             </div>
             <span className="qa-composer-meta mono">
               {!isQuickMode && selectedChoiceObj
-                ? `${selectedChoiceObj.minivi_version ?? activeBuildVersion ?? "MiniVI"} · ${
+                ? `${selectedChoiceObj.minivi_version ?? activeBuildVersion ?? "MiniXS"} · ${
                     selectedChoiceObj.res ?? effectiveResLabel(settings)
                   } · ${formatRtShort(selectedChoiceObj.rt_mode) ?? effectiveRtLabel(settings)}`
                 : `${activeBuildVersion ?? "no build"} · ${effectiveResLabel(settings)} · ${effectiveRtLabel(

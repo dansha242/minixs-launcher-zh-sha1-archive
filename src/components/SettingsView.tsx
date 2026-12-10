@@ -2900,7 +2900,7 @@ export function SettingsView({
                   <div className="flat-row-main">
                     <span className="flat-row-title">Full Offline Preload (Slow, 1–2h)</span>
                     <span className="flat-row-sub">
-                      Runs exhaustive <span className="mono">MiniVI.exe preload</span> across all
+                      Runs exhaustive <span className="mono">MiniXS.exe preload</span> across all
                       88,000+ pipelines. Only needed for legacy v1 full offline caching — normal
                       Play warmup uses fast <span className="mono">shaders</span> +{" "}
                       <span className="mono">warm --used</span> (~4 min).

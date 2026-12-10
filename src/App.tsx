@@ -1701,8 +1701,8 @@ export default function App() {
                     </div>
                     <p className="tester-claim-sub">
                       Your tester invite key was automatically saved and v2.0 pre-releases are now
-                      unlocked. DM <strong className="mono">MiniVI_Bot</strong> with{" "}
-                      <span className="mono">!verify &lt;key&gt;</span> to get your Discord/Fluxer
+                      unlocked. DM <strong className="mono">MiniXS_Bot</strong> with{" "}
+                      <span className="mono">!verify &lt;key&gt;</span> to get your Fluxer
                       tester role.
                     </p>
                   </div>
@@ -1716,7 +1716,7 @@ export default function App() {
                         .writeText(`!verify ${claimedApproval.key}`)
                         .then(() => {
                           setCopiedClaimKind("verify");
-                          showToast("Copied !verify command — paste it in a DM to MiniVI_Bot.");
+                          showToast("Copied !verify command — paste it in a DM to MiniXS_Bot.");
                         })
                         .catch(() => {
                           showToast("Could not copy to clipboard.", "error");
@@ -2720,7 +2720,7 @@ export default function App() {
                 }
                 try {
                   await navigator.clipboard.writeText(`!verify ${savedKey}`);
-                  showToast("Copied !verify command — DM MiniVI_Bot on Fluxer to unlock #testers.");
+                  showToast("Copied !verify command — DM MiniXS_Bot on Fluxer to unlock #testers.");
                   return true;
                 } catch {
                   showToast("Could not copy !verify command to clipboard.", "error");
@@ -2830,7 +2830,7 @@ export default function App() {
               Choose Your Input Method
             </h2>
             <p className="modal-desc">
-              MiniVI uses either <strong>Controller</strong> or <strong>Keyboard + Mouse</strong>{" "}
+              MiniXS uses either <strong>Controller</strong> or <strong>Keyboard + Mouse</strong>{" "}
               mode — when Keyboard + Mouse is enabled, controllers will not respond until you switch
               back. Pick how you plan to play:
             </p>
@@ -2945,7 +2945,7 @@ export default function App() {
                       Active-User Presence (Online Count Only)
                     </span>
                     <span className="consent-option-sub">
-                      Counts this install as active without sending hardware specs, MiniVI version,
+                      Counts this install as active without sending hardware specs, MiniXS version,
                       or settings — sends only a random resettable install ID and launcher version.
                     </span>
                   </span>
@@ -2964,7 +2964,7 @@ export default function App() {
                       Anonymous Build, Hardware &amp; Session Performance Telemetry
                     </span>
                     <span className="consent-option-sub">
-                      Shares zero-PII MiniVI build tag, GPU/VRAM, CPU, RAM, OS/driver, preset, and
+                      Shares zero-PII MiniXS build tag, GPU/VRAM, CPU, RAM, OS/driver, preset, and
                       post-session summary metrics (duration, avg/min/max FPS, frametime, peak
                       VRAM/RAM, exit/DRED/crash counts, and on crashes only a sanitized crash bucket
                       + module/code signature). Never includes IPs, logs, file paths, usernames, or

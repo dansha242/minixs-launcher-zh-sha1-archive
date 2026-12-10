@@ -3424,7 +3424,7 @@ async fn list_feedback_log_choices(
         let ver = meta
             .minivi_version
             .clone()
-            .unwrap_or_else(|| "MiniVI".to_owned());
+            .unwrap_or_else(|| "MiniXS".to_owned());
         let res_part = meta
             .res
             .as_deref()
