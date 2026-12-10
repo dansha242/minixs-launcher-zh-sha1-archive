@@ -6093,9 +6093,10 @@ mod tests {
         assert_eq!(cfg.launch_settings.fov_third_on_foot, None);
 
         // Default emits none of the rc7 env vars
-        let default_args = build_play_args_for_build(
-            &cfg.launch_settings,
+        let default_args = build_play_args_for_build_version(
             Path::new(r"C:\Game"),
+            &cfg.launch_settings,
+            "VICTORY_",
             true,
             Some("v2.1.2-rc.7"),
         );
@@ -6139,9 +6140,10 @@ mod tests {
         assert_eq!(cfg.launch_settings.fov_first_vehicle, Some(100));
 
         // Emit on v2.1.2-rc.7
-        let rc7_args = build_play_args_for_build(
-            &cfg.launch_settings,
+        let rc7_args = build_play_args_for_build_version(
             Path::new(r"C:\Game"),
+            &cfg.launch_settings,
+            "VICTORY_",
             true,
             Some("v2.1.2-rc.7"),
         );
@@ -6153,9 +6155,10 @@ mod tests {
         assert!(rc7_args.windows(2).any(|w| w == ["--set", "LARP_SET_FOV_FIRST_VEHICLE=100"]));
 
         // Omitted on pre-v2.1.2 builds
-        let v211_args = build_play_args_for_build(
-            &cfg.launch_settings,
+        let v211_args = build_play_args_for_build_version(
             Path::new(r"C:\Game"),
+            &cfg.launch_settings,
+            "VICTORY_",
             true,
             Some("v2.1.1"),
         );
