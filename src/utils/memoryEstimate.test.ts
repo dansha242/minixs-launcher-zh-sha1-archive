@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { estimateMemoryBudget } from "./memoryEstimate.ts";
+import { estimateMemoryBudget, resolveSelectedGpu } from "./memoryEstimate.ts";
 import type { HardwareInfo, LaunchSettings } from "../types/launcher.ts";
 
 function makeHardware(vramGb: number, ramGb: number, vendor: "nvidia" | "amd" = "nvidia"): HardwareInfo {
@@ -281,4 +281,59 @@ test("System RAM & Windows commit thresholds: 32 GB ok, 16 GB warn, <16 GB err",
   });
   assert.equal(ram12.ramSeverity, "err");
   assert.match(ram12.ramStatusLabel, /MXS-101/i);
+
+  // 32 GB physical RAM with iGPU hardware reservation (~31 GB / 31744 MB) -> green "Comfortable"
+  const hw31 = makeHardware(8, 32);
+  hw31.system_ram_mb = 31744;
+  const ram31 = estimateMemoryBudget({
+    settings: makeSettings({ console_profile: "series-s", series_s_res: "1080" }),
+    hardware: hw31,
+  });
+  assert.equal(ram31.physicalRamGb, 31);
+  assert.equal(ram31.ramSeverity, "ok");
+  assert.equal(ram31.ramStatusLabel, "Comfortable");
+
+  // 16 GB physical RAM with iGPU reservation (~15 GB / 15360 MB) -> amber "Tight" (not red)
+  const hw15 = makeHardware(8, 16);
+  hw15.system_ram_mb = 15360;
+  const ram15 = estimateMemoryBudget({
+    settings: makeSettings({ console_profile: "series-s", series_s_res: "1080" }),
+    hardware: hw15,
+  });
+  assert.equal(ram15.physicalRamGb, 15);
+  assert.equal(ram15.ramSeverity, "warn");
+});
+
+test("resolveSelectedGpu follows gpu_adapter name or index over hybrid iGPU primary", () => {
+  const intel = {
+    ...makeHardware(4, 16).gpu,
+    name: "Intel Iris Xe Graphics",
+    vendor: "intel" as const,
+    vendor_id: 0x8086,
+    vram_mb: 0,
+    supports_dlss: false,
+    supports_dxr11: false,
+    supports_mesh_shaders: false,
+  };
+  const rtx3060 = {
+    ...makeHardware(6, 16).gpu,
+    name: "NVIDIA GeForce RTX 3060 Laptop GPU",
+    vendor: "nvidia" as const,
+    vendor_id: 0x10de,
+    vram_mb: 6144,
+    supports_dlss: true,
+    supports_dxr11: true,
+    supports_mesh_shaders: true,
+  };
+  const hybrid = {
+    ...makeHardware(6, 16),
+    gpu: intel,
+    all_gpus: [intel, rtx3060],
+  };
+
+  assert.equal(resolveSelectedGpu(hybrid, null).name, intel.name);
+  assert.equal(resolveSelectedGpu(hybrid, "RTX 3060").name, rtx3060.name);
+  assert.equal(resolveSelectedGpu(hybrid, "1").name, rtx3060.name);
+  assert.equal(resolveSelectedGpu(hybrid, "RTX 3060").supports_dxr11, true);
+  assert.equal(resolveSelectedGpu(hybrid, "RTX 3060").supports_mesh_shaders, true);
 });

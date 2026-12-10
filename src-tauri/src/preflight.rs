@@ -938,8 +938,8 @@ pub fn run_preflight_full_inner(
                     id: "title_dir".to_owned(),
                     label: "Game Folder".to_owned(),
                     status: CheckStatus::Corrupt,
-                    summary: format!("{exe_name} is MiniXS, the launcher, or an installer — not a game executable"),
-                    detail: "Select your Xbox/GDK game folder (containing MicrosoftGame.config) or game .exe in Setup — MiniXS itself is managed automatically on the Play screen."
+                    summary: format!("{exe_name} is not game_scarlett_master.exe (unrelated launcher, installer, or unsupported build)"),
+                    detail: "Select your Xbox/GDK game folder containing a clean, unmodified game_scarlett_master.exe and MicrosoftGame.config (not AmericasLauncher.exe, MiniXS.exe, or this launcher)."
                         .to_owned(),
                     helper_action: None,
                 });
@@ -979,8 +979,8 @@ pub fn run_preflight_full_inner(
                 )
             } else {
                 (
-                    "No valid game .exe was found in the selected folder".to_owned(),
-                    "Select the folder containing your Xbox/GDK game files (with MicrosoftGame.config) — NOT MiniXS.exe or this launcher — or click Pick Game .exe... in Setup."
+                    "Could not find game_scarlett_master.exe in the selected folder".to_owned(),
+                    "Select the Xbox/GDK game folder containing game_scarlett_master.exe and MicrosoftGame.config (not AmericasLauncher.exe, MiniXS.exe, or this launcher), or click Pick Game .exe... in Setup."
                         .to_owned(),
                 )
             };

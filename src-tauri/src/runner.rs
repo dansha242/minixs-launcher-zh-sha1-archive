@@ -5,7 +5,7 @@ use std::sync::{Arc, OnceLock};
 use anyhow::{Context, Result};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::Mutex;
@@ -136,6 +136,7 @@ pub struct ActivePlaySession {
     pub minivi_version: String,
     pub active_profile_id: String,
     pub build_sha: Option<String>,
+    pub f10_sync_path: Option<std::path::PathBuf>,
 }
 
 /// Clear user-facing error returned when a launcher self-update is attempted while a game or
@@ -481,6 +482,7 @@ pub fn reconcile_and_reattach_on_startup(
                 minivi_version: rec.minivi_version.clone(),
                 active_profile_id: rec.active_profile_id.clone(),
                 build_sha: None,
+                f10_sync_path: None,
             });
             runner_state.status = ProcessStatusPayload {
                 phase: ProcessPhase::Running,
@@ -1931,6 +1933,20 @@ fn spawn_managed_process_inner(
     let shots_dir = crate::screenshots::screenshots_dir(&crate::config::victory_home_dir());
     let _ = std::fs::create_dir_all(&shots_dir);
     let mut launch_env = extra_env.clone();
+    // Delete any stale `f10-sync.json` right before spawning `MiniXS.exe play` so previous
+    // sessions never bleed into a fresh launch.
+    if phase == ProcessPhase::Running {
+        if let Some((_, raw_sync_path)) = launch_env
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("LARP_F10_SYNC_PATH"))
+        {
+            let host_sync_path = PathBuf::from(raw_sync_path);
+            if let Some(parent) = host_sync_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::remove_file(&host_sync_path);
+        }
+    }
     if !launch_env
         .iter()
         .any(|(k, _)| k.eq_ignore_ascii_case("LARP_SCREENSHOT_DIR"))
@@ -2596,6 +2612,37 @@ pub fn decide_post_session_doctor_action(
     (should_save, should_popup)
 }
 
+/// Consumes `f10-sync.json` at `sync_path` into both the live in-memory `AppState.config` and
+/// on-disk `config.json`, emitting `"f10-settings-synced"` when any settings changed.
+pub async fn sync_f10_settings_from_disk(
+    app: &AppHandle,
+    sync_path: &Path,
+) -> Result<Option<crate::config::F10SettingsSyncedPayload>> {
+    if !sync_path.is_file() {
+        return Ok(None);
+    }
+    let cfg_path = crate::config::config_file_path();
+    let synced = if let Some(state) = app.try_state::<crate::AppState>() {
+        let mut cfg = state.config.lock().await;
+        let res = crate::config::consume_f10_sync_file(sync_path, &mut cfg)?;
+        if res.is_some() {
+            crate::config::save_config_to(&cfg_path, &cfg)?;
+        }
+        res
+    } else {
+        let mut cfg = crate::config::load_config_from(&cfg_path);
+        let res = crate::config::consume_f10_sync_file(sync_path, &mut cfg)?;
+        if res.is_some() {
+            crate::config::save_config_to(&cfg_path, &cfg)?;
+        }
+        res
+    };
+    if let Some(ref payload) = synced {
+        let _ = app.emit("f10-settings-synced", payload);
+    }
+    Ok(synced)
+}
+
 /// Finalizes a finished gameplay session (called by both normal managed exits and re-attached
 /// orphaned-process exits): attaches PresentMon CSVs, finalizes Lab Runs, parses `minivi-play-*.log`,
 /// sends anonymous `game_exit` telemetry (if opted in), and surfaces the post-run Share Logs flow.
@@ -2606,9 +2653,21 @@ async fn finalize_finished_play_session(
     finished_play_session: Option<(ActivePlaySession, Option<i32>, String)>,
     finished_presentmon: Option<crate::presentmon::ActivePresentMonSession>,
 ) {
-    // Brief pause so MiniVI.exe finishes flushing minivi-play-*.log before parsing.
+    // Brief pause so MiniVI.exe finishes flushing minivi-play-*.log & f10-sync.json before parsing.
     if finished_lab_run.is_some() || finished_play_session.is_some() {
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+
+    // Consume any in-game F10 setting edits immediately on game exit.
+    if let Some((ref session, _, _)) = finished_play_session {
+        let sync_path = session.f10_sync_path.clone().unwrap_or_else(|| {
+            let cfg = crate::config::load_config_from(&crate::config::config_file_path());
+            crate::config::f10_sync_file_path(
+                &crate::config::victory_home_dir(),
+                &cfg.launch_settings,
+            )
+        });
+        let _ = sync_f10_settings_from_disk(app, &sync_path).await;
     }
 
     // Wait up to 3s for automatic PresentMon capture to flush & exit cleanly (or terminate gracefully).

@@ -59,7 +59,10 @@ function clamp(n: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, n));
 }
 
-function resolveSelectedGpu(hardware: HardwareInfo, gpuAdapter: string | null): GpuAdapterInfo {
+export function resolveSelectedGpu(
+  hardware: HardwareInfo,
+  gpuAdapter: string | null
+): GpuAdapterInfo {
   const filter = (gpuAdapter ?? "").trim().toLowerCase();
   if (filter && Array.isArray(hardware.all_gpus) && hardware.all_gpus.length > 0) {
     const idx = Number.parseInt(filter, 10);
@@ -272,11 +275,11 @@ export function estimateMemoryBudget({
   let ramSeverity: BudgetSeverity;
   let ramStatusLabel: string;
   let ramShortLabel: string;
-  if (physicalRamGb >= 32) {
+  if (physicalRamGb >= 30) {
     ramSeverity = "ok";
     ramStatusLabel = "Comfortable";
     ramShortLabel = "Comfortable";
-  } else if (physicalRamGb >= 16) {
+  } else if (physicalRamGb >= 14.5) {
     ramSeverity = "warn";
     ramStatusLabel = "Tight — keep 20–30 GB free on C:\\ with System Managed pagefile";
     ramShortLabel = "Tight (16 GB)";

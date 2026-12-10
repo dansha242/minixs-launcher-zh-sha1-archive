@@ -1,6 +1,7 @@
 import { AlertTriangle, X } from "lucide-react";
 
 import { PreloadProgressBar } from "./PreloadProgressBar";
+import { resolveSelectedGpu } from "../utils/memoryEstimate";
 import type {
   CheckStatus,
   HardwareInfo,
@@ -95,6 +96,7 @@ export function SetupView({
     processStatus.phase === "preloading" ||
     processStatus.phase === "helper_running";
 
+  const selectedGpu = resolveSelectedGpu(hardware, config.launch_settings.gpu_adapter);
   const recentLogs = sessionLogs.slice(-30);
   const titleDirItem = preflight.items.find((i) => i.id === "title_dir");
   const titleDirCorrupt = titleDirItem?.status === "corrupt";
@@ -161,11 +163,12 @@ export function SetupView({
           </button>
         </div>
         <span className="flat-row-sub">
-          Select the root folder containing your Xbox/GDK game files (with{" "}
+          Select the folder containing a clean, unmodified{" "}
+          <span className="mono">game_scarlett_master.exe</span> (with{" "}
           <span className="mono">MicrosoftGame.config</span> and its intact{" "}
-          <span className="mono">data\</span> subfolder) &mdash; NOT{" "}
-          <span className="mono">MiniXS.exe</span> or this launcher. MiniXS builds are downloaded
-          and managed automatically on the Play screen.
+          <span className="mono">data\</span> subfolder) &mdash; picking a parent folder automatically
+          scans up to 2 subfolders deep. Do NOT pick <span className="mono">AmericasLauncher.exe</span>,{" "}
+          <span className="mono">MiniXS.exe</span>, or this launcher.
         </span>
         {titleDirCorrupt && titleDirItem && (
           <div className="game-folder-error" role="alert">
@@ -254,7 +257,7 @@ export function SetupView({
             </div>
           ))}
 
-          {hardware.gpu.vendor === "nvidia" && (
+          {selectedGpu.vendor === "nvidia" && (
             <div className="flat-row" style={{ padding: "11px 2px" }}>
               <div style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
                 <span

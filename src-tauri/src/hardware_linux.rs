@@ -247,14 +247,114 @@ pub fn gpu_name(card: &DrmCard, vk: &[VkDevice], pci_ids: Option<&str>) -> Strin
     format!("{:04x}:{:04x}", card.vendor_id, card.device_id)
 }
 
-/// Picks the index of the primary GPU (most `vram_mb`; `None` counts as 0; ties keep first).
+/// Normalizes PCI bus IDs across `nvidia-smi` (`"00000000:01:00.0"`) and Linux sysfs
+/// (`"0000:01:00.0"`) so matching works regardless of domain zero-padding or letter case.
+pub fn normalize_pci_bus_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    let mut parts = trimmed.split(':');
+    let domain = parts.next()?;
+    let bus = parts.next()?;
+    let dev_fn = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let domain_num = u32::from_str_radix(domain, 16).ok()?;
+    let bus_num = u32::from_str_radix(bus, 16).ok()?;
+    Some(format!("{domain_num:x}:{bus_num:02x}:{dev_fn}"))
+}
+
+/// Parses `nvidia-smi --query-gpu=pci.bus_id,memory.total --format=csv,noheader,nounits` lines
+/// into `(normalized_pci_bus_id, vram_mb)` pairs.
+pub fn parse_nvidia_smi_vram_csv(output: &str) -> Vec<(Option<String>, u64)> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let (bus_raw, mem_raw) = trimmed.split_once(',')?;
+            let mem_str = mem_raw.trim().split_whitespace().next()?;
+            let vram_mb = mem_str.parse::<u64>().ok().filter(|&m| m > 0)?;
+            Some((normalize_pci_bus_id(bus_raw), vram_mb))
+        })
+        .collect()
+}
+
+/// Populates missing `vram_mb` on NVIDIA (`0x10DE`) DRM cards using parsed `nvidia-smi` rows,
+/// matching normalized PCI bus ID first and falling back by order for any unmatched NVIDIA card.
+pub fn apply_nvidia_smi_vram(
+    cards: &mut [DrmCard],
+    pci_slots: &[Option<String>],
+    smi_rows: &[(Option<String>, u64)],
+) {
+    if smi_rows.is_empty() {
+        return;
+    }
+    let mut used = vec![false; smi_rows.len()];
+
+    // Pass 1: exact normalized PCI bus ID match
+    for (idx, card) in cards.iter_mut().enumerate() {
+        if card.vendor_id != 0x10DE || card.vram_mb.is_some() {
+            continue;
+        }
+        let Some(slot_norm) = pci_slots
+            .get(idx)
+            .and_then(|s| s.as_deref())
+            .and_then(normalize_pci_bus_id)
+        else {
+            continue;
+        };
+        if let Some((row_idx, &(_, vram_mb))) = smi_rows
+            .iter()
+            .enumerate()
+            .find(|(ri, (bus, _))| !used[*ri] && bus.as_deref() == Some(slot_norm.as_str()))
+        {
+            card.vram_mb = Some(vram_mb);
+            used[row_idx] = true;
+        }
+    }
+
+    // Pass 2: positional fallback for any remaining NVIDIA card with unknown VRAM
+    for card in cards.iter_mut() {
+        if card.vendor_id != 0x10DE || card.vram_mb.is_some() {
+            continue;
+        }
+        if let Some((row_idx, &(_, vram_mb))) =
+            smi_rows.iter().enumerate().find(|(ri, _)| !used[*ri])
+        {
+            card.vram_mb = Some(vram_mb);
+            used[row_idx] = true;
+        }
+    }
+}
+
+fn gpu_vendor_rank(vendor_id: u32) -> u64 {
+    match vendor_id {
+        0x10DE | 0x1002 => 2, // Discrete NVIDIA / AMD
+        0x8086 => 1,          // Intel
+        _ => 0,               // Software / llvmpipe (0x10005) / unknown
+    }
+}
+
+fn is_hardware_gpu(card: &DrmCard) -> bool {
+    card.vendor_id != 0 && card.vendor_id != 0x10005
+}
+
+/// Picks the index of the primary GPU, mirroring Windows (`hardware.rs`):
+/// hardware GPUs always beat software/llvmpipe devices (`0x10005`), then highest `vram_mb`,
+/// then discrete NVIDIA (`0x10DE`) / AMD (`0x1002`) over Intel (`0x8086`) on VRAM ties.
 pub fn pick_primary(cards: &[DrmCard]) -> usize {
     let mut best_idx = 0usize;
-    let mut best_vram = 0u64;
+    let mut best_key: Option<(bool, u64, u64)> = None;
     for (i, card) in cards.iter().enumerate() {
-        let vram = card.vram_mb.unwrap_or(0);
-        if vram > best_vram {
-            best_vram = vram;
+        let key = (
+            is_hardware_gpu(card),
+            card.vram_mb.unwrap_or(0),
+            gpu_vendor_rank(card.vendor_id),
+        );
+        if best_key.is_none_or(|best| key > best) {
+            best_key = Some(key);
             best_idx = i;
         }
     }
@@ -309,6 +409,56 @@ fn run_vulkaninfo_summary_with_timeout(timeout: Duration) -> Vec<VkDevice> {
 }
 
 #[cfg(target_os = "linux")]
+fn run_nvidia_smi_vram_with_timeout(timeout: Duration) -> Vec<(Option<String>, u64)> {
+    let mut cmd = Command::new("nvidia-smi");
+    crate::wine::strip_appimage_env(&mut cmd);
+    let Ok(mut child) = cmd
+        .args([
+            "--query-gpu=pci.bus_id,memory.total",
+            "--format=csv,noheader,nounits",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return Vec::new();
+    };
+
+    let stdout = child.stdout.take();
+    let reader_handle = std::thread::spawn(move || {
+        use std::io::Read;
+        let mut buf = String::new();
+        if let Some(mut out) = stdout {
+            let _ = out.read_to_string(&mut buf);
+        }
+        buf
+    });
+
+    let deadline = Instant::now() + timeout;
+    let mut exited = false;
+    while Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                exited = true;
+                break;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+            Err(_) => break,
+        }
+    }
+
+    if !exited {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Vec::new();
+    }
+
+    let output = reader_handle.join().unwrap_or_default();
+    parse_nvidia_smi_vram_csv(&output)
+}
+
+#[cfg(target_os = "linux")]
 fn enumerate_drm_cards() -> Vec<DrmCard> {
     let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
         return Vec::new();
@@ -328,10 +478,11 @@ fn enumerate_drm_cards() -> Vec<DrmCard> {
 
     let mut seen_pci = HashSet::new();
     let mut cards = Vec::new();
+    let mut pci_slots: Vec<Option<String>> = Vec::new();
     for (_, card_path) in card_dirs {
         let device_dir = card_path.join("device");
         let canonical = std::fs::canonicalize(&device_dir).unwrap_or_else(|_| device_dir.clone());
-        if !seen_pci.insert(canonical) {
+        if !seen_pci.insert(canonical.clone()) {
             continue;
         }
         let Ok(vendor_raw) = std::fs::read_to_string(device_dir.join("vendor")) else {
@@ -349,12 +500,26 @@ fn enumerate_drm_cards() -> Vec<DrmCard> {
             .ok()
             .and_then(|s| s.trim().parse::<u64>().ok())
             .map(|bytes| bytes / (1024 * 1024));
+        let pci_slot = canonical
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::to_owned);
         cards.push(DrmCard {
             vendor_id,
             device_id,
             vram_mb,
         });
+        pci_slots.push(pci_slot);
     }
+
+    if cards
+        .iter()
+        .any(|c| c.vendor_id == 0x10DE && c.vram_mb.is_none())
+    {
+        let smi_rows = run_nvidia_smi_vram_with_timeout(Duration::from_secs(2));
+        apply_nvidia_smi_vram(&mut cards, &pci_slots, &smi_rows);
+    }
+
     cards
 }
 
@@ -570,5 +735,51 @@ GPU1:
         assert!(info.supports_mesh_shaders);
         assert!(gpu_supports_v2_hw_rt_default(&info));
         assert!(!gpu_is_modern_8gb_class(&info));
+    }
+
+    #[test]
+    fn hybrid_intel_xe_plus_rtx_3060_picks_nvidia_with_and_without_vram() {
+        // Case 1: Both card0 (Intel Xe) and card1 (RTX 3060) report vram_mb = None
+        // (NVIDIA driver doesn't expose sysfs mem_info_vram_total and nvidia-smi absent).
+        let cards_no_vram = vec![
+            DrmCard {
+                vendor_id: 0x8086,
+                device_id: 0x9a49,
+                vram_mb: None,
+            },
+            DrmCard {
+                vendor_id: 0x10DE,
+                device_id: 0x2520,
+                vram_mb: None,
+            },
+        ];
+        assert_eq!(pick_primary(&cards_no_vram), 1);
+
+        // Case 2: nvidia-smi supplies 6144 MB for PCI 00000000:01:00.0 -> matches sysfs 0000:01:00.0
+        let mut cards = cards_no_vram.clone();
+        let slots = vec![
+            Some("0000:00:02.0".to_owned()),
+            Some("0000:01:00.0".to_owned()),
+        ];
+        let smi = parse_nvidia_smi_vram_csv("00000000:01:00.0, 6144\n");
+        apply_nvidia_smi_vram(&mut cards, &slots, &smi);
+        assert_eq!(cards[0].vram_mb, None);
+        assert_eq!(cards[1].vram_mb, Some(6144));
+        assert_eq!(pick_primary(&cards), 1);
+
+        // Case 3: software/llvmpipe (0x10005) never beats a real GPU even if it reports VRAM
+        let cards_with_sw = vec![
+            DrmCard {
+                vendor_id: 0x10005,
+                device_id: 0x0000,
+                vram_mb: Some(8192),
+            },
+            DrmCard {
+                vendor_id: 0x8086,
+                device_id: 0x9a49,
+                vram_mb: None,
+            },
+        ];
+        assert_eq!(pick_primary(&cards_with_sw), 1);
     }
 }

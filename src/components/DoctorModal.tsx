@@ -83,6 +83,19 @@ export function DoctorModal({
   const sev = severityColors(report.severity);
   const actions = new Set(report.quick_actions);
 
+  // Extract the primary error line(s) for prominent top-of-modal display so users never have to
+  // expand a collapsed bottom section to see the actual `Error:` / `Caused by:` line.
+  const prominentErrorLines: string[] = (() => {
+    if (report.evidence_lines.length === 0) return [];
+    const errorTagged = report.evidence_lines.filter((l) =>
+      /(?:^|\b)(?:error:|caused by:|\[error\]|panicked at|fatal|0xc000|os error \d+|curl: \(23\)|larp-image-)/i.test(
+        l
+      )
+    );
+    const source = errorTagged.length > 0 ? errorTagged : report.evidence_lines;
+    return source.slice(0, 3);
+  })();
+
   const handleCleanCache = async () => {
     setBusyAction("clean_stale_cache");
     try {
@@ -249,6 +262,56 @@ export function DoctorModal({
           >
             {report.summary}
           </p>
+
+          {/* Prominent Detected Error Line(s) — always visible at the top of the modal */}
+          {prominentErrorLines.length > 0 && (
+            <div
+              style={{
+                borderRadius: 7,
+                border: `1px solid ${sev.border}`,
+                borderLeft: `3px solid ${sev.color}`,
+                background: "#0d1016",
+                overflow: "hidden",
+              }}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  padding: "5px 10px",
+                  background: sev.bg,
+                  fontSize: 11,
+                  fontWeight: 600,
+                  textTransform: "uppercase",
+                  letterSpacing: "0.05em",
+                  color: sev.color,
+                }}
+              >
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                  <ShieldAlert size={12} />
+                  <span>Detected Error</span>
+                </span>
+                <span className="mono" style={{ fontWeight: 400, opacity: 0.85, textTransform: "none" }}>
+                  {report.log_file}
+                </span>
+              </div>
+              <pre
+                className="mono"
+                style={{
+                  margin: 0,
+                  padding: "8px 10px",
+                  fontSize: 11.5,
+                  lineHeight: 1.5,
+                  color: "#f1f5f9",
+                  whiteSpace: "pre-wrap",
+                  wordBreak: "break-word",
+                }}
+              >
+                {prominentErrorLines.join("\n")}
+              </pre>
+            </div>
+          )}
 
           {/* Applied fix feedback */}
           {appliedNotes.length > 0 && (

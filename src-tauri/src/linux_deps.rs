@@ -33,6 +33,19 @@ const COMPILER_NAME: &str = "d3dcompiler_47.dll";
 const COMPILER_URL: &str = "https://raw.githubusercontent.com/mozilla/fxc2/807d26f4e4e9e9d0d0d6c1e05493b28eafb20e91/dll/d3dcompiler_47.dll";
 const COMPILER_SHA256: &str = "4432bbd1a390874f3f0a503d45cc48d346abc3a8c0213c289f4b615bf0ee84f3";
 
+const STREAMLINE_URL: &str = "https://github.com/NVIDIAGameWorks/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip";
+
+const STREAMLINE_DLLS: [&str; 8] = [
+    "sl.interposer.dll",
+    "sl.common.dll",
+    "sl.dlss.dll",
+    "sl.dlss_g.dll",
+    "sl.reflex.dll",
+    "sl.pcl.dll",
+    "nvngx_dlss.dll",
+    "nvngx_dlssg.dll",
+];
+
 /// The folder that still needs the compiler: beside `build_exe`, if that is a Windows program
 /// without one. A compiler already there is never replaced.
 pub fn missing_compiler_dir(build_exe: &Path) -> Option<&Path> {
@@ -104,6 +117,92 @@ pub async fn install_compiler(dir: &Path, on_status: impl Fn(&str)) -> Result<()
     download(COMPILER_URL, dir, COMPILER_NAME, COMPILER_SHA256).await
 }
 
+/// Extracts NVIDIA Streamline `bin/x64/*.dll` runtime files from a Streamline SDK zip buffer
+/// into `dest_dir` atomically, verifying PE (`MZ`) headers and requiring `sl.interposer.dll`.
+pub fn extract_streamline_dlls_from_zip(
+    zip_bytes: &[u8],
+    dest_dir: &Path,
+) -> Result<Vec<String>, String> {
+    use std::io::Read;
+
+    std::fs::create_dir_all(dest_dir)
+        .map_err(|e| format!("Could not create {}: {e}", dest_dir.display()))?;
+
+    let cursor = std::io::Cursor::new(zip_bytes);
+    let mut archive = zip::ZipArchive::new(cursor)
+        .map_err(|e| format!("Downloaded Streamline SDK archive is invalid: {e}"))?;
+
+    let mut extracted: Vec<String> = Vec::new();
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| format!("Could not read Streamline archive entry: {e}"))?;
+        if entry.is_dir() {
+            continue;
+        }
+        let norm_name = entry.name().replace('\\', "/").to_ascii_lowercase();
+        let matched_dll = STREAMLINE_DLLS.iter().copied().find(|dll| {
+            norm_name == format!("bin/x64/{dll}") || norm_name.ends_with(&format!("/bin/x64/{dll}"))
+        });
+        let Some(dll_name) = matched_dll else {
+            continue;
+        };
+        let mut buf = Vec::with_capacity(entry.size().min(64 * 1024 * 1024) as usize);
+        entry
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("Could not extract {dll_name}: {e}"))?;
+        if buf.len() < 2 || &buf[..2] != b"MZ" {
+            return Err(format!("{dll_name} in Streamline archive is not a valid PE DLL."));
+        }
+        let part = dest_dir.join(format!("{dll_name}.part"));
+        std::fs::write(&part, &buf)
+            .and_then(|()| std::fs::rename(&part, dest_dir.join(dll_name)))
+            .map_err(|e| format!("Could not write {dll_name} to {}: {e}", dest_dir.display()))?;
+        if !extracted.iter().any(|n| n == dll_name) {
+            extracted.push(dll_name.to_owned());
+        }
+    }
+
+    if !extracted.iter().any(|n| n == "sl.interposer.dll") {
+        return Err(
+            "sl.interposer.dll was not found inside bin/x64/ of the Streamline SDK archive."
+                .to_owned(),
+        );
+    }
+
+    Ok(extracted)
+}
+
+/// Native Linux downloader for NVIDIA Streamline v2.14.16 (avoids `MiniXS.exe get-dlss` invoking
+/// Windows `powershell.exe` under Wine/Proton). Extracts DLLs into
+/// `<victory_home>/nvidia-sdk/Streamline/bin/x64/`.
+pub async fn install_dlss(
+    victory_home: &Path,
+    on_status: impl Fn(&str),
+) -> Result<Vec<String>, String> {
+    let dest_dir = victory_home
+        .join("nvidia-sdk")
+        .join("Streamline")
+        .join("bin")
+        .join("x64");
+    on_status("Downloading NVIDIA Streamline v2.14.16 (~70 MB)...");
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(300))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let bytes = client
+        .get(STREAMLINE_URL)
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(|e| format!("Could not download NVIDIA Streamline SDK: {e}"))?
+        .bytes()
+        .await
+        .map_err(|e| format!("Could not download NVIDIA Streamline SDK: {e}"))?;
+    on_status("Extracting NVIDIA Streamline DLLs into nvidia-sdk/Streamline/bin/x64...");
+    extract_streamline_dlls_from_zip(&bytes, &dest_dir)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,5 +246,45 @@ mod tests {
         assert!(is_installed(home.path(), None));
         install_compiler(home.path(), |_| {}).await.unwrap();
         assert_eq!(missing_compiler_dir(&home.path().join("MiniXS.exe")), None);
+    }
+
+    #[test]
+    fn extracts_streamline_x64_dlls_from_zip_and_rejects_missing_interposer() {
+        use std::io::Write;
+
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default();
+            for dll in ["sl.interposer.dll", "sl.common.dll", "sl.dlss.dll", "nvngx_dlss.dll"] {
+                zw.start_file(format!("streamline-sdk-v2.14.16/bin/x64/{dll}"), opts)
+                    .unwrap();
+                zw.write_all(b"MZ-fake-pe-dll-payload").unwrap();
+            }
+            zw.start_file("streamline-sdk-v2.14.16/bin/x64/unrelated.txt", opts)
+                .unwrap();
+            zw.write_all(b"ignore me").unwrap();
+            zw.finish().unwrap();
+        }
+
+        let dest = tempfile::tempdir().unwrap();
+        let extracted = extract_streamline_dlls_from_zip(buf.get_ref(), dest.path()).unwrap();
+        assert_eq!(extracted.len(), 4);
+        assert!(dest.path().join("sl.interposer.dll").is_file());
+        assert!(dest.path().join("nvngx_dlss.dll").is_file());
+        assert!(!dest.path().join("unrelated.txt").exists());
+
+        // Zip missing sl.interposer.dll must error cleanly
+        let mut bad_buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut bad_buf);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("bin/x64/sl.dlss.dll", opts).unwrap();
+            zw.write_all(b"MZ-only-dlss").unwrap();
+            zw.finish().unwrap();
+        }
+        let bad_dest = tempfile::tempdir().unwrap();
+        let err = extract_streamline_dlls_from_zip(bad_buf.get_ref(), bad_dest.path()).unwrap_err();
+        assert!(err.contains("sl.interposer.dll"), "unexpected err: {err}");
     }
 }

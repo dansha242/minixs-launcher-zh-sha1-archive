@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { ArrowRight, ChevronDown, ChevronRight, FolderOpen, Puzzle, RefreshCw, Save, Trash2, X } from "lucide-react";
 
 import { MemoryBudgetBar } from "./MemoryBudgetBar";
+import { resolveSelectedGpu } from "../utils/memoryEstimate";
 
 import type {
   EnvOverride,
@@ -286,6 +287,7 @@ export function SettingsView({
   onOpenSetupTab,
   installingFsrSdk = false,
 }: SettingsViewProps) {
+  const [advancedGraphicsOpen, setAdvancedGraphicsOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [telemetryPreviewOpen, setTelemetryPreviewOpen] = useState(false);
   const [newKey, setNewKey] = useState("VICTORY_");
@@ -397,7 +399,8 @@ export function SettingsView({
     return false;
   })();
 
-  const supportsDxr11 = Boolean(hardware.gpu.supports_dxr11);
+  const selectedGpu = resolveSelectedGpu(hardware, settings.gpu_adapter);
+  const supportsDxr11 = Boolean(selectedGpu.supports_dxr11);
 
   const effectiveOverlayMode: "off" | "full" | "mini" = (() => {
     const raw = (settings.overlay_mode ?? "").trim().toLowerCase();
@@ -412,6 +415,34 @@ export function SettingsView({
     return "tl";
   })();
   const gamepadHideCursor = settings.gamepad_hide_cursor !== false;
+  const effectiveDlssFgBackend = (() => {
+    const raw = (settings.dlss_fg_backend ?? "auto").trim().toLowerCase();
+    if (raw === "ngx" || raw === "streamline") return raw;
+    return "auto";
+  })();
+  const effectiveFsrVersion = (() => {
+    const raw = (settings.fsr_version ?? "auto").trim();
+    return raw === "3.1" || raw === "4.0" ? raw : "auto";
+  })();
+  const effectiveFsrFgVersion = (() => {
+    const raw = (settings.fsr_fg_version ?? "auto").trim();
+    return raw === "3.1" || raw === "4.0" ? raw : "auto";
+  })();
+  const reflexSleepEnabled = settings.reflex_sleep !== false;
+  const hasActiveExtraVar = (targetKey: string) =>
+    settings.extra_vars.some((ov) => {
+      if (!ov.enabled) return false;
+      const k = ov.key.trim().split("=")[0]?.trim() ?? "";
+      const v = ov.key.includes("=")
+        ? ov.key.slice(ov.key.indexOf("=") + 1).trim()
+        : ov.value.trim();
+      return v.length > 0 && k.toUpperCase() === targetKey.toUpperCase();
+    });
+  const advancedGraphicsCustomizedCount =
+    (effectiveDlssFgBackend !== "auto" ? 1 : 0) +
+    (effectiveFsrVersion !== "auto" ? 1 : 0) +
+    (effectiveFsrFgVersion !== "auto" ? 1 : 0) +
+    (!reflexSleepEnabled ? 1 : 0);
 
   const isPortWatchLab =
     activeProfileId === "portwatch-lab" || activeProfileId === "portwatch-lab-rt";
@@ -421,11 +452,11 @@ export function SettingsView({
     const parts = [`${exeLabel} play <TITLE_EXE>`];
     if (isPortWatchLab) {
       parts.push("--res", "4k");
-      parts.push("--dlss", hardware.gpu.supports_dlss ? "quality" : "off");
+      parts.push("--dlss", selectedGpu.supports_dlss ? "quality" : "off");
       parts.push("--fg-type", "auto");
       parts.push("--fps", "1000");
       if (settings.preload_before_launch) parts.push("--preload");
-      if (!hardware.gpu.supports_dlss) {
+      if (!selectedGpu.supports_dlss) {
         parts.push(
           isV2Build ? `--set ${prefix}UPSCALER=6 --set LARP_UPSCALER=fsr` : `--set ${prefix}UPSCALER=6`
         );
@@ -506,16 +537,26 @@ export function SettingsView({
         isV2Build ? `--set ${prefix}UPSCALER=6 --set LARP_UPSCALER=fsr` : `--set ${prefix}UPSCALER=6`
       );
     }
-    if (isV2Build && settings.mfg_unlocker) {
+    if (isV2Build && settings.mfg_unlocker && !hasActiveExtraVar("LARP_MFG_UNLOCKER")) {
       parts.push("--set LARP_MFG_UNLOCKER=1");
     }
-    if (
-      isV2Build &&
-      (settings.mfg_unlocker ||
-        ((settings.frame_gen_type === "auto" || settings.frame_gen_type === "dlss") &&
-          (settings.dlss_fg_backend ?? "ngx") === "streamline"))
-    ) {
-      parts.push("--set LARP_FG_BACKEND=streamline");
+    if (isV2Build && !hasActiveExtraVar("LARP_FG_BACKEND")) {
+      if (settings.mfg_unlocker) {
+        parts.push("--set LARP_FG_BACKEND=streamline");
+      } else if (effectiveDlssFgBackend === "streamline") {
+        parts.push("--set LARP_FG_BACKEND=streamline");
+      } else if (effectiveDlssFgBackend === "ngx") {
+        parts.push("--set LARP_FG_BACKEND=ngx");
+      }
+    }
+    if (isV2Build && effectiveFsrVersion !== "auto" && !hasActiveExtraVar("LARP_FSR_VERSION")) {
+      parts.push(`--set LARP_FSR_VERSION=${effectiveFsrVersion}`);
+    }
+    if (isV2Build && effectiveFsrFgVersion !== "auto" && !hasActiveExtraVar("LARP_FSR_FG_VERSION")) {
+      parts.push(`--set LARP_FSR_FG_VERSION=${effectiveFsrFgVersion}`);
+    }
+    if (isV2Build && !reflexSleepEnabled && !hasActiveExtraVar("LARP_REFLEX_SLEEP")) {
+      parts.push("--set LARP_REFLEX_SLEEP=0");
     }
     if (effectiveRtMode === "hw") {
       parts.push(
@@ -567,7 +608,7 @@ export function SettingsView({
     if (supportsV212 && !gamepadHideCursor) {
       parts.push("--set LARP_GAMEPAD_HIDE_CURSOR=0");
     }
-    if (supportsV212 && settings.weather_fix) {
+    if (supportsV212 && settings.weather_fix && !hasActiveExtraVar("LARP_WEATHER_FIX")) {
       parts.push("--set LARP_WEATHER_FIX=1");
     }
     if (settings.dred_mode !== "off") {
@@ -829,7 +870,7 @@ export function SettingsView({
               <strong>8 GB VRAM / 16 GB RAM Safe Profile Active</strong>
               <span style={{ color: "var(--text-secondary)", fontSize: 12 }}>
                 Tuned for 8 GB VRAM + 16 GB RAM rigs: Series S (1080p) &middot;{" "}
-                {hardware.gpu.supports_dlss ? "DLSS Quality" : "FSR Quality"} &middot; RT Off &middot;{" "}
+                {selectedGpu.supports_dlss ? "DLSS Quality" : "FSR Quality"} &middot; RT Off &middot;{" "}
                 Frame Gen Off &middot;{" "}
                 {settings.stream_budget_mb ? (
                   <span className="mono">--stream-budget {settings.stream_budget_mb}</span>
@@ -837,7 +878,7 @@ export function SettingsView({
                   <span>Auto Stream Budget (DXGI Smart Memory)</span>
                 )}
                 .
-                {isWindows && hardware.gpu.vendor === "nvidia" && !isSafeNv1024Applied && (
+                {isWindows && selectedGpu.vendor === "nvidia" && !isSafeNv1024Applied && (
                   <>
                     {" "}
                     On NVIDIA GPUs, also apply <span className="mono">nv-profile --mb 1024</span> once
@@ -846,7 +887,7 @@ export function SettingsView({
                 )}
               </span>
             </div>
-            {isWindows && hardware.gpu.vendor === "nvidia" && onApplySafeNvProfile && (
+            {isWindows && selectedGpu.vendor === "nvidia" && onApplySafeNvProfile && (
               isSafeNv1024Applied ? (
                 <span className="lab-badge ok" style={{ flexShrink: 0 }}>
                   &#x2713; 1024 MB heap applied
@@ -1085,7 +1126,7 @@ export function SettingsView({
             <div className="flat-row-main">
               <span className="flat-row-title">Upscaler</span>
               <span className="flat-row-sub">
-                {hardware.gpu.supports_dlss
+                {selectedGpu.supports_dlss
                   ? "NVIDIA DLSS supported on this GPU."
                   : "Built-in / FSR upscaling recommended on non-RTX GPUs."}
               </span>
@@ -1171,7 +1212,7 @@ export function SettingsView({
                 ))}
               {settings.frame_gen_type === "xess" &&
                 versionSupportsXessFg(activeBuildVersion) &&
-                hardware.gpu.vendor !== "nvidia" &&
+                selectedGpu.vendor !== "nvidia" &&
                 (!pcHostUpscalerInstalled ||
                   (settings.frame_gen !== "off" && settings.upscaler === "off")) && (
                   <div
@@ -1199,67 +1240,6 @@ export function SettingsView({
                         {installingFsrSdk ? "Installing..." : "Install AMD FidelityFX SDK"}
                       </button>
                     )}
-                  </div>
-                )}
-              {isV2Build &&
-                hardware.gpu.vendor === "nvidia" &&
-                (hardware.gpu.supports_dlss_fg || Boolean(settings.mfg_unlocker)) &&
-                (settings.frame_gen_type === "auto" || settings.frame_gen_type === "dlss") &&
-                (settings.frame_gen !== "off" ||
-                  settings.frame_gen_ready ||
-                  Boolean(settings.mfg_unlocker)) && (
-                  <div
-                    style={{
-                      marginTop: 7,
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 10,
-                      flexWrap: "wrap",
-                    }}
-                  >
-                    <span style={{ fontSize: 11.5, fontWeight: 600, color: "var(--text-secondary)" }}>
-                      DLSS FG Backend:
-                    </span>
-                    <div className="seg">
-                      <button
-                        type="button"
-                        disabled={Boolean(settings.mfg_unlocker)}
-                        className={
-                          !settings.mfg_unlocker && (settings.dlss_fg_backend ?? "ngx") !== "streamline"
-                            ? "active"
-                            : ""
-                        }
-                        onClick={() => patch({ dlss_fg_backend: "ngx" })}
-                        title={
-                          settings.mfg_unlocker
-                            ? "MFG Unlocker requires the Streamline backend"
-                            : undefined
-                        }
-                      >
-                        NGX (Default)
-                      </button>
-                      <button
-                        type="button"
-                        className={
-                          settings.mfg_unlocker || (settings.dlss_fg_backend ?? "ngx") === "streamline"
-                            ? "active"
-                            : ""
-                        }
-                        onClick={() => patch({ dlss_fg_backend: "streamline" })}
-                      >
-                        Streamline
-                      </button>
-                    </div>
-                    <span className="flat-row-sub" style={{ margin: 0 }}>
-                      {settings.mfg_unlocker || (settings.dlss_fg_backend ?? "ngx") === "streamline" ? (
-                        <>
-                          Uses <span className="mono">LARP_FG_BACKEND=streamline</span> (auto-discovers
-                          Streamline DLLs from <span className="mono">%LOCALAPPDATA%\victory\nvidia-sdk</span>).
-                        </>
-                      ) : (
-                        "Default NVIDIA NGX backend; switch to Streamline if testing Streamline FG."
-                      )}
-                    </span>
                   </div>
                 )}
             </div>
@@ -1297,7 +1277,7 @@ export function SettingsView({
             </div>
           </div>
 
-          {isV2Build && hardware.gpu.vendor === "nvidia" && (
+          {isV2Build && selectedGpu.vendor === "nvidia" && (
             <div className="flat-row" style={{ alignItems: "flex-start" }}>
               <div className="flat-row-main">
                 <span className="flat-row-title">MFG Unlocker (RTX 20 / 30 / 40)</span>
@@ -1629,15 +1609,18 @@ export function SettingsView({
           )}
 
           {isV2Build && (
-            <div className="flat-row">
+            <div
+              className="flat-row"
+              title="Fixes stuck weather progression and seasonal schedule desyncs."
+            >
               <div className="flat-row-main">
                 <span className="flat-row-title" style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
-                  <span>Dynamic Weather &amp; Season Fix</span>
+                  <span>Dynamic Weather Fix</span>
                   <span className="muted-pill">Experimental · v2.1.2+</span>
                 </span>
                 <span className="flat-row-sub">
-                  Opt-in dynamic weather &amp; seasonal schedule fix (no external weatherfix.dll
-                  needed) (<span className="mono">LARP_WEATHER_FIX=1</span>).
+                  Fixes stuck weather progression and seasonal schedule desyncs (no external
+                  weatherfix.dll needed) (<span className="mono">LARP_WEATHER_FIX=1</span>).
                   {!supportsV212 && (
                     <>
                       {" "}
@@ -1649,7 +1632,11 @@ export function SettingsView({
               </div>
               <label
                 className="switch"
-                title={!supportsV212 ? "Requires MiniXS v2.1.2+" : undefined}
+                title={
+                  !supportsV212
+                    ? "Requires MiniXS v2.1.2+"
+                    : "Fixes stuck weather progression and seasonal schedule desyncs."
+                }
               >
                 <input
                   type="checkbox"
@@ -1659,6 +1646,142 @@ export function SettingsView({
                 />
                 <span className="switch-track"><span className="switch-thumb" /></span>
               </label>
+            </div>
+          )}
+
+          {isV2Build && (
+            <div
+              style={{
+                borderTop: "1px solid var(--border-subtle)",
+                paddingTop: 8,
+                marginTop: 4,
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => setAdvancedGraphicsOpen((v) => !v)}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  width: "100%",
+                  background: "transparent",
+                  border: "none",
+                  padding: "6px 2px",
+                  color: "var(--text-primary)",
+                  fontSize: 12.5,
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                  {advancedGraphicsOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                  <span>Advanced Graphics</span>
+                </span>
+                <span
+                  className="mono"
+                  style={{ fontSize: 11.5, color: "var(--text-muted)", fontWeight: 400 }}
+                >
+                  {advancedGraphicsCustomizedCount > 0
+                    ? `${advancedGraphicsCustomizedCount} customized`
+                    : "Defaults"}
+                </span>
+              </button>
+
+              {advancedGraphicsOpen && (
+                <div className="flat-list" style={{ paddingLeft: 6, marginTop: 4 }}>
+                  <div className="flat-row">
+                    <div className="flat-row-main">
+                      <span className="flat-row-title">DLSS Frame Gen Backend</span>
+                      <span className="flat-row-sub">
+                        Auto uses Streamline when MFG Unlocker is enabled, NGX otherwise (
+                        <span className="mono">LARP_FG_BACKEND</span>).
+                      </span>
+                    </div>
+                    <select
+                      aria-label="DLSS Frame Gen Backend"
+                      className="select"
+                      value={settings.mfg_unlocker ? "streamline" : effectiveDlssFgBackend}
+                      disabled={Boolean(settings.mfg_unlocker)}
+                      title={
+                        settings.mfg_unlocker
+                          ? "MFG Unlocker automatically uses Streamline"
+                          : "Auto uses Streamline when MFG Unlocker is enabled, NGX otherwise."
+                      }
+                      onChange={(e) => patch({ dlss_fg_backend: e.target.value })}
+                    >
+                      <option value="auto">Auto</option>
+                      <option value="ngx">NGX</option>
+                      <option value="streamline">Streamline</option>
+                    </select>
+                  </div>
+
+                  <div className="flat-row">
+                    <div className="flat-row-main">
+                      <span className="flat-row-title">FSR Upscaler Version</span>
+                      <span className="flat-row-sub">
+                        Pin a specific AMD FSR upscaler version or leave on Auto (
+                        <span className="mono">LARP_FSR_VERSION</span>).
+                      </span>
+                    </div>
+                    <select
+                      aria-label="FSR Upscaler Version"
+                      className="select"
+                      value={effectiveFsrVersion}
+                      onChange={(e) => patch({ fsr_version: e.target.value })}
+                    >
+                      <option value="auto">Auto (Newest)</option>
+                      <option value="3.1">FSR 3.1</option>
+                      <option value="4.0">FSR 4.0</option>
+                    </select>
+                  </div>
+
+                  <div className="flat-row">
+                    <div className="flat-row-main">
+                      <span className="flat-row-title">FSR Frame Gen Version</span>
+                      <span className="flat-row-sub">
+                        Pin AMD FSR Frame Generation version or leave on Auto (
+                        <span className="mono">LARP_FSR_FG_VERSION</span>).
+                      </span>
+                    </div>
+                    <select
+                      aria-label="FSR Frame Gen Version"
+                      className="select"
+                      value={effectiveFsrFgVersion}
+                      onChange={(e) => patch({ fsr_fg_version: e.target.value })}
+                    >
+                      <option value="auto">Auto (3.1 on RX 9000)</option>
+                      <option value="3.1">FSR 3.1</option>
+                      <option value="4.0">FSR 4.0</option>
+                    </select>
+                  </div>
+
+                  <div
+                    className="flat-row"
+                    title="Turn off on CPU-bound setups if pre-tick Reflex pacing causes combat spikes; keeps Reflex latency markers active."
+                  >
+                    <div className="flat-row-main">
+                      <span className="flat-row-title">NVIDIA Reflex Sleep</span>
+                      <span className="flat-row-sub">
+                        Turn off on CPU-bound setups if pre-tick Reflex pacing causes combat spikes;
+                        keeps Reflex latency markers active (off sets{" "}
+                        <span className="mono">LARP_REFLEX_SLEEP=0</span>).
+                      </span>
+                    </div>
+                    <label
+                      className="switch"
+                      title="Turn off on CPU-bound setups if pre-tick Reflex pacing causes combat spikes; keeps Reflex latency markers active."
+                    >
+                      <input
+                        type="checkbox"
+                        checked={reflexSleepEnabled}
+                        onChange={(e) => patch({ reflex_sleep: e.target.checked })}
+                      />
+                      <span className="switch-track"><span className="switch-thumb" /></span>
+                    </label>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

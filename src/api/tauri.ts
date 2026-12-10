@@ -10,6 +10,7 @@ import type {
   ConfigAndPreflight,
   DoctorBadge,
   DoctorReport,
+  F10SettingsSyncedPayload,
   FeedbackLogChoice,
   LabRunReadyEvent,
   LabRunRecord,
@@ -307,6 +308,8 @@ export const api = {
   stopPresentmonCapture: () =>
     invoke<PresentMonRecordingState>("stop_presentmon_capture_cmd"),
 
+  syncF10Settings: () => invoke<F10SettingsSyncedPayload | null>("sync_f10_settings"),
+
   onProcessLog: (cb: (line: ProcessLogLine) => void): Promise<UnlistenFn> =>
     listen<ProcessLogLine>("process-log", (e) => cb(e.payload)),
 
@@ -348,4 +351,7 @@ export const api = {
 
   onDoctorReportReady: (cb: (report: DoctorReport) => void): Promise<UnlistenFn> =>
     listen<DoctorReport>("doctor-report-ready", (e) => cb(e.payload)),
+
+  onF10SettingsSynced: (cb: (payload: F10SettingsSyncedPayload) => void): Promise<UnlistenFn> =>
+    listen<F10SettingsSyncedPayload>("f10-settings-synced", (e) => cb(e.payload)),
 };

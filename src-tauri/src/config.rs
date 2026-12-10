@@ -30,11 +30,23 @@ pub struct LaunchSettings {
     pub frame_gen: String,
     /// `"auto"`, `"dlss"`, `"fsr"`, or `"xess"`
     pub frame_gen_type: String,
-    /// NVIDIA DLSS Frame Generation backend on MiniXS v2.0+: `"ngx"` (default) or `"streamline"`
-    /// (`--set LARP_FG_BACKEND=streamline`; MiniXS auto-discovers Streamline DLLs from
-    /// `%LOCALAPPDATA%\victory\nvidia-sdk\Streamline\bin\x64`).
+    /// NVIDIA DLSS Frame Generation backend on MiniXS v2.0+: `"auto"` (default), `"ngx"`, or
+    /// `"streamline"` (`--set LARP_FG_BACKEND=<ngx|streamline>`; omitted when `"auto"` unless
+    /// MFG Unlocker is enabled, which auto-selects Streamline).
     #[serde(default = "default_dlss_fg_backend")]
     pub dlss_fg_backend: String,
+    /// AMD FSR upscaler version override on MiniXS v2.0+: `"auto"` (default), `"3.1"`, or `"4.0"`
+    /// (`--set LARP_FSR_VERSION=<3.1|4.0>`, omitted when `"auto"`).
+    #[serde(default = "default_auto")]
+    pub fsr_version: String,
+    /// AMD FSR Frame Generation version override on MiniXS v2.0+: `"auto"` (default), `"3.1"`, or
+    /// `"4.0"` (`--set LARP_FSR_FG_VERSION=<3.1|4.0>`, omitted when `"auto"`).
+    #[serde(default = "default_auto")]
+    pub fsr_fg_version: String,
+    /// NVIDIA Reflex pre-tick sleep pacing on MiniXS v2.0+ (default `true`; when `false`, emits
+    /// `--set LARP_REFLEX_SLEEP=0` while keeping Reflex latency markers active).
+    #[serde(default = "default_true")]
+    pub reflex_sleep: bool,
     /// Enable MFG Unlocker (`--set LARP_MFG_UNLOCKER=1` + `--set LARP_FG_BACKEND=streamline`)
     /// so NVIDIA RTX 20/30/40 cards can use Streamline Multi-Frame Generation (2x–4x).
     #[serde(default)]
@@ -120,7 +132,11 @@ fn default_preload_threads() -> String {
 }
 
 fn default_dlss_fg_backend() -> String {
-    "ngx".to_owned()
+    "auto".to_owned()
+}
+
+fn default_auto() -> String {
+    "auto".to_owned()
 }
 
 fn default_overlay_corner() -> String {
@@ -175,7 +191,10 @@ impl Default for LaunchSettings {
             dlss_mode: "quality".to_owned(),
             frame_gen: "off".to_owned(),
             frame_gen_type: "auto".to_owned(),
-            dlss_fg_backend: "ngx".to_owned(),
+            dlss_fg_backend: "auto".to_owned(),
+            fsr_version: "auto".to_owned(),
+            fsr_fg_version: "auto".to_owned(),
+            reflex_sleep: true,
             mfg_unlocker: false,
             frame_gen_ready: false,
             ray_tracing: false,
@@ -460,6 +479,9 @@ pub fn parse_microsoft_game_config_exe(dir: &Path) -> Option<String> {
     }
 }
 
+/// Expected primary Xbox/GDK title executable filename.
+pub const EXPECTED_TITLE_EXE_NAME: &str = "game_scarlett_master.exe";
+
 /// Returns `true` if `file_name` is a MiniXS / MiniVI runtime or launcher executable that must
 /// not be selected as a game executable.
 pub fn is_minivi_or_launcher_exe_name(file_name: &str) -> bool {
@@ -471,17 +493,24 @@ pub fn is_minivi_or_launcher_exe_name(file_name: &str) -> bool {
         || lower.starts_with("minivi-launcher")
 }
 
-/// Returns `true` if `file_name` is MiniVI, the launcher, or a setup/installer executable that
-/// must never be selected as the Xbox/GDK game executable.
-pub fn is_disallowed_game_exe_name(file_name: &str) -> bool {
+/// Returns `true` if `file_name` is an unrelated launcher (e.g. `AmericasLauncher.exe`),
+/// installer, updater, redistributable, crash handler, or unsupported beta/bankrelease build
+/// that must never be silently accepted as the Xbox/GDK game executable.
+pub fn is_unrelated_game_exe_name(file_name: &str) -> bool {
     let lower = file_name.trim().to_ascii_lowercase();
-    is_minivi_or_launcher_exe_name(&lower)
-        || (lower.ends_with(".exe") && (lower.contains("setup") || lower.contains("installer")))
-}
-
-fn is_ignored_title_candidate_name(file_name: &str) -> bool {
-    let lower = file_name.trim().to_ascii_lowercase();
-    is_disallowed_game_exe_name(&lower)
+    if !lower.ends_with(".exe") {
+        return false;
+    }
+    lower.contains("launcher")
+        || lower.contains("setup")
+        || lower.contains("installer")
+        || lower.contains("updater")
+        || lower.contains("bootstrapper")
+        || lower.contains("bankrelease")
+        || lower.ends_with("_beta.exe")
+        || lower.ends_with("-beta.exe")
+        || lower == "beta.exe"
+        || lower.contains("game_scarlett_beta")
         || lower.starts_with("unins")
         || lower == "uninstall.exe"
         || lower.starts_with("vc_redist")
@@ -489,6 +518,17 @@ fn is_ignored_title_candidate_name(file_name: &str) -> bool {
         || lower.starts_with("dxsetup")
         || lower.starts_with("crashhandler")
         || lower.starts_with("crashreporter")
+}
+
+/// Returns `true` if `file_name` is MiniXS/MiniVI, a launcher (including `AmericasLauncher.exe`),
+/// a setup/installer, or an unsupported beta/bankrelease executable that must never be selected
+/// as the Xbox/GDK game executable.
+pub fn is_disallowed_game_exe_name(file_name: &str) -> bool {
+    is_minivi_or_launcher_exe_name(file_name) || is_unrelated_game_exe_name(file_name)
+}
+
+fn is_ignored_title_candidate_name(file_name: &str) -> bool {
+    is_disallowed_game_exe_name(file_name)
 }
 
 /// Returns `true` if `dir` contains a `MicrosoftGame.config` manifest (case-insensitive).
@@ -514,7 +554,8 @@ pub fn has_microsoft_game_config(dir: &Path) -> bool {
 }
 
 /// Validates a user-selected game executable before saving it as `title_exe`.
-/// Rejects MiniVI, the launcher, and `*setup*.exe` / `*installer*.exe` executables.
+/// Rejects MiniXS/MiniVI, unrelated launchers (e.g. `AmericasLauncher.exe`), beta/bankrelease
+/// variants, and `*setup*.exe` / `*installer*.exe` executables.
 pub fn validate_game_exe_path(exe_path: &Path) -> Result<(), String> {
     if !exe_path.is_file() {
         return Err("Selected executable file does not exist.".to_owned());
@@ -523,18 +564,27 @@ pub fn validate_game_exe_path(exe_path: &Path) -> Result<(), String> {
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or_default();
-    if is_disallowed_game_exe_name(file_name) {
+    let lower = file_name.trim().to_ascii_lowercase();
+    if is_minivi_or_launcher_exe_name(file_name)
+        || (lower.ends_with(".exe") && (lower.contains("setup") || lower.contains("installer")))
+    {
         return Err(
-            "That's MiniXS or the launcher, not a game executable. Please select your Xbox/GDK game folder (containing MicrosoftGame.config) or game .exe instead — MiniXS itself is managed automatically on the Play screen."
+            "That's MiniXS or the launcher, not a game executable. Please select your Xbox/GDK game folder (containing game_scarlett_master.exe and MicrosoftGame.config) or game_scarlett_master.exe directly — MiniXS itself is managed automatically on the Play screen."
                 .to_owned(),
         );
+    }
+    if is_unrelated_game_exe_name(file_name) {
+        return Err(format!(
+            "{file_name} is an unrelated launcher or unsupported build — not game_scarlett_master.exe. Please select a clean, unmodified game_scarlett_master.exe (and MicrosoftGame.config), not AmericasLauncher.exe, beta, or bankrelease."
+        ));
     }
     Ok(())
 }
 
 /// Validates a user-selected game folder before saving it as `title_dir`.
-/// Rejects folders that have no `MicrosoftGame.config` and no valid GDK game `.exe` when they
-/// instead look like a MiniVI build, launcher, or source repository folder.
+/// Accepts folders containing `MicrosoftGame.config` or a valid Xbox/GDK game executable
+/// (including `game_scarlett_master.exe` up to 2 subfolder levels deep), and returns a clear
+/// error naming `game_scarlett_master.exe` otherwise.
 pub fn validate_game_dir_path(dir: &Path) -> Result<(), String> {
     if !dir.is_dir() {
         return Err("Selected folder does not exist.".to_owned());
@@ -546,15 +596,17 @@ pub fn validate_game_dir_path(dir: &Path) -> Result<(), String> {
     let mut has_minivi_exe = false;
     let mut has_launcher_exe = false;
     let mut has_source_marker = false;
+    let mut first_unrelated_exe: Option<String> = None;
 
     if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
             if !entry.path().is_file() {
                 continue;
             }
-            let Some(name) = entry.file_name().to_str().map(|s| s.to_ascii_lowercase()) else {
+            let Some(orig_name) = entry.file_name().to_str().map(str::to_owned) else {
                 continue;
             };
+            let name = orig_name.to_ascii_lowercase();
             if name == "minixs.exe" || name == "minivi.exe" || name == "victory.exe" {
                 has_minivi_exe = true;
             } else if (name.starts_with("minixs-launcher") || name.starts_with("minivi-launcher"))
@@ -563,6 +615,8 @@ pub fn validate_game_dir_path(dir: &Path) -> Result<(), String> {
                 has_launcher_exe = true;
             } else if name == "cargo.toml" || name == "package.json" {
                 has_source_marker = true;
+            } else if is_unrelated_game_exe_name(&orig_name) && first_unrelated_exe.is_none() {
+                first_unrelated_exe = Some(orig_name);
             }
         }
     }
@@ -578,11 +632,20 @@ pub fn validate_game_dir_path(dir: &Path) -> Result<(), String> {
             "a MiniXS build folder (contains MiniXS.exe/MiniVI.exe)"
         };
         return Err(format!(
-            "That looks like {folder_kind}, not your Xbox/GDK game folder. Please select the folder containing your game files (with MicrosoftGame.config) — MiniXS builds are downloaded and managed automatically on the Play screen."
+            "That looks like {folder_kind}, not your Xbox/GDK game folder. Please select the folder containing game_scarlett_master.exe and MicrosoftGame.config — MiniXS builds are downloaded and managed automatically on the Play screen."
         ));
     }
 
-    Ok(())
+    if let Some(unrelated) = first_unrelated_exe {
+        return Err(format!(
+            "Found unrelated executable ({unrelated}), not game_scarlett_master.exe. Please select the folder containing a clean, unmodified game_scarlett_master.exe and MicrosoftGame.config (or click Pick Game .exe... in Setup)."
+        ));
+    }
+
+    Err(
+        "Could not find game_scarlett_master.exe in this folder (or up to 2 subfolders deep). Please select the Xbox/GDK game folder containing game_scarlett_master.exe and MicrosoftGame.config, or click Pick Game .exe... in Setup."
+            .to_owned(),
+    )
 }
 
 /// Read-only sanity check that the game folder beside `exe_path` preserves its required subfolder
@@ -637,18 +700,145 @@ pub fn validate_game_dir_structure(exe_path: &Path) -> Result<(), String> {
     )
 }
 
-/// Detects the title executable generically inside `dir`:
-/// 1) Checks `MicrosoftGame.config` (`<Executable Name="..."/>`) if present.
-/// 2) Falls back to any non-MiniVI / non-launcher `.exe` in `dir` (preferring the largest `.exe`).
+fn find_exact_file_ci(dir: &Path, target_name_lower: &str) -> Option<PathBuf> {
+    let direct = dir.join(target_name_lower);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .find_map(|entry| {
+            let p = entry.path();
+            if p.is_file()
+                && entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(target_name_lower))
+            {
+                Some(p)
+            } else {
+                None
+            }
+        })
+}
+
+fn should_skip_title_scan_subdir(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    lower.is_empty()
+        || lower.starts_with('.')
+        || lower.starts_with('$')
+        || matches!(
+            lower.as_str(),
+            "node_modules"
+                | "target"
+                | "cache"
+                | "logs"
+                | "mods"
+                | "saves"
+                | "screenshots"
+                | "d3d12"
+                | "victory"
+                | "larp"
+                | "windows"
+                | "programdata"
+                | "system volume information"
+        )
+}
+
+/// Scans `dir`'s subdirectories up to `max_depth` levels deep (breadth-first) for
+/// `game_scarlett_master.exe` (first priority) or a `MicrosoftGame.config`-declared executable.
+fn scan_subfolders_for_title_exe(dir: &Path, max_depth: usize) -> Option<PathBuf> {
+    let mut frontier: Vec<PathBuf> = vec![dir.to_path_buf()];
+    let mut manifest_fallback: Option<PathBuf> = None;
+
+    for _depth in 1..=max_depth {
+        let mut next_frontier: Vec<PathBuf> = Vec::new();
+        let mut exact_matches: Vec<PathBuf> = Vec::new();
+
+        for parent in &frontier {
+            let Ok(entries) = std::fs::read_dir(parent) else {
+                continue;
+            };
+            let mut subdirs: Vec<PathBuf> = Vec::new();
+            for entry in entries.flatten() {
+                let Ok(ft) = entry.file_type() else {
+                    continue;
+                };
+                if !ft.is_dir() || ft.is_symlink() {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if should_skip_title_scan_subdir(&name) {
+                    continue;
+                }
+                subdirs.push(entry.path());
+            }
+            subdirs.sort();
+
+            for sub in subdirs {
+                if let Some(exact) = find_exact_file_ci(&sub, EXPECTED_TITLE_EXE_NAME) {
+                    exact_matches.push(exact);
+                } else if manifest_fallback.is_none() {
+                    if let Some(rel_name) = parse_microsoft_game_config_exe(&sub) {
+                        let candidate = sub.join(&rel_name);
+                        let valid_name = candidate
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| !is_disallowed_game_exe_name(n));
+                        if candidate.is_file() && valid_name {
+                            manifest_fallback = Some(candidate);
+                        }
+                    }
+                }
+                next_frontier.push(sub);
+            }
+        }
+
+        if !exact_matches.is_empty() {
+            // Prefer a match that has `data\` or `MicrosoftGame.config` right beside it.
+            if let Some(best) = exact_matches.iter().find(|p| {
+                p.parent()
+                    .is_some_and(|par| par.join("data").is_dir() || has_microsoft_game_config(par))
+            }) {
+                return Some(best.clone());
+            }
+            return exact_matches.into_iter().next();
+        }
+        frontier = next_frontier;
+        if frontier.is_empty() {
+            break;
+        }
+    }
+
+    manifest_fallback
+}
+
+/// Detects the title executable inside `dir`:
+/// 1) Exact `game_scarlett_master.exe` at depth 0.
+/// 2) `MicrosoftGame.config` (`<Executable Name="..."/>`) at depth 0 (when not a disallowed launcher/setup).
+/// 3) Automatic subfolder scan up to 2 levels deep for `game_scarlett_master.exe` (or `MicrosoftGame.config`).
+/// 4) Depth-0 fallback to the largest non-disallowed `.exe` (never accepting unrelated launchers like `AmericasLauncher.exe`).
 pub fn detect_title_executable(dir: &Path) -> Option<PathBuf> {
     if !dir.is_dir() {
         return None;
     }
+    if let Some(exact) = find_exact_file_ci(dir, EXPECTED_TITLE_EXE_NAME) {
+        return Some(exact);
+    }
     if let Some(rel_name) = parse_microsoft_game_config_exe(dir) {
         let candidate = dir.join(&rel_name);
-        if candidate.is_file() {
+        let valid_name = candidate
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| !is_disallowed_game_exe_name(n));
+        if candidate.is_file() && valid_name {
             return Some(candidate);
         }
+    }
+
+    if let Some(nested) = scan_subfolders_for_title_exe(dir, 2) {
+        return Some(nested);
     }
 
     let entries = std::fs::read_dir(dir).ok()?;
@@ -1718,9 +1908,398 @@ pub fn build_storage_env(runtime_home: &Path, settings: &LaunchSettings) -> Vec<
 /// finishing first-launch setup (avoiding spawning a visible black CMD console window).
 pub const SILENT_RESTART_EXIT_CODE: i32 = 75;
 
+/// Filename used by MiniXS v2.1.2-rc.5+ (`LARP_LAUNCHER_SYNC=1` / `LARP_F10_SYNC_PATH`) to
+/// report settings actively edited in the in-game F10 overlay back to the launcher.
+pub const F10_SYNC_FILENAME: &str = "f10-sync.json";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct F10SyncFile {
+    pub version: u32,
+    #[serde(default)]
+    pub updated_unix_ms: u64,
+    #[serde(default)]
+    pub changes: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct F10SettingsSyncedPayload {
+    pub settings: LaunchSettings,
+    pub changed_keys: Vec<String>,
+    pub active_profile_id: String,
+}
+
+/// Resolves the host path of `f10-sync.json` inside the active data directory.
+pub fn f10_sync_file_path(runtime_home: &Path, settings: &LaunchSettings) -> PathBuf {
+    resolve_data_dir(runtime_home, settings).join(F10_SYNC_FILENAME)
+}
+
+/// Returns `true` if the user explicitly set `LARP_LAUNCHER_SYNC=0` in enabled `extra_vars`.
+pub fn has_explicit_launcher_sync_disabled(settings: &LaunchSettings) -> bool {
+    settings.extra_vars.iter().any(|ov| {
+        if !ov.enabled {
+            return false;
+        }
+        normalize_env_override(&ov.key, &ov.value).is_some_and(|(k, v)| {
+            k.eq_ignore_ascii_case("LARP_LAUNCHER_SYNC") && v.trim() == "0"
+        })
+    })
+}
+
+/// Returns `true` if `settings.extra_vars` contains an enabled, non-empty override for `target_key`
+/// so explicit user overrides in Extra Env Vars always take precedence over typed toggles.
+pub fn has_extra_var_key(settings: &LaunchSettings, target_key: &str) -> bool {
+    settings.extra_vars.iter().any(|ov| {
+        if !ov.enabled {
+            return false;
+        }
+        normalize_env_override(&ov.key, &ov.value)
+            .is_some_and(|(k, v)| !v.trim().is_empty() && k.eq_ignore_ascii_case(target_key))
+    })
+}
+
+/// Applies F10 in-game `changes` onto `settings`, returning the list of keys that actually updated
+/// `settings`. Unknown keys and unsupported values are safely ignored.
+pub fn apply_f10_sync_changes(
+    settings: &mut LaunchSettings,
+    changes: &std::collections::BTreeMap<String, String>,
+) -> Vec<String> {
+    let mut changed_keys: Vec<String> = Vec::new();
+
+    // 1. Apply `console` first so `resolution` maps against the newly selected console profile.
+    if let Some(raw_console) = changes.get("console") {
+        let v = raw_console.trim().to_ascii_lowercase();
+        if matches!(v.as_str(), "series-s" | "series-x") && settings.console_profile != v {
+            settings.console_profile = v;
+            changed_keys.push("console".to_owned());
+        }
+    }
+
+    for (key, raw_val) in changes {
+        let k = key.trim().to_ascii_lowercase();
+        let v = raw_val.trim().to_ascii_lowercase();
+        match k.as_str() {
+            "console" => {} // Already handled first
+            "resolution" => {
+                if settings.console_profile == "series-x" {
+                    let mapped = match v.as_str() {
+                        "3840x2160" | "4k" => Some("4k"),
+                        "2560x1440" | "1440" | "1440p" => Some("1440"),
+                        "1920x1080" | "1080" | "1080p" => Some("1080"),
+                        "default" | "native" => Some("native"),
+                        _ => None, // Leave unknown custom ultrawide WxH untouched
+                    };
+                    if let Some(res) = mapped {
+                        if settings.resolution != res {
+                            settings.resolution = res.to_owned();
+                            changed_keys.push("resolution".to_owned());
+                        }
+                    }
+                } else {
+                    let mapped = match v.as_str() {
+                        "1920x1080" | "1080" | "1080p" => Some("1080"),
+                        "1664x936" | "1600x900" | "900" | "900p" => Some("900"),
+                        "1280x720" | "720" | "720p" => Some("720"),
+                        "2560x1440" | "1440" | "1440p" => Some("1440"),
+                        "default" | "native" => Some("native"),
+                        _ => None,
+                    };
+                    if let Some(res) = mapped {
+                        if settings.series_s_res != res {
+                            settings.series_s_res = res.to_owned();
+                            changed_keys.push("resolution".to_owned());
+                        }
+                    }
+                }
+            }
+            "upscaler" => {
+                if matches!(v.as_str(), "dlss" | "fsr" | "off") && settings.upscaler != v {
+                    settings.upscaler = v;
+                    changed_keys.push("upscaler".to_owned());
+                }
+            }
+            "upscaler_mode" => {
+                let mapped = match v.as_str() {
+                    "native" | "dlaa" => Some("dlaa"),
+                    "ultra quality" | "ultra-quality" => Some("ultra-quality"),
+                    "quality" => Some("quality"),
+                    "balanced" => Some("balanced"),
+                    "performance" => Some("performance"),
+                    "ultra performance" | "ultra-performance" => Some("ultra-performance"),
+                    _ => None,
+                };
+                if let Some(mode) = mapped {
+                    if settings.dlss_mode != mode {
+                        settings.dlss_mode = mode.to_owned();
+                        changed_keys.push("upscaler_mode".to_owned());
+                    }
+                }
+            }
+            "frame_generation" => {
+                let mapped = match v.as_str() {
+                    "off" | "default" => Some("off"),
+                    "2x" => Some("2x"),
+                    "3x" => Some("3x"),
+                    "4x" => Some("4x"),
+                    _ => None,
+                };
+                if let Some(fg) = mapped {
+                    if settings.frame_gen != fg {
+                        settings.frame_gen = fg.to_owned();
+                        changed_keys.push("frame_generation".to_owned());
+                    }
+                }
+            }
+            "frame_generator" => {
+                let mapped = match v.as_str() {
+                    "dlss" => Some("dlss"),
+                    "fsr" => Some("fsr"),
+                    "xess" => Some("xess"),
+                    "default" | "auto" => Some("auto"),
+                    _ => None,
+                };
+                if let Some(fg_type) = mapped {
+                    if settings.frame_gen_type != fg_type {
+                        settings.frame_gen_type = fg_type.to_owned();
+                        changed_keys.push("frame_generator".to_owned());
+                    }
+                }
+            }
+            "frame_rate" => {
+                let parsed = if v == "default" {
+                    Some(1000u32)
+                } else {
+                    v.parse::<u32>().ok().map(|n| n.clamp(1, 1000))
+                };
+                if let Some(fps) = parsed {
+                    if settings.fps_limit != fps {
+                        settings.fps_limit = fps;
+                        changed_keys.push("frame_rate".to_owned());
+                    }
+                }
+            }
+            "display_mode" => {
+                let mapped = match v.as_str() {
+                    "borderless" | "fullscreen" => Some(true),
+                    "windowed" => Some(false),
+                    _ => None,
+                };
+                if let Some(fs) = mapped {
+                    if settings.fullscreen != fs {
+                        settings.fullscreen = fs;
+                        changed_keys.push("display_mode".to_owned());
+                    }
+                }
+            }
+            "hdr" => {
+                let mapped = match v.as_str() {
+                    "1" | "true" | "on" => Some(true),
+                    "0" | "false" | "off" => Some(false),
+                    _ => None,
+                };
+                if let Some(hdr) = mapped {
+                    if settings.hdr != hdr {
+                        settings.hdr = hdr;
+                        changed_keys.push("hdr".to_owned());
+                    }
+                }
+            }
+            "perf_overlay" => {
+                let mapped = match v.as_str() {
+                    "0" | "off" => Some(("off", false)),
+                    "1" | "full" | "on" => Some(("full", true)),
+                    "mini" => Some(("mini", true)),
+                    _ => None,
+                };
+                if let Some((mode, enabled)) = mapped {
+                    if effective_overlay_mode(settings) != mode || settings.stats_overlay != enabled
+                    {
+                        settings.overlay_mode = mode.to_owned();
+                        settings.stats_overlay = enabled;
+                        changed_keys.push("perf_overlay".to_owned());
+                    }
+                }
+            }
+            "perf_overlay_corner" => {
+                let mapped = match v.as_str() {
+                    "top-left" | "tl" => Some("tl"),
+                    "top-right" | "tr" => Some("tr"),
+                    "bottom-left" | "bl" => Some("bl"),
+                    "bottom-right" | "br" => Some("br"),
+                    _ => None,
+                };
+                if let Some(corner) = mapped {
+                    if normalize_overlay_corner(&settings.overlay_corner) != corner {
+                        settings.overlay_corner = corner.to_owned();
+                        changed_keys.push("perf_overlay_corner".to_owned());
+                    }
+                }
+            }
+            "mfg_unlocker" => {
+                let mapped = match v.as_str() {
+                    "1" | "true" | "on" => Some(true),
+                    "0" | "false" | "off" => Some(false),
+                    _ => None,
+                };
+                if let Some(on) = mapped {
+                    if settings.mfg_unlocker != on {
+                        settings.mfg_unlocker = on;
+                        if on {
+                            settings.dlss_fg_backend = "streamline".to_owned();
+                        }
+                        changed_keys.push("mfg_unlocker".to_owned());
+                    }
+                }
+            }
+            "stream_budget" => {
+                let parsed: Option<Option<u32>> = if v.is_empty() || v == "auto" || v == "default" {
+                    Some(None)
+                } else {
+                    v.parse::<u32>()
+                        .ok()
+                        .filter(|&n| n > 0)
+                        .map(Some)
+                };
+                if let Some(budget) = parsed {
+                    if settings.stream_budget_mb != budget {
+                        settings.stream_budget_mb = budget;
+                        changed_keys.push("stream_budget".to_owned());
+                    }
+                }
+            }
+            "controls" => {
+                let mapped = match v.as_str() {
+                    "mnk" => Some(true),
+                    "pad" | "controller" => Some(false),
+                    _ => None,
+                };
+                if let Some(mnk) = mapped {
+                    if settings.mouse_keyboard != mnk {
+                        settings.mouse_keyboard = mnk;
+                        changed_keys.push("controls".to_owned());
+                    }
+                }
+            }
+            "weather_fix" => {
+                let mapped = match v.as_str() {
+                    "1" | "true" | "on" => Some(true),
+                    "0" | "false" | "off" => Some(false),
+                    _ => None,
+                };
+                if let Some(on) = mapped {
+                    if settings.weather_fix != on {
+                        settings.weather_fix = on;
+                        changed_keys.push("weather_fix".to_owned());
+                    }
+                }
+            }
+            "fg_backend" => {
+                let mapped = match v.as_str() {
+                    "auto" | "default" | "" => Some("auto"),
+                    "ngx" => Some("ngx"),
+                    "streamline" => Some("streamline"),
+                    _ => None,
+                };
+                if let Some(backend) = mapped {
+                    if !settings.dlss_fg_backend.eq_ignore_ascii_case(backend) {
+                        settings.dlss_fg_backend = backend.to_owned();
+                        changed_keys.push("fg_backend".to_owned());
+                    }
+                }
+            }
+            "fsr_version" => {
+                let mapped = match v.as_str() {
+                    "" | "default" | "auto" => Some("auto"),
+                    "3.1" => Some("3.1"),
+                    "4.0" => Some("4.0"),
+                    _ => None,
+                };
+                if let Some(ver) = mapped {
+                    if !settings.fsr_version.eq_ignore_ascii_case(ver) {
+                        settings.fsr_version = ver.to_owned();
+                        changed_keys.push("fsr_version".to_owned());
+                    }
+                }
+            }
+            "fsr_fg_version" => {
+                let mapped = match v.as_str() {
+                    "" | "default" | "auto" => Some("auto"),
+                    "3.1" => Some("3.1"),
+                    "4.0" => Some("4.0"),
+                    _ => None,
+                };
+                if let Some(ver) = mapped {
+                    if !settings.fsr_fg_version.eq_ignore_ascii_case(ver) {
+                        settings.fsr_fg_version = ver.to_owned();
+                        changed_keys.push("fsr_fg_version".to_owned());
+                    }
+                }
+            }
+            "reflex_sleep" => {
+                let mapped = match v.as_str() {
+                    "1" | "true" | "on" => Some(true),
+                    "0" | "false" | "off" => Some(false),
+                    _ => None,
+                };
+                if let Some(on) = mapped {
+                    if settings.reflex_sleep != on {
+                        settings.reflex_sleep = on;
+                        changed_keys.push("reflex_sleep".to_owned());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    changed_keys
+}
+
+/// Consumes `sync_path` (`f10-sync.json`), applies valid changes into `cfg` (skipping locked
+/// PortWatch Lab presets), and deletes the consumed file.
+pub fn consume_f10_sync_file(
+    sync_path: &Path,
+    cfg: &mut LauncherConfig,
+) -> Result<Option<F10SettingsSyncedPayload>> {
+    if !sync_path.is_file() {
+        return Ok(None);
+    }
+    let raw = match std::fs::read_to_string(sync_path) {
+        Ok(s) => s,
+        Err(_) => return Ok(None),
+    };
+    let parsed: F10SyncFile = match serde_json::from_str(&raw) {
+        Ok(p) => p,
+        Err(_) => {
+            let _ = std::fs::remove_file(sync_path);
+            return Ok(None);
+        }
+    };
+    let _ = std::fs::remove_file(sync_path);
+    if parsed.version != 1 || parsed.changes.is_empty() {
+        return Ok(None);
+    }
+    // Preserve strict PortWatch Lab compliance: never mutate locked Lab presets from F10 edits.
+    if crate::hardware::is_portwatch_lab_profile(&cfg.active_profile_id) {
+        return Ok(None);
+    }
+
+    let mut next_settings = cfg.launch_settings.clone();
+    let changed_keys = apply_f10_sync_changes(&mut next_settings, &parsed.changes);
+    if changed_keys.is_empty() {
+        return Ok(None);
+    }
+    apply_launch_settings_to_config(cfg, next_settings);
+    Ok(Some(F10SettingsSyncedPayload {
+        settings: cfg.launch_settings.clone(),
+        changed_keys,
+        active_profile_id: cfg.active_profile_id.clone(),
+    }))
+}
+
 /// Builds environment variables for launching `MiniVI.exe` during Play:
-/// includes storage routing (`VICTORY_DATA_DIR`, optional `VICTORY_CACHE_DIR`) plus
-/// `VICTORY_NO_CONSOLE=1` and `VICTORY_RESTART_EXIT_CODE=75` for silent first-launch restarts.
+/// includes storage routing (`VICTORY_DATA_DIR`, optional `VICTORY_CACHE_DIR`), F10 two-way sync
+/// (`LARP_LAUNCHER_SYNC=1`, `LARP_F10_SYNC_PATH`), plus `VICTORY_NO_CONSOLE=1` and
+/// `VICTORY_RESTART_EXIT_CODE=75` for silent first-launch restarts.
 pub fn build_play_env(runtime_home: &Path, settings: &LaunchSettings) -> Vec<(String, String)> {
     let mut env = build_storage_env(runtime_home, settings);
     let shots_dir = crate::screenshots::screenshots_dir(runtime_home);
@@ -1728,6 +2307,14 @@ pub fn build_play_env(runtime_home: &Path, settings: &LaunchSettings) -> Vec<(St
         "LARP_SCREENSHOT_DIR".to_owned(),
         shots_dir.to_string_lossy().into_owned(),
     ));
+    if !has_explicit_launcher_sync_disabled(settings) {
+        let sync_path = f10_sync_file_path(runtime_home, settings);
+        env.push(("LARP_LAUNCHER_SYNC".to_owned(), "1".to_owned()));
+        env.push((
+            "LARP_F10_SYNC_PATH".to_owned(),
+            sync_path.to_string_lossy().into_owned(),
+        ));
+    }
     let restart_code = SILENT_RESTART_EXIT_CODE.to_string();
     env.push(("VICTORY_NO_CONSOLE".to_owned(), "1".to_owned()));
     env.push(("LARP_NO_CONSOLE".to_owned(), "1".to_owned()));
@@ -2604,7 +3191,10 @@ pub fn build_portwatch_lab_isolated_settings(
     locked.preload_threads = "auto".to_owned();
     locked.frame_gen = "off".to_owned();
     locked.frame_gen_type = "auto".to_owned();
-    locked.dlss_fg_backend = "ngx".to_owned();
+    locked.dlss_fg_backend = "auto".to_owned();
+    locked.fsr_version = "auto".to_owned();
+    locked.fsr_fg_version = "auto".to_owned();
+    locked.reflex_sleep = true;
     locked.mfg_unlocker = false;
     locked.frame_gen_ready = false;
     locked.fps_limit = 1000;
@@ -2831,19 +3421,37 @@ pub fn build_play_args_for_build_version(
         }
     }
 
-    if is_v2_build && settings.mfg_unlocker {
+    if is_v2_build && settings.mfg_unlocker && !has_extra_var_key(settings, "LARP_MFG_UNLOCKER") {
         push_larp(&mut args, "MFG_UNLOCKER", "1");
     }
 
-    if is_v2_build
-        && (settings.mfg_unlocker
-            || (matches!(fg_type, "auto" | "dlss")
-                && settings
-                    .dlss_fg_backend
-                    .trim()
-                    .eq_ignore_ascii_case("streamline")))
-    {
-        push_larp(&mut args, "FG_BACKEND", "streamline");
+    if is_v2_build && !has_extra_var_key(settings, "LARP_FG_BACKEND") {
+        let fg_backend = settings.dlss_fg_backend.trim().to_ascii_lowercase();
+        if settings.mfg_unlocker {
+            push_larp(&mut args, "FG_BACKEND", "streamline");
+        } else if fg_backend == "streamline" {
+            push_larp(&mut args, "FG_BACKEND", "streamline");
+        } else if fg_backend == "ngx" {
+            push_larp(&mut args, "FG_BACKEND", "ngx");
+        }
+    }
+
+    if is_v2_build && !has_extra_var_key(settings, "LARP_FSR_VERSION") {
+        let fsr_ver = settings.fsr_version.trim();
+        if matches!(fsr_ver, "3.1" | "4.0") {
+            push_larp(&mut args, "FSR_VERSION", fsr_ver);
+        }
+    }
+
+    if is_v2_build && !has_extra_var_key(settings, "LARP_FSR_FG_VERSION") {
+        let fsr_fg_ver = settings.fsr_fg_version.trim();
+        if matches!(fsr_fg_ver, "3.1" | "4.0") {
+            push_larp(&mut args, "FSR_FG_VERSION", fsr_fg_ver);
+        }
+    }
+
+    if is_v2_build && !settings.reflex_sleep && !has_extra_var_key(settings, "LARP_REFLEX_SLEEP") {
+        push_larp(&mut args, "REFLEX_SLEEP", "0");
     }
 
     match effective_ray_tracing_mode(settings) {
@@ -2932,7 +3540,7 @@ pub fn build_play_args_for_build_version(
         push_larp(&mut args, "GAMEPAD_HIDE_CURSOR", "0");
     }
 
-    if supports_v212 && settings.weather_fix {
+    if supports_v212 && settings.weather_fix && !has_extra_var_key(settings, "LARP_WEATHER_FIX") {
         push_larp(&mut args, "WEATHER_FIX", "1");
     }
 
@@ -4749,9 +5357,9 @@ mod tests {
         // Empty LARP_FSR_PATH override must be skipped so auto-discovery stays intact
         assert!(!args.iter().any(|a| a.starts_with("LARP_FSR_PATH=")));
 
-        // ultra-performance also preserved; ngx default omits LARP_FG_BACKEND; keyboard_driving requires mouse_keyboard
+        // ultra-performance also preserved; auto default omits LARP_FG_BACKEND; keyboard_driving requires mouse_keyboard
         s.dlss_mode = "ultra-performance".to_owned();
-        s.dlss_fg_backend = "ngx".to_owned();
+        s.dlss_fg_backend = "auto".to_owned();
         s.mouse_keyboard = false;
         s.keyboard_driving = true;
         let args2 = build_play_args_for_build(
@@ -4912,5 +5520,371 @@ mod tests {
         assert!(v212_args
             .windows(2)
             .any(|w| w == ["--set", "LARP_WEATHER_FIX=1"]));
+    }
+
+    #[test]
+    fn rejects_unrelated_launcher_exe_and_scans_two_subfolder_levels_for_game_scarlett_master() {
+        // 1. Folder containing only AmericasLauncher.exe MUST be rejected and name game_scarlett_master.exe
+        let wrong_dir = tempfile::tempdir().unwrap();
+        let wrong_exe = wrong_dir.path().join("AmericasLauncher.exe");
+        std::fs::write(&wrong_exe, vec![0u8; 4096]).unwrap();
+        assert!(detect_title_executable(wrong_dir.path()).is_none());
+        let dir_err = validate_game_dir_path(wrong_dir.path()).unwrap_err();
+        assert!(
+            dir_err.contains("AmericasLauncher.exe") && dir_err.contains("game_scarlett_master.exe"),
+            "unexpected dir_err: {dir_err}"
+        );
+        let exe_err = validate_game_exe_path(&wrong_exe).unwrap_err();
+        assert!(
+            exe_err.contains("AmericasLauncher.exe") && exe_err.contains("game_scarlett_master.exe"),
+            "unexpected exe_err: {exe_err}"
+        );
+
+        // 2. Empty folder also rejects with clear message naming game_scarlett_master.exe
+        let empty_dir = tempfile::tempdir().unwrap();
+        let empty_err = validate_game_dir_path(empty_dir.path()).unwrap_err();
+        assert!(
+            empty_err.contains("game_scarlett_master.exe"),
+            "unexpected empty_err: {empty_err}"
+        );
+
+        // 3. Parent folder with AmericasLauncher.exe at root and game_scarlett_master.exe 2 levels deep
+        let parent = tempfile::tempdir().unwrap();
+        std::fs::write(parent.path().join("AmericasLauncher.exe"), vec![0u8; 8192]).unwrap();
+        let nested_game_root = parent.path().join("Package").join("Content");
+        std::fs::create_dir_all(nested_game_root.join("data")).unwrap();
+        let nested_exe = nested_game_root.join("game_scarlett_master.exe");
+        std::fs::write(&nested_exe, b"MZ-real-title").unwrap();
+
+        assert_eq!(detect_title_executable(parent.path()), Some(nested_exe.clone()));
+        assert!(validate_game_dir_path(parent.path()).is_ok());
+        assert!(validate_game_dir_structure(&nested_exe).is_ok());
+
+        // 4. Depth 3 is beyond the 2-level scan limit and must not blindly scan deep trees
+        let too_deep = tempfile::tempdir().unwrap();
+        let d3 = too_deep.path().join("L1").join("L2").join("L3");
+        std::fs::create_dir_all(&d3).unwrap();
+        std::fs::write(d3.join("game_scarlett_master.exe"), b"MZ-deep").unwrap();
+        assert!(detect_title_executable(too_deep.path()).is_none());
+    }
+
+    #[test]
+    fn f10_sync_parses_maps_all_keys_tolerates_unknowns_and_deletes_after_consume() {
+        let dir = tempfile::tempdir().unwrap();
+        let sync_path = dir.path().join(F10_SYNC_FILENAME);
+
+        // 1. build_play_env emits LARP_LAUNCHER_SYNC=1 and LARP_F10_SYNC_PATH by default,
+        //    and respects explicit LARP_LAUNCHER_SYNC=0 in extra_vars.
+        let mut s_env = LaunchSettings::default();
+        s_env.data_dir = Some(dir.path().to_string_lossy().into_owned());
+        let env_default = build_play_env(dir.path(), &s_env);
+        assert!(env_default
+            .iter()
+            .any(|(k, v)| k == "LARP_LAUNCHER_SYNC" && v == "1"));
+        assert!(env_default
+            .iter()
+            .any(|(k, v)| k == "LARP_F10_SYNC_PATH" && Path::new(v) == sync_path));
+
+        s_env.extra_vars.push(EnvOverride {
+            key: "LARP_LAUNCHER_SYNC".to_owned(),
+            value: "0".to_owned(),
+            enabled: true,
+        });
+        let env_disabled = build_play_env(dir.path(), &s_env);
+        assert!(!env_disabled.iter().any(|(k, _)| k == "LARP_LAUNCHER_SYNC"));
+        assert!(!env_disabled.iter().any(|(k, _)| k == "LARP_F10_SYNC_PATH"));
+
+        // 2. Full F10 sync JSON with Series S console + resolution, upscaler, FG, overlay, controls,
+        //    stream_budget, mfg_unlocker, plus unknown keys that must be safely ignored.
+        std::fs::write(
+            &sync_path,
+            r#"{
+                "version": 1,
+                "updated_unix_ms": 1796923456789,
+                "changes": {
+                    "console": "series-s",
+                    "resolution": "1664x936",
+                    "upscaler": "fsr",
+                    "upscaler_mode": "ultra quality",
+                    "frame_generation": "4x",
+                    "frame_generator": "fsr",
+                    "frame_rate": "120",
+                    "display_mode": "windowed",
+                    "hdr": "1",
+                    "perf_overlay": "mini",
+                    "perf_overlay_corner": "bottom-right",
+                    "mfg_unlocker": "1",
+                    "stream_budget": "3200",
+                    "controls": "mnk",
+                    "future_unknown_key": "whatever"
+                }
+            }"#,
+        )
+        .unwrap();
+
+        let mut cfg = LauncherConfig::default();
+        cfg.launch_settings.console_profile = "series-x".to_owned();
+        cfg.launch_settings.fullscreen = true;
+        let synced = consume_f10_sync_file(&sync_path, &mut cfg)
+            .unwrap()
+            .expect("expected synced payload");
+
+        assert!(!sync_path.exists(), "f10-sync.json must be deleted after consume");
+        assert_eq!(cfg.launch_settings.console_profile, "series-s");
+        assert_eq!(cfg.launch_settings.series_s_res, "900");
+        assert_eq!(cfg.launch_settings.upscaler, "fsr");
+        assert_eq!(cfg.launch_settings.dlss_mode, "ultra-quality");
+        assert_eq!(cfg.launch_settings.frame_gen, "4x");
+        assert_eq!(cfg.launch_settings.frame_gen_type, "fsr");
+        assert_eq!(cfg.launch_settings.fps_limit, 120);
+        assert!(!cfg.launch_settings.fullscreen);
+        assert!(cfg.launch_settings.hdr);
+        assert_eq!(cfg.launch_settings.overlay_mode, "mini");
+        assert!(cfg.launch_settings.stats_overlay);
+        assert_eq!(cfg.launch_settings.overlay_corner, "br");
+        assert!(cfg.launch_settings.mfg_unlocker);
+        assert_eq!(cfg.launch_settings.dlss_fg_backend, "streamline");
+        assert_eq!(cfg.launch_settings.stream_budget_mb, Some(3200));
+        assert!(cfg.launch_settings.mouse_keyboard);
+        assert!(synced.changed_keys.contains(&"frame_generation".to_owned()));
+        assert!(!synced.changed_keys.contains(&"future_unknown_key".to_owned()));
+
+        // 3. Resetting defaults (stream_budget="" -> None, frame_generation="default" -> "off",
+        //    Series X 3840x2160 -> "4k", unknown ultrawide ignored)
+        std::fs::write(
+            &sync_path,
+            r#"{
+                "version": 1,
+                "updated_unix_ms": 1796923456999,
+                "changes": {
+                    "console": "series-x",
+                    "resolution": "3840x2160",
+                    "upscaler_mode": "native",
+                    "frame_generation": "default",
+                    "frame_generator": "default",
+                    "frame_rate": "default",
+                    "perf_overlay": "0",
+                    "stream_budget": "",
+                    "controls": "pad"
+                }
+            }"#,
+        )
+        .unwrap();
+        let synced2 = consume_f10_sync_file(&sync_path, &mut cfg)
+            .unwrap()
+            .expect("expected second sync payload");
+        assert!(!sync_path.exists());
+        assert_eq!(cfg.launch_settings.console_profile, "series-x");
+        assert_eq!(cfg.launch_settings.resolution, "4k");
+        assert_eq!(cfg.launch_settings.dlss_mode, "dlaa");
+        assert_eq!(cfg.launch_settings.frame_gen, "off");
+        assert_eq!(cfg.launch_settings.frame_gen_type, "auto");
+        assert_eq!(cfg.launch_settings.fps_limit, 1000);
+        assert_eq!(cfg.launch_settings.overlay_mode, "off");
+        assert!(!cfg.launch_settings.stats_overlay);
+        assert_eq!(cfg.launch_settings.stream_budget_mb, None);
+        assert!(!cfg.launch_settings.mouse_keyboard);
+        assert!(!synced2.changed_keys.is_empty());
+
+        // 4. Locked PortWatch Lab profile is never mutated, though f10-sync.json is cleaned up
+        std::fs::write(
+            &sync_path,
+            r#"{"version":1,"updated_unix_ms":1,"changes":{"frame_generation":"4x"}}"#,
+        )
+        .unwrap();
+        cfg.active_profile_id = "portwatch-lab".to_owned();
+        let lab_res = consume_f10_sync_file(&sync_path, &mut cfg).unwrap();
+        assert!(lab_res.is_none());
+        assert!(!sync_path.exists());
+        assert_eq!(cfg.launch_settings.frame_gen, "off");
+    }
+
+    #[test]
+    fn five_engine_features_serde_defaults_launch_args_extra_vars_precedence_and_f10_sync() {
+        // 1. Backwards-compatible deserialization from legacy config JSON without the 5 new fields
+        let legacy_settings: LaunchSettings = serde_json::from_str(r#"{"fps_limit": 60}"#).unwrap();
+        assert!(!legacy_settings.weather_fix);
+        assert_eq!(legacy_settings.dlss_fg_backend, "auto");
+        assert_eq!(legacy_settings.fsr_version, "auto");
+        assert_eq!(legacy_settings.fsr_fg_version, "auto");
+        assert!(legacy_settings.reflex_sleep);
+
+        // 2. Defaults emit none of the 5 optional LARP_* env vars
+        let default_args = build_play_args_for_build_version(
+            Path::new(r"D:\Title\sample_title.exe"),
+            &legacy_settings,
+            "VICTORY_",
+            true,
+            Some("v2.1.2-rc.5"),
+        );
+        for key in [
+            "LARP_WEATHER_FIX=",
+            "LARP_FG_BACKEND=",
+            "LARP_FSR_VERSION=",
+            "LARP_FSR_FG_VERSION=",
+            "LARP_REFLEX_SLEEP=",
+        ] {
+            assert!(
+                !default_args.iter().any(|a| a.starts_with(key)),
+                "default launch should omit {key}, got: {default_args:?}"
+            );
+        }
+
+        // 3. Explicit non-default values emit all 5 LARP_* env vars cleanly
+        let mut custom = LaunchSettings::default();
+        custom.weather_fix = true;
+        custom.dlss_fg_backend = "ngx".to_owned();
+        custom.fsr_version = "4.0".to_owned();
+        custom.fsr_fg_version = "3.1".to_owned();
+        custom.reflex_sleep = false;
+        let custom_args = build_play_args_for_build_version(
+            Path::new(r"D:\Title\sample_title.exe"),
+            &custom,
+            "VICTORY_",
+            true,
+            Some("v2.1.2-rc.5"),
+        );
+        assert!(custom_args
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_WEATHER_FIX=1"]));
+        assert!(custom_args
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_FG_BACKEND=ngx"]));
+        assert!(custom_args
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_FSR_VERSION=4.0"]));
+        assert!(custom_args
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_FSR_FG_VERSION=3.1"]));
+        assert!(custom_args
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_REFLEX_SLEEP=0"]));
+
+        // 4. Precedence rule: explicit enabled `extra_vars` overrides win and are never overwritten
+        let mut overridden = custom.clone();
+        overridden.extra_vars = vec![
+            EnvOverride {
+                key: "LARP_FG_BACKEND".to_owned(),
+                value: "streamline".to_owned(),
+                enabled: true,
+            },
+            EnvOverride {
+                key: "LARP_FSR_VERSION".to_owned(),
+                value: "3.1".to_owned(),
+                enabled: true,
+            },
+            EnvOverride {
+                key: "LARP_FSR_FG_VERSION".to_owned(),
+                value: "4.0".to_owned(),
+                enabled: true,
+            },
+            EnvOverride {
+                key: "LARP_REFLEX_SLEEP".to_owned(),
+                value: "1".to_owned(),
+                enabled: true,
+            },
+            EnvOverride {
+                key: "LARP_WEATHER_FIX".to_owned(),
+                value: "0".to_owned(),
+                enabled: true,
+            },
+        ];
+        let ov_args = build_play_args_for_build_version(
+            Path::new(r"D:\Title\sample_title.exe"),
+            &overridden,
+            "VICTORY_",
+            true,
+            Some("v2.1.2-rc.5"),
+        );
+        assert_eq!(
+            ov_args
+                .iter()
+                .filter(|a| a.starts_with("LARP_FG_BACKEND="))
+                .collect::<Vec<_>>(),
+            vec!["LARP_FG_BACKEND=streamline"]
+        );
+        assert_eq!(
+            ov_args
+                .iter()
+                .filter(|a| a.starts_with("LARP_FSR_VERSION="))
+                .collect::<Vec<_>>(),
+            vec!["LARP_FSR_VERSION=3.1"]
+        );
+        assert_eq!(
+            ov_args
+                .iter()
+                .filter(|a| a.starts_with("LARP_FSR_FG_VERSION="))
+                .collect::<Vec<_>>(),
+            vec!["LARP_FSR_FG_VERSION=4.0"]
+        );
+        assert_eq!(
+            ov_args
+                .iter()
+                .filter(|a| a.starts_with("LARP_REFLEX_SLEEP="))
+                .collect::<Vec<_>>(),
+            vec!["LARP_REFLEX_SLEEP=1"]
+        );
+        assert_eq!(
+            ov_args
+                .iter()
+                .filter(|a| a.starts_with("LARP_WEATHER_FIX="))
+                .collect::<Vec<_>>(),
+            vec!["LARP_WEATHER_FIX=0"]
+        );
+
+        // 5. Two-way f10-sync.json mapping for all 5 fields
+        let dir = tempfile::tempdir().unwrap();
+        let sync_path = dir.path().join(F10_SYNC_FILENAME);
+        std::fs::write(
+            &sync_path,
+            r#"{
+                "version": 1,
+                "updated_unix_ms": 1796923456888,
+                "changes": {
+                    "weather_fix": "1",
+                    "fg_backend": "ngx",
+                    "fsr_version": "4.0",
+                    "fsr_fg_version": "3.1",
+                    "reflex_sleep": "0"
+                }
+            }"#,
+        )
+        .unwrap();
+        let mut cfg = LauncherConfig::default();
+        let payload = consume_f10_sync_file(&sync_path, &mut cfg)
+            .unwrap()
+            .expect("expected 5-field F10 sync");
+        assert!(cfg.launch_settings.weather_fix);
+        assert_eq!(cfg.launch_settings.dlss_fg_backend, "ngx");
+        assert_eq!(cfg.launch_settings.fsr_version, "4.0");
+        assert_eq!(cfg.launch_settings.fsr_fg_version, "3.1");
+        assert!(!cfg.launch_settings.reflex_sleep);
+        assert_eq!(payload.changed_keys.len(), 5);
+
+        // Reset back via F10 defaults
+        std::fs::write(
+            &sync_path,
+            r#"{
+                "version": 1,
+                "updated_unix_ms": 1796923456999,
+                "changes": {
+                    "weather_fix": "0",
+                    "fg_backend": "default",
+                    "fsr_version": "",
+                    "fsr_fg_version": "default",
+                    "reflex_sleep": "1"
+                }
+            }"#,
+        )
+        .unwrap();
+        let payload2 = consume_f10_sync_file(&sync_path, &mut cfg)
+            .unwrap()
+            .expect("expected reset F10 sync");
+        assert!(!cfg.launch_settings.weather_fix);
+        assert_eq!(cfg.launch_settings.dlss_fg_backend, "auto");
+        assert_eq!(cfg.launch_settings.fsr_version, "auto");
+        assert_eq!(cfg.launch_settings.fsr_fg_version, "auto");
+        assert!(cfg.launch_settings.reflex_sleep);
+        assert_eq!(payload2.changed_keys.len(), 5);
     }
 }
