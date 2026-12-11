@@ -58,8 +58,13 @@ jobs:
         id: release
         env:
           FORCE_REBUILD: ${{ github.event_name == 'workflow_dispatch' && inputs.force_rebuild || 'false' }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $headers = @{ "User-Agent" = "MiniXS-Launcher-ZH-Sync" }
+          $headers = @{
+            "User-Agent" = "MiniXS-Launcher-ZH-Sync"
+            Accept = "application/vnd.github+json"
+            Authorization = "Bearer $env:GH_TOKEN"
+          }
           $release = Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/Androtim/MiniXS-Launcher/releases/latest"
           $tag = [string]$release.tag_name
           if (-not $tag.StartsWith("v")) {
@@ -69,9 +74,13 @@ jobs:
           $current = (Get-Content package.json -Raw | ConvertFrom-Json).version
           $previousBase = $current -replace "-zh\.\d+$", ""
 
-          gh release list --limit 200 --json tagName --jq ".[].tagName" | Set-Content .zh-tags.txt
+          $chineseReleases = Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases?per_page=100"
+          $chineseReleases | ForEach-Object { [string]$_.tag_name } | Set-Content .zh-tags.txt
           $force = $env:FORCE_REBUILD -eq "true"
           $revision = python scripts/localization_sync.py next-revision --base $base --tags-file .zh-tags.txt $(if ($force) { "--force" })
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to resolve the Chinese localization revision."
+          }
           if ([string]::IsNullOrWhiteSpace($revision)) {
             "skip=1" >> $env:GITHUB_OUTPUT
             Write-Host "Release for $base already exists; nothing to do."
