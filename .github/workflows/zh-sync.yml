@@ -75,7 +75,8 @@ jobs:
           $previousBase = $current -replace "-zh\.\d+$", ""
 
           $chineseReleases = Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases?per_page=100"
-          $chineseReleases | ForEach-Object { [string]$_.tag_name } | Set-Content .zh-tags.txt
+          $tagList = @($chineseReleases | ForEach-Object { [string]$_.tag_name })
+          [System.IO.File]::WriteAllLines((Join-Path (Get-Location) ".zh-tags.txt"), $tagList)
           $force = $env:FORCE_REBUILD -eq "true"
           $revision = python scripts/localization_sync.py next-revision --base $base --tags-file .zh-tags.txt $(if ($force) { "--force" })
           if ($LASTEXITCODE -ne 0) {
