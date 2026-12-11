@@ -1197,10 +1197,10 @@ export default function App() {
           : `Series X ${s.resolution === "native" ? "Native" : s.resolution}`;
       const rtLabel = s.ray_tracing_mode === "hw" ? "HW RT On" : "RT Off";
       showToast(
-        `Auto-Tuned for ${(hw ?? state.hardware).gpu.name}: ${resLabel}, ${rtLabel}, Auto Stream Budget.`
+        `已为 ${(hw ?? state.hardware).gpu.name} 自动调优：${resLabel}、${rtLabel}、自动流送预算。`
       );
     } catch (e) {
-      showToast(`Auto-Tune failed: ${e}`, "error");
+      showToast(`自动调优失败：${e}`, "error");
     } finally {
       setAutoTuning(false);
     }
@@ -1751,16 +1751,16 @@ export default function App() {
                         .writeText(`!verify ${claimedApproval.key}`)
                         .then(() => {
                           setCopiedClaimKind("verify");
-                          showToast("Copied !verify command — paste it in a DM to MiniXS_Bot.");
+                          showToast("已复制 !verify 命令 — 请在 Fluxer 中私信 MiniXS_Bot 并粘贴。");
                         })
                         .catch(() => {
-                          showToast("Could not copy to clipboard.", "error");
+                          showToast("无法复制到剪贴板。", "error");
                         });
                     }}
                   >
                     {copiedClaimKind === "verify" ? <Check size={13} /> : <Copy size={13} />}
                     <span>
-                      {copiedClaimKind === "verify" ? "Copied !verify" : "Copy !verify Command"}
+                      {copiedClaimKind === "verify" ? "已复制 !verify" : "复制 !verify 命令"}
                     </span>
                   </button>
                   <button
@@ -1943,11 +1943,11 @@ export default function App() {
               onDismissLastCrashDoctor={() => setLastCrashDoctor(null)}
               onCopyDoctorReport={async (report) => {
                 const lines = [
-                  `**MiniXS Doctor: ${report.primary_code} — ${report.title}**`,
-                  `- **Summary:** ${report.summary}`,
-                  `- **Build:** ${report.build_version ?? "Unknown"}`,
+                  `**MiniXS 诊断：${report.primary_code} — ${report.title}**`,
+                  `- **摘要：** ${report.summary}`,
+                  `- **构建：** ${report.build_version ?? "未知"}`,
                   `- **GPU:** ${state.hardware.gpu.name} (${state.hardware.gpu.vram_gb_label})`,
-                  `- **RAM:** ${state.hardware.system_ram_gb_label}`,
+                  `- **内存：** ${state.hardware.system_ram_gb_label}`,
                 ];
                 if (report.evidence_lines.length > 0) {
                   lines.push("```", ...report.evidence_lines.slice(0, 5), "```");
@@ -2271,9 +2271,9 @@ export default function App() {
                 try {
                   const config = await api.resetDismissedBanners();
                   setState((prev) => (prev ? { ...prev, config } : prev));
-                  showToast("Restored dismissed Play tab banners.");
+                  showToast("已恢复“游玩”页中被关闭的横幅。");
                 } catch (e) {
-                  showToast(`Could not restore banners: ${e}`, "error");
+                  showToast(`无法恢复横幅：${e}`, "error");
                 }
               }}
             />
@@ -2778,10 +2778,10 @@ export default function App() {
                 }
                 try {
                   await navigator.clipboard.writeText(`!verify ${savedKey}`);
-                  showToast("Copied !verify command — DM MiniXS_Bot on Fluxer to unlock #testers.");
+                  showToast("已复制 !verify 命令 — 在 Fluxer 中私信 MiniXS_Bot 以解锁 #testers。");
                   return true;
                 } catch {
-                  showToast("Could not copy !verify command to clipboard.", "error");
+                  showToast("无法将 !verify 命令复制到剪贴板。", "error");
                   return false;
                 }
               }}

@@ -1,0 +1,204 @@
+name: Chinese launcher sync
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      force_rebuild:
+        description: Build a new zh.N release for the current upstream version
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  models: read
+
+concurrency:
+  group: minixs-zh-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout Chinese release repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Resolve release revision
+        id: release
+        env:
+          FORCE_REBUILD: ${{ github.event_name == 'workflow_dispatch' && inputs.force_rebuild || 'false' }}
+        run: |
+          $headers = @{ "User-Agent" = "MiniXS-Launcher-ZH-Sync" }
+          $release = Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/Androtim/MiniXS-Launcher/releases/latest"
+          $tag = [string]$release.tag_name
+          if (-not $tag.StartsWith("v")) {
+            throw "Unexpected upstream release tag: $tag"
+          }
+          $base = $tag.Substring(1)
+          $current = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $previousBase = $current -replace "-zh\.\d+$", ""
+
+          gh release list --limit 200 --json tagName --jq ".[].tagName" | Set-Content .zh-tags.txt
+          $force = $env:FORCE_REBUILD -eq "true"
+          $revision = python scripts/localization_sync.py next-revision --base $base --tags-file .zh-tags.txt $(if ($force) { "--force" })
+          if ([string]::IsNullOrWhiteSpace($revision)) {
+            "skip=1" >> $env:GITHUB_OUTPUT
+            Write-Host "Release for $base already exists; nothing to do."
+            exit 0
+          }
+
+          $version = "$base-zh.$($revision.Trim())"
+          "skip=0" >> $env:GITHUB_OUTPUT
+          "upstream_tag=$tag" >> $env:GITHUB_OUTPUT
+          "upstream_base=$base" >> $env:GITHUB_OUTPUT
+          "previous_base=$previousBase" >> $env:GITHUB_OUTPUT
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "release_tag=v$version" >> $env:GITHUB_OUTPUT
+          Write-Host "Preparing $version from upstream $tag"
+
+      - name: Merge upstream release
+        if: steps.release.outputs.skip != '1'
+        env:
+          UPSTREAM_TAG: ${{ steps.release.outputs.upstream_tag }}
+          PREVIOUS_BASE: ${{ steps.release.outputs.previous_base }}
+        run: |
+          git config user.name "MiniXS ZH Release Bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/Androtim/MiniXS-Launcher.git 2>$null
+          if ($LASTEXITCODE -ne 0) { git remote set-url upstream https://github.com/Androtim/MiniXS-Launcher.git }
+          git fetch --force upstream "+refs/tags/${env:UPSTREAM_TAG}:refs/tags/${env:UPSTREAM_TAG}"
+          git fetch --force upstream "+refs/tags/v${env:PREVIOUS_BASE}:refs/tags/v${env:PREVIOUS_BASE}"
+          git merge --no-edit $env:UPSTREAM_TAG
+
+      - name: Detect missing static translations
+        if: steps.release.outputs.skip != '1'
+        env:
+          UPSTREAM_TAG: ${{ steps.release.outputs.upstream_tag }}
+          PREVIOUS_BASE: ${{ steps.release.outputs.previous_base }}
+        run: |
+          $previousTag = "v$env:PREVIOUS_BASE"
+          git diff "$previousTag..$env:UPSTREAM_TAG" -- src src-tauri/src > .zh-diff.patch
+          python scripts/localization_sync.py detect-missing --diff-file .zh-diff.patch --memory scripts/zh_final.json --output .zh-missing.json
+
+      - name: Translate missing UI strings
+        if: steps.release.outputs.skip != '1'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ZH_TRANSLATION_MODEL: ${{ vars.ZH_TRANSLATION_MODEL || 'openai/gpt-4.1-mini' }}
+        run: |
+          $missing = Get-Content .zh-missing.json -Raw | ConvertFrom-Json
+          if ($missing.Count -gt 0) {
+            python scripts/translate_missing.py --input .zh-missing.json --memory scripts/zh_final.json --glossary scripts/localization_glossary.json
+          } else {
+            Write-Host "No new UI strings require translation."
+          }
+
+      - name: Generate localization dictionary and versions
+        if: steps.release.outputs.skip != '1'
+        run: |
+          python scripts/generate_zh_dict.py
+          python scripts/localization_sync.py rewrite-version --root . --version "${{ steps.release.outputs.version }}"
+
+      - name: Run localization and project tests
+        if: steps.release.outputs.skip != '1'
+        run: |
+          npm run test:zh
+          npm test
+          npm run typecheck
+          npm run build
+
+      - name: Build Windows installer and portable executable
+        if: steps.release.outputs.skip != '1'
+        run: npx tauri build --bundles nsis
+
+      - name: Package updater assets
+        if: steps.release.outputs.skip != '1'
+        run: |
+          New-Item -ItemType Directory -Force artifacts | Out-Null
+          $portableSource = "src-tauri/target/release/minivi-launcher.exe"
+          $setupSource = Get-ChildItem "src-tauri/target/release/bundle/nsis" -Filter "*-setup.exe" |
+            Sort-Object LastWriteTime -Descending |
+            Select-Object -First 1
+          if (-not (Test-Path $portableSource)) { throw "Portable executable was not built." }
+          if (-not $setupSource) { throw "NSIS installer was not built." }
+
+          Copy-Item $portableSource "artifacts/MiniVI-Launcher-portable.exe" -Force
+          Copy-Item $setupSource.FullName "artifacts/MiniVI-Launcher-setup.exe" -Force
+
+          $portableHash = (Get-FileHash "artifacts/MiniVI-Launcher-portable.exe" -Algorithm SHA256).Hash.ToLower()
+          $setupHash = (Get-FileHash "artifacts/MiniVI-Launcher-setup.exe" -Algorithm SHA256).Hash.ToLower()
+          @(
+            "$portableHash  MiniVI-Launcher-portable.exe"
+            "$setupHash  MiniVI-Launcher-setup.exe"
+          ) | Set-Content "artifacts/SHA256SUMS.txt" -Encoding ascii
+
+      - name: Commit localization update
+        if: steps.release.outputs.skip != '1'
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          git add scripts/zh_final.json src/i18n/zh-dict.ts package.json src-tauri/Cargo.toml src-tauri/tauri.conf.json
+          git add src src-tauri package.json scripts/zh_final.json
+          if (-not (git diff --cached --quiet)) {
+            git commit -m "chore(release): Chinese localization v$env:VERSION"
+          }
+          git push origin HEAD:main
+
+      - name: Publish Chinese GitHub Release
+        if: steps.release.outputs.skip != '1'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPSTREAM_TAG: ${{ steps.release.outputs.upstream_tag }}
+          VERSION: ${{ steps.release.outputs.version }}
+          RELEASE_TAG: ${{ steps.release.outputs.release_tag }}
+        run: |
+          git tag $env:RELEASE_TAG
+          git push origin $env:RELEASE_TAG
+          $notes = @"
+          跟随官方 Androtim/MiniXS-Launcher $env:UPSTREAM_TAG 自动构建的中文版。
+
+          - 中文版本：$env:VERSION
+          - 包含安装器、便携版和 SHA-256 校验和
+          - 新增静态 UI 文案由翻译记忆与 GitHub Models 自动补齐
+          - 远程 QA 用户内容、历史日志和技术标识保持原文
+          "@
+          gh release create $env:RELEASE_TAG `
+            artifacts/MiniVI-Launcher-setup.exe `
+            artifacts/MiniVI-Launcher-portable.exe `
+            artifacts/SHA256SUMS.txt `
+            --repo $env:GITHUB_REPOSITORY `
+            --title "MiniXS 启动器 $env:VERSION" `
+            --notes $notes `
+            --latest
+

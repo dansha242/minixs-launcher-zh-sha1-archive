@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit",
     "build": "tsc && vite build",
     "test": "node --test --experimental-strip-types src/utils/memoryEstimate.test.ts src/utils/playability.test.ts",
+    "test:zh": "python -m unittest scripts.test_localization_sync scripts.test_translate_missing",
     "preview": "vite preview",
     "tauri": "tauri"
   },

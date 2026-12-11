@@ -225,11 +225,11 @@ export const api = {
     const selected = await openDialog({
       directory: false,
       multiple: false,
-      title: "Select PresentMon (.csv) or CapFrameX (.json) capture",
+      title: "选择 PresentMon（.csv）或 CapFrameX（.json）捕获文件",
       filters: [
-        { name: "PresentMon CSV / CapFrameX JSON", extensions: ["csv", "json"] },
-        { name: "PresentMon CSV", extensions: ["csv"] },
-        { name: "CapFrameX JSON", extensions: ["json"] },
+        { name: "PresentMon CSV / CapFrameX JSON 捕获文件", extensions: ["csv", "json"] },
+        { name: "PresentMon CSV 文件", extensions: ["csv"] },
+        { name: "CapFrameX JSON 文件", extensions: ["json"] },
       ],
     });
     return typeof selected === "string" ? selected : null;
@@ -244,8 +244,8 @@ export const api = {
     const selected = await openDialog({
       directory: false,
       multiple: false,
-      title: "Select local MiniXS.exe or MiniVI.exe (or legacy victory.exe)",
-      filters: [{ name: "Executable or Script", extensions: ["exe", "bat", "cmd"] }],
+      title: "选择本地 MiniXS.exe 或 MiniVI.exe（或旧版 victory.exe）",
+      filters: [{ name: "可执行文件或脚本", extensions: ["exe", "bat", "cmd"] }],
     });
     return typeof selected === "string" ? selected : null;
   },
@@ -254,8 +254,8 @@ export const api = {
     const selected = await openDialog({
       directory: false,
       multiple: false,
-      title: "Select your Xbox/GDK game .exe (NOT MiniXS.exe or MiniVI.exe)",
-      filters: [{ name: "Windows Executable", extensions: ["exe"] }],
+      title: "选择 Xbox/GDK 游戏 .exe（不是 MiniXS.exe 或 MiniVI.exe）",
+      filters: [{ name: "Windows 可执行文件", extensions: ["exe"] }],
     });
     return typeof selected === "string" ? selected : null;
   },
@@ -264,8 +264,8 @@ export const api = {
     const selected = await openDialog({
       directory: false,
       multiple: false,
-      title: "Select a MiniXS diagnostic log file (.log or .txt)",
-      filters: [{ name: "Log Files", extensions: ["log", "txt"] }],
+      title: "选择 MiniXS 诊断日志文件（.log 或 .txt）",
+      filters: [{ name: "日志文件", extensions: ["log", "txt"] }],
     });
     return typeof selected === "string" ? selected : null;
   },
@@ -274,8 +274,8 @@ export const api = {
     const selected = await openDialog({
       directory: false,
       multiple: false,
-      title: "Select a MiniXS mod file (.dll or .asi)",
-      filters: [{ name: "MiniXS Mods (.dll, .asi)", extensions: ["dll", "asi"] }],
+      title: "选择 MiniXS 模组文件（.dll 或 .asi）",
+      filters: [{ name: "MiniXS 模组（.dll、.asi）", extensions: ["dll", "asi"] }],
     });
     return typeof selected === "string" ? selected : null;
   },

@@ -30,12 +30,11 @@ export function ShaderCompileWaitNotice({ compact = false }: { compact?: boolean
       aria-live="polite"
     >
       <p className="shader-wait-text">
-        <strong className="shader-wait-accent">WAIT</strong> until shaders finish preloading. This
-        can take <strong className="shader-wait-accent">5&ndash;30 minutes</strong> on first launch
-        (or after clearing cache). Continue playing{" "}
-        <strong className="shader-wait-accent">only after</strong> this completes.
+        请<strong className="shader-wait-accent">等待</strong>着色器完成预加载。首次启动或清理
+        缓存后可能需要 <strong className="shader-wait-accent">5&ndash;30 分钟</strong>。
+        <strong className="shader-wait-accent">仅在</strong>此过程完成后继续游玩。
       </p>
-      <span className="shader-wait-working mono">Still working&hellip;</span>
+      <span className="shader-wait-working mono">仍在处理&hellip;</span>
     </div>
   );
 }
@@ -51,9 +50,9 @@ function formatDuration(totalSecs: number): string {
   const hrs = Math.floor(s / 3600);
   const mins = Math.floor((s % 3600) / 60);
   const secs = s % 60;
-  if (hrs > 0) return `${hrs}h ${mins}m`;
-  if (mins > 0) return `${mins}m ${secs.toString().padStart(2, "0")}s`;
-  return `${secs}s`;
+  if (hrs > 0) return `${hrs} 小时 ${mins} 分`;
+  if (mins > 0) return `${mins} 分 ${secs.toString().padStart(2, "0")} 秒`;
+  return `${secs} 秒`;
 }
 
 export function PreloadProgressBar({ progress, onStop, onSkip }: PreloadProgressBarProps) {
@@ -92,22 +91,21 @@ export function PreloadProgressBar({ progress, onStop, onSkip }: PreloadProgress
             color: "var(--accent)",
           }}
         >
-          Warming shaders for this MiniXS update — one-time per build so models &amp; terrain load
-          cleanly
+          正在为此 MiniXS 更新预热着色器 — 每个构建仅需一次，可确保模型与地形正常加载
         </div>
       )}
       <div className="preload-banner-top">
         <div className="preload-banner-title">
           <span className="dot busy" />
           <span>
-            Step {progress.stage_index}/{progress.stage_total} · {progress.stage_label}
+            步骤 {progress.stage_index}/{progress.stage_total} · {progress.stage_label}
           </span>
         </div>
         <div className="preload-banner-stats mono">
           {isDeterminate && <strong>{Math.round(pctClamped)}%</strong>}
-          <span>Elapsed {formatDuration(liveElapsed)}</span>
+          <span>已用时间 {formatDuration(liveElapsed)}</span>
           {progress.eta_secs != null && (
-            <span>~{formatDuration(progress.eta_secs)} left</span>
+            <span>剩余约 {formatDuration(progress.eta_secs)}</span>
           )}
           {progress.is_first_run_warmup && onSkip && (
             <button
@@ -115,9 +113,9 @@ export function PreloadProgressBar({ progress, onStop, onSkip }: PreloadProgress
               className="btn"
               style={{ height: 24, padding: "0 10px", fontSize: 11.5 }}
               onClick={onSkip}
-              title="Skip remaining shader warmup and launch immediately (not recommended — models or cutscenes may stutter/glitch until shaders compile)"
+              title="跳过剩余着色器预热并立即启动（不推荐：着色器编译完成前，模型或过场动画可能卡顿/异常）"
             >
-              Skip (not recommended)
+              跳过（不推荐）
             </button>
           )}
           {onStop && (
@@ -127,7 +125,7 @@ export function PreloadProgressBar({ progress, onStop, onSkip }: PreloadProgress
               style={{ height: 24, padding: "0 8px", fontSize: 11.5 }}
               onClick={onStop}
             >
-              Stop
+              停止
             </button>
           )}
         </div>
@@ -146,8 +144,8 @@ export function PreloadProgressBar({ progress, onStop, onSkip }: PreloadProgress
         <span className="mono">{progress.detail}</span>
         <span>
           {progress.is_first_run_warmup
-            ? "Game launches automatically when finished — repeat launches on this build start instantly."
-            : "Safe to stop anytime — completed shaders stay cached."}
+            ? "完成后会自动启动游戏；同一构建后续启动会立即开始。"
+            : "可随时安全停止，已完成的着色器会保留在缓存中。"}
         </span>
       </div>
     </div>

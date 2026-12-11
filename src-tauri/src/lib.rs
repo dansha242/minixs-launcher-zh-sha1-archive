@@ -4029,7 +4029,7 @@ pub fn run() {
                     "updater",
                     WebviewUrl::App("index.html?window=updater".into()),
                 )
-                .title("MiniVI Launcher Updater")
+                .title("MiniXS 启动器更新程序")
                 .inner_size(340.0, 380.0)
                 .resizable(false)
                 .decorations(false)

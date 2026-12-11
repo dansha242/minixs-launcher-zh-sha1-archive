@@ -836,19 +836,19 @@ export function SettingsView({
                   setEditingProfile(false);
                   onDeleteProfile(activeProfileId);
                 }}
-                title="Delete active profile"
+                title="删除当前配置"
               >
                 <Trash2 size={14} />
               </button>
             )}
             <button type="button" className="btn" onClick={onResetRecommended}>
-              {isPortWatchLab ? "Restore Lab Specs" : "Reset Auto"}
+              {isPortWatchLab ? "恢复 Lab 规格" : "重置为自动"}
             </button>
           </div>
           <span
             className="mono"
             style={{ fontSize: 11.5, color: "var(--text-muted)" }}
-            title="Active profile summary"
+            title="当前配置摘要"
           >
             {profileQuickSummary}
           </span>
@@ -863,8 +863,8 @@ export function SettingsView({
       >
         <span>
           {supportsF10Sync
-            ? "These settings apply at launch, and changes you make in-game (F1 / F10) sync back here automatically on exit."
-            : "These settings apply at launch and override the graphics options inside the game."}
+            ? "这些设置会在启动时应用；在游戏内（F1 / F10）所做的更改会在退出时自动同步回这里。"
+            : "这些设置会在启动时应用，并覆盖游戏内的图形选项。"}
         </span>
       </div>
 
@@ -904,7 +904,7 @@ export function SettingsView({
                   }}
                 >
                   <Save size={12} />
-                  <span>Update Profile</span>
+          <span>更新配置</span>
                 </button>
               </>
             )}
@@ -914,7 +914,7 @@ export function SettingsView({
               style={{ height: 26, padding: "0 9px", fontSize: 11.5 }}
               onClick={() => setAddingProfile(true)}
             >
-              Save as New
+              另存为新配置
             </button>
             <button
               type="button"
@@ -922,7 +922,7 @@ export function SettingsView({
               style={{ height: 26, padding: "0 9px", fontSize: 11.5 }}
               onClick={() => onSelectProfile(activeProfileId)}
             >
-              Revert
+              还原
             </button>
           </div>
         </div>
@@ -934,7 +934,7 @@ export function SettingsView({
             type="text"
             className="input"
             style={{ flex: 1 }}
-            placeholder="Custom profile name..."
+            placeholder="自定义配置名称..."
             value={editProfileName}
             onChange={(e) => setEditProfileName(e.target.value)}
             onKeyDown={(e) => {
@@ -952,10 +952,10 @@ export function SettingsView({
               setEditingProfile(false);
             }}
           >
-            Save Changes
+            保存更改
           </button>
           <button type="button" className="btn btn-ghost" onClick={() => setEditingProfile(false)}>
-            Cancel
+            取消
           </button>
         </div>
       )}
@@ -1057,7 +1057,7 @@ export function SettingsView({
               type="text"
               className="input"
               style={{ flex: 1 }}
-              placeholder="Name for new profile (copies current settings)..."
+              placeholder="新配置名称（复制当前设置）..."
               value={profileName}
               onChange={(e) => setProfileName(e.target.value)}
             />
@@ -1071,15 +1071,15 @@ export function SettingsView({
                 setAddingProfile(false);
               }}
             >
-              Save New
+              保存新配置
             </button>
             <button type="button" className="btn btn-ghost" onClick={() => setAddingProfile(false)}>
-              Cancel
+              取消
             </button>
           </div>
           {customProfiles.length > 0 && (
             <div style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 12, color: "var(--text-secondary)" }}>
-              <span>Or update an existing custom profile:</span>
+              <span>或更新现有自定义配置：</span>
               <select
                 aria-label="Existing custom profile to overwrite"
                 className="select"
@@ -1103,7 +1103,7 @@ export function SettingsView({
                   setAddingProfile(false);
                 }}
               >
-                Update Existing
+                更新现有配置
               </button>
             </div>
           )}
@@ -1114,7 +1114,7 @@ export function SettingsView({
 
       {/* Core Graphics */}
       <section className="section-block">
-        <h2 className="section-heading">Core Graphics</h2>
+        <h2 className="section-heading">核心图形</h2>
 
         <MemoryBudgetBar
           settings={settings}
@@ -1133,7 +1133,7 @@ export function SettingsView({
             <div className="flat-row-main">
               <span className="flat-row-title">Console Profile</span>
               <span className="flat-row-sub">
-                Series S is recommended for 6&ndash;8 GB cards; Series X works best on 10&ndash;12+ GB cards.
+                6&ndash;8 GB 显卡建议使用 Series S；10&ndash;12+ GB 显卡建议使用 Series X。
               </span>
             </div>
             <div className="seg">
@@ -1878,10 +1878,10 @@ export function SettingsView({
                   {/* Camera Field of View Overrides (MiniXS v2.1.2-rc.7+, live-editable in F10) */}
                   {(
                     [
-                      ["fov_third_on_foot", "FOV: 3rd-Person On Foot", "LARP_SET_FOV_THIRD_ON_FOOT"],
-                      ["fov_third_vehicle", "FOV: 3rd-Person Vehicle", "LARP_SET_FOV_THIRD_VEHICLE"],
-                      ["fov_first_on_foot", "FOV: 1st-Person On Foot", "LARP_SET_FOV_FIRST_ON_FOOT"],
-                      ["fov_first_vehicle", "FOV: 1st-Person Vehicle", "LARP_SET_FOV_FIRST_VEHICLE"],
+                      ["fov_third_on_foot", "FOV：第三人称步行", "LARP_SET_FOV_THIRD_ON_FOOT"],
+                      ["fov_third_vehicle", "FOV：第三人称载具", "LARP_SET_FOV_THIRD_VEHICLE"],
+                      ["fov_first_on_foot", "FOV：第一人称步行", "LARP_SET_FOV_FIRST_ON_FOOT"],
+                      ["fov_first_vehicle", "FOV：第一人称载具", "LARP_SET_FOV_FIRST_VEHICLE"],
                     ] as const
                   ).map(([field, label, envName]) => {
                     const currentVal = settings[field] ?? null;
@@ -1893,15 +1893,15 @@ export function SettingsView({
                             <span className="muted-pill">v2.1.2-rc.7+</span>
                           </span>
                           <span className="flat-row-sub">
-                            Camera field of view (80&ndash;120&deg; in steps of 5, synced with F10;{" "}
-                            <span className="mono">{envName}</span>).
+                            相机视野角（80&ndash;120&deg;，以 5 度为步进，与 F10 同步；{" "}
+                            <span className="mono">{envName}</span>）。
                           </span>
                         </div>
                         <select
                           aria-label={label}
                           className="select mono"
                           disabled={!supportsV212}
-                          title={!supportsV212 ? "Requires MiniXS v2.1.2-rc.7+" : undefined}
+                          title={!supportsV212 ? "需要 MiniXS v2.1.2-rc.7+" : undefined}
                           value={currentVal == null ? "default" : String(currentVal)}
                           onChange={(e) =>
                             patch({
@@ -1909,7 +1909,7 @@ export function SettingsView({
                             })
                           }
                         >
-                          <option value="default">Default</option>
+                          <option value="default">默认</option>
                           {FOV_STEPS.map((deg) => (
                             <option key={deg} value={String(deg)}>
                               {deg}&deg;
@@ -2055,9 +2055,9 @@ export function SettingsView({
                 Shader &amp; Pipeline Cache ({isV2Build ? "LARP_CACHE_DIR" : "VICTORY_CACHE_DIR"})
               </span>
               <span className="flat-row-sub">
-                Clear this if textures look wrong or visuals glitch (causes a{" "}
-                <strong className="shader-wait-accent">5&ndash;30 min</strong> recompile on next
-                boot). Move to another drive if C: is low on space.
+                如果纹理异常或画面出现故障，请清理此项；下次启动会重新编译{" "}
+                <strong className="shader-wait-accent">5&ndash;30 分钟</strong>。如果 C: 盘空间不足，
+                请迁移到其他驱动器。
               </span>
               <span className="flat-row-sub mono" style={{ marginTop: 2 }}>
                 {settings.cache_dir ?? `${effectiveDefaultCacheDir} (default)`}
@@ -2349,9 +2349,9 @@ export function SettingsView({
             <>
               <div className="flat-row">
                 <div className="flat-row-main">
-                  <span className="flat-row-title">Auto-Warm Shaders on New Builds (Recommended)</span>
+                  <span className="flat-row-title">新构建自动预热着色器（推荐）</span>
                   <span className="flat-row-sub">
-                    On by default. Runs a one-time shader &amp; used-pipeline warmup whenever you install or update MiniXS so models, terrain, and cutscenes load cleanly (repeat launches on the same build start in ~25s).
+                    默认开启。安装或更新 MiniXS 后执行一次着色器与已用管线预热，让模型、地形和过场动画正常加载；同一构建后续启动约 25 秒内即可开始。
                   </span>
                 </div>
                 <label className="switch">
@@ -2366,9 +2366,9 @@ export function SettingsView({
 
               <div className="flat-row">
                 <div className="flat-row-main">
-                  <span className="flat-row-title">Preload Shaders Before Launch</span>
+                  <span className="flat-row-title">启动前预加载着色器</span>
                   <span className="flat-row-sub">
-                    Passes <span className="mono">--preload</span> directly to the runtime on every launch (not needed when Auto-Warm Shaders on New Builds above is enabled).
+                    每次启动都向运行时传递 <span className="mono">--preload</span>（启用上方“新构建自动预热着色器”时无需开启）。
                   </span>
                 </div>
                 <label className="switch">
@@ -2403,15 +2403,13 @@ export function SettingsView({
           {dismissedBannersCount > 0 && onResetDismissedBanners && (
             <div className="flat-row">
               <div className="flat-row-main">
-                <span className="flat-row-title">Dismissed Play Notifications</span>
+                <span className="flat-row-title">已关闭的“游玩”页通知</span>
                 <span className="flat-row-sub">
-                  {dismissedBannersCount} notification{" "}
-                  {dismissedBannersCount === 1 ? "banner is" : "banners are"} currently hidden on
-                  the Play tab.
+                  “游玩”页当前隐藏了 {dismissedBannersCount} 条通知。
                 </span>
               </div>
               <button type="button" className="btn" onClick={onResetDismissedBanners}>
-                Restore Banners
+                恢复通知
               </button>
             </div>
           )}
@@ -2541,16 +2539,16 @@ export function SettingsView({
         >
           <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
             {telemetryOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-            <span>Active-User Presence &amp; Anonymous Telemetry (Opt-In)</span>
+            <span>活跃用户在线状态与匿名遥测（自愿开启）</span>
           </span>
           <span className="mono" style={{ fontSize: 11.5, color: "var(--text-muted)", fontWeight: 400 }}>
             {[
-              presenceOptIn ? "Presence On" : null,
-              telemetryOptIn ? "Telemetry On" : null,
-              sharePipelineHashes ? "Pipeline Sync On" : null,
+              presenceOptIn ? "在线状态已启用" : null,
+              telemetryOptIn ? "遥测已启用" : null,
+              sharePipelineHashes ? "管线同步已启用" : null,
             ]
               .filter(Boolean)
-              .join(" · ") || "Off · Zero IP · Zero PII"}
+              .join(" · ") || "全部关闭 · 零 IP · 零 PII"}
           </span>
         </button>
 
@@ -3047,7 +3045,7 @@ export function SettingsView({
                   window.setTimeout(() => setCopiedCli(false), 1800);
                 }}
               >
-                {copiedCli ? "Copied!" : "Copy CLI"}
+                {copiedCli ? "已复制！" : "复制 CLI"}
               </button>
             </div>
 

@@ -52,14 +52,14 @@ export function MemoryBudgetBar({
   }
 
   const estimateDisclaimer =
-    "Estimated VRAM usage based on your console profile, resolution, Ray Tracing, and Frame Gen settings — actual usage varies by scene and background apps.";
+    "预计 VRAM 占用基于主机配置、分辨率、光线追踪和帧生成设置；实际占用会因场景和后台程序而变化。";
   const usableCapTitle = isWindows
-    ? `${estimateDisclaimer} Usable Windows DXGI VRAM budget: ${formatGb(est.usableVramGb)} GB (~${Math.round(
+    ? `${estimateDisclaimer} Windows DXGI 可用 VRAM 预算：${formatGb(est.usableVramGb)} GB（约占 ${Math.round(
         est.usableRatio * 100
-      )}% of ${formatGb(est.physicalVramGb)} GB after Windows DWM).`
-    : `${estimateDisclaimer} Usable Linux/Proton VRAM budget: ${formatGb(est.usableVramGb)} GB (~${Math.round(
+      )}% 的 ${formatGb(est.physicalVramGb)} GB，已扣除 Windows DWM）。`
+    : `${estimateDisclaimer} Linux/Proton 可用 VRAM 预算：${formatGb(est.usableVramGb)} GB（约占 ${Math.round(
         est.usableRatio * 100
-      )}% of ${formatGb(est.physicalVramGb)} GB).`;
+      )}% 的 ${formatGb(est.physicalVramGb)} GB）。`;
 
   if (variant === "compact") {
     return (
@@ -77,7 +77,7 @@ export function MemoryBudgetBar({
               <span>Est. VRAM</span>
               <Info size={11} strokeWidth={2} style={{ opacity: 0.7 }} aria-hidden="true" />
             </span>
-            <div className="mem-track mem-track-compact" role="progressbar" aria-label="Estimated VRAM usage" aria-valuenow={est.vramPercentOfUsable} aria-valuemin={0} aria-valuemax={100}>
+            <div className="mem-track mem-track-compact" role="progressbar" aria-label="预计 VRAM 占用" aria-valuenow={est.vramPercentOfUsable} aria-valuemin={0} aria-valuemax={100}>
               <div
                 className={`mem-fill is-${est.vramSeverity}`}
                 style={{ width: `${est.vramPercentOfPhysical}%` }}
@@ -92,7 +92,7 @@ export function MemoryBudgetBar({
               {formatGb(est.estimatedVramGb)} / {formatGb(est.usableVramGb)} GB
             </span>
             <span className={`mem-compact-pill is-${est.vramSeverity}`}>
-              {est.vramSeverity === "warn" ? "Tight — close background apps" : est.vramShortLabel}
+              {est.vramSeverity === "warn" ? "偏紧 — 请关闭后台程序" : est.vramShortLabel}
             </span>
           </div>
 
@@ -178,7 +178,7 @@ export function MemoryBudgetBar({
           <div
             className="mem-track"
             role="progressbar"
-            aria-label="Estimated VRAM usage"
+            aria-label="预计 VRAM 占用"
             aria-valuenow={est.vramPercentOfUsable}
             aria-valuemin={0}
             aria-valuemax={100}

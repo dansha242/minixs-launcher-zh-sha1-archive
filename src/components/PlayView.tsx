@@ -913,7 +913,7 @@ export function PlayView({
                     className="btn"
                     onClick={() => onNavigate("settings")}
                   >
-                    Switch GPU
+                    切换 GPU
                   </button>
                 )}
                 <button
@@ -1514,10 +1514,10 @@ export function PlayView({
           variant="compact"
         />
 
-        <div className="playability-action-bar" role="region" aria-label="GPU Playability Results">
+        <div className="playability-action-bar" role="region" aria-label="GPU 可玩性结果">
           <div className="playability-action-meta">
             <Activity size={13} strokeWidth={1.85} className="playability-action-icon" />
-            <span className="playability-action-label">Playability</span>
+            <span className="playability-action-label">可玩性</span>
             {playabilityAction.mode === "matched" ? (
               <span className="playability-action-summary mono">
                 {playabilityAction.matched.avg_fps > 0
@@ -1529,9 +1529,7 @@ export function PlayView({
                 {playabilityAction.matched.grade || null}
               </span>
             ) : (
-              <span className="playability-action-summary">
-                Real community FPS &amp; stability reports by GPU
-              </span>
+              <span className="playability-action-summary">按 GPU 分类的真实社区 FPS 与稳定性报告</span>
             )}
           </div>
           <div className="playability-action-buttons">
@@ -1541,8 +1539,8 @@ export function PlayView({
               onClick={() => onOpenExternalUrl(playabilityAction.primaryUrl)}
               title={
                 playabilityAction.mode === "matched"
-                  ? `View community MiniXS benchmarks for ${playabilityAction.matched.gpu}`
-                  : "Browse community MiniXS benchmarks for all GPUs"
+                  ? `查看 ${playabilityAction.matched.gpu} 的社区 MiniXS 基准测试`
+                  : "浏览全部 GPU 的社区 MiniXS 基准测试"
               }
             >
               <ExternalLink size={12} strokeWidth={2} />
@@ -1553,7 +1551,7 @@ export function PlayView({
                 type="button"
                 className="btn playability-action-btn"
                 onClick={() => onOpenExternalUrl(playabilityAction.secondaryUrl)}
-                title="Browse community MiniXS benchmarks across all GPUs"
+                title="浏览全部 GPU 的社区 MiniXS 基准测试"
               >
                 <ExternalLink size={12} strokeWidth={1.85} />
                 <span>{playabilityAction.secondaryLabel}</span>
@@ -1596,7 +1594,7 @@ export function PlayView({
               className="btn btn-ghost"
               style={{ marginLeft: "auto", height: 24, padding: "0 8px", fontSize: 11.5 }}
               onClick={() => onNavigate("lab")}
-              title="Open PortWatch Lab benchmarking runs"
+              title="打开 PortWatch Lab 基准测试记录"
             >
               <FlaskConical size={12} strokeWidth={1.85} />
               <span>PortWatch Lab</span>
@@ -1621,13 +1619,13 @@ export function PlayView({
             <div className="preload-banner-top">
               <div className="preload-banner-title">
                 <span className="dot busy" />
-                <span>Compiling Shaders &amp; Pipelines</span>
+                <span>正在编译着色器与管线</span>
               </div>
               <span className="mono" style={{ fontSize: 11.5, color: "var(--text-secondary)" }}>
-                Active session
+                当前会话
               </span>
             </div>
-            <div className="preload-track" role="progressbar" aria-label="Shader compilation in progress">
+            <div className="preload-track" role="progressbar" aria-label="着色器编译进行中">
               <div className="preload-fill indeterminate" />
             </div>
             <ShaderCompileWaitNotice />
@@ -1655,7 +1653,7 @@ export function PlayView({
                   onClick={() => onOpenDoctorReport(lastCrashDoctor)}
                 >
                   <Stethoscope size={13} />
-                  <span>View Fix Steps</span>
+                  <span>查看修复步骤</span>
                 </button>
               )}
               {onCopyDoctorReport && (
@@ -1670,7 +1668,7 @@ export function PlayView({
                   }}
                 >
                   {copiedDoctorCrash ? <Check size={13} /> : <Copy size={13} />}
-                  <span>{copiedDoctorCrash ? "Copied!" : "Copy Report"}</span>
+                  <span>{copiedDoctorCrash ? "已复制！" : "复制报告"}</span>
                 </button>
               )}
               {onExportReportZip && (
@@ -1681,7 +1679,7 @@ export function PlayView({
                   onClick={onExportReportZip}
                 >
                   <FileArchive size={13} />
-                  <span>Export Sanitized Zip</span>
+                  <span>导出净化 ZIP</span>
                 </button>
               )}
               {onDismissLastCrashDoctor && (
@@ -1689,8 +1687,8 @@ export function PlayView({
                   type="button"
                   className="icon-btn"
                   onClick={onDismissLastCrashDoctor}
-                  title="Dismiss crash summary"
-                  aria-label="Dismiss crash summary"
+                  title="关闭崩溃摘要"
+                  aria-label="关闭崩溃摘要"
                 >
                   <X size={14} />
                 </button>
@@ -1954,9 +1952,9 @@ export function PlayView({
                   <strong style={{ color: "var(--text-primary)" }}>
                     Lab Run selected — Silent PresentMon capture isn&apos;t enabled yet.
                   </strong>{" "}
-                  One-time setup: adds your Windows user to{" "}
-                  <span className="mono">Performance Log Users</span> so Lab Runs record frametimes
-                  silently without future Admin prompts.
+                  一次性设置：将你的 Windows 用户加入{" "}
+                  <span className="mono">Performance Log Users</span>，以便 Lab 运行静默记录帧时间，
+                  以后无需管理员提示。
                 </span>
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
@@ -1997,10 +1995,9 @@ export function PlayView({
             <>
               <Activity size={14} strokeWidth={1.75} style={{ color: "var(--accent)", flexShrink: 0 }} />
               <span>
-                <strong>Load into the world, then press{" "}
-                <span className="mono">F9</span> to start recording</strong>{" "}
-                (or click <strong>Start PresentMon</strong> above). Play 60s+ for a clean PresentMon
-                CSV, then press <strong className="mono">F9</strong> again or close the game to finish.
+                <strong>进入世界后按 <span className="mono">F9</span> 开始记录</strong>{" "}
+                （或点击上方 <strong>开始 PresentMon</strong>）。游玩 60 秒以上以获得干净的
+                PresentMon CSV，然后再次按 <strong className="mono">F9</strong> 或关闭游戏结束记录。
               </span>
             </>
           )}
@@ -2017,9 +2014,8 @@ export function PlayView({
               <div className="cold-warmup-title-row">
                 <Info size={16} strokeWidth={2} className="cold-warmup-icon" />
                 <strong className="cold-warmup-title" style={{ fontSize: 13.5 }}>
-                  New build or cleared cache &mdash; first-launch shader compilation can take{" "}
-                  <span className="shader-wait-accent">5&ndash;30 minutes</span> (brief hitches are
-                  normal until it finishes).
+                  新构建或已清理缓存 &mdash; 首次启动的着色器编译可能需要{" "}
+                  <span className="shader-wait-accent">5&ndash;30 分钟</span>，完成前出现短暂卡顿属于正常现象。
                 </strong>
                 <span className="cold-warmup-ver mono">{activeBuildVersion}</span>
               </div>
@@ -2112,7 +2108,7 @@ export function PlayView({
                   </button>
                   {launcherUpdate.can_auto_update && isBusy && (
                     <span style={{ fontSize: 11, color: "var(--warn)" }}>
-                      Close the running game before updating the launcher.
+                      更新启动器前请先关闭正在运行的游戏。
                     </span>
                   )}
                 </div>

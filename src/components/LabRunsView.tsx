@@ -379,8 +379,8 @@ export function LabRunsView({
                         : run.settings_summary.ray_tracing === "SW-RT"
                         ? "SW-RT"
                         : isRt
-                        ? "RT On"
-                        : "RT Off"}
+                        ? "RT 开"
+                        : "RT 关"}
                     </span>
                   </div>
                   <div className="lab-run-meta mono">
@@ -504,7 +504,7 @@ export function LabRunsView({
                 <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                   <h2 className="view-title mono">{pw.version}</h2>
                   <span className={`lab-badge ${pw.rtOn ? "warn" : ""}`}>
-                    {pw.rtOn ? "RT On (Series X)" : "RT Off"}
+                    {pw.rtOn ? "RT 开（Series X）" : "RT 关"}
                   </span>
                   <span className={`lab-badge ${pw.allRulesOk ? "ok" : "err"}`}>
                     {pw.allRulesOk ? (
@@ -890,7 +890,7 @@ export function LabRunsView({
                       const t = Math.max(0, Math.round(secs));
                       const m = Math.floor(t / 60);
                       const s = t % 60;
-                      return m > 0 ? `${m}m ${String(s).padStart(2, "0")}s` : `${s}s`;
+                      return m > 0 ? `${m} 分 ${String(s).padStart(2, "0")} 秒` : `${s} 秒`;
                     };
                     const iwSecs =
                       selected.attachments.presentmon_duration_secs ??
@@ -904,10 +904,10 @@ export function LabRunsView({
                     if (iwSecs == null) return null;
                     const summaryText =
                       (exclSecs != null && exclSecs > 0.5) || exclFrames > 0
-                        ? `In-world: ${fmtMmSs(iwSecs)} (excluded ${fmtMmSs(exclSecs ?? 0)} menus/loading${
-                            exclFrames > 0 ? ` · ${exclFrames.toLocaleString()} frames` : ""
-                          })`
-                        : `In-world: ${fmtMmSs(iwSecs)} (draws >= 500)`;
+                        ? `世界中：${fmtMmSs(iwSecs)}（已排除 ${fmtMmSs(exclSecs ?? 0)} 菜单/加载${
+                            exclFrames > 0 ? ` · ${exclFrames.toLocaleString()} 帧` : ""
+                          }）`
+                        : `世界中：${fmtMmSs(iwSecs)}（绘制 ≥ 500）`;
                     return renderField("in_world_filter", "In-world capture", summaryText, {
                       copyValue: null,
                       mono: true,

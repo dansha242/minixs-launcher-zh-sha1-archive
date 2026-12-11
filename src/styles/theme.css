@@ -66,7 +66,7 @@ body,
   width: 100%;
   background: var(--bg-canvas);
   color: var(--text-primary);
-  font-family: "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif;
   font-size: 13.5px;
   line-height: 1.4;
   -webkit-font-smoothing: antialiased;

@@ -37,7 +37,12 @@ function formatSaveModified(folder: SaveFolderInfo): string {
     hour: "2-digit",
     minute: "2-digit",
   });
-  return `Modified ${dateStr} · ${folder.file_count} file${folder.file_count === 1 ? "" : "s"}`;
+  return `修改于 ${dateStr} · ${folder.file_count} 个文件`;
+}
+
+function formatSaveFolderLabel(folder: SaveFolderInfo): string {
+  const match = folder.label.match(/^Default Saves \(([^)]+)\)$/i);
+  return match ? `默认存档（${match[1]}）` : folder.label;
 }
 
 export function SavesView({
@@ -138,9 +143,8 @@ export function SavesView({
           <div style={{ display: "flex", alignItems: "center", gap: 8, flex: 1, minWidth: 260 }}>
             <Info size={15} strokeWidth={1.9} style={{ color: "var(--accent)", flexShrink: 0 }} />
             <span style={{ fontSize: 12.5, color: "var(--text-primary)", lineHeight: 1.45 }}>
-              <strong>Coming from another build or port?</strong> Use{" "}
-              <strong>Import Folder</strong> to bring over saves &mdash; your current saves are
-              backed up automatically.
+              <strong>从其他构建或移植版迁移？</strong> 使用
+              <strong>“导入文件夹”</strong> 导入存档；当前存档会自动创建安全备份。
             </span>
           </div>
           <button
@@ -150,21 +154,20 @@ export function SavesView({
             onClick={() => setComingFromPortOpen((v) => !v)}
           >
             {comingFromPortOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-            <span>{comingFromPortOpen ? "Hide steps" : "Import steps"}</span>
+            <span>{comingFromPortOpen ? "隐藏步骤" : "导入步骤"}</span>
           </button>
         </div>
         {comingFromPortOpen && (
           <div style={{ paddingLeft: 23, fontSize: 12, color: "var(--text-secondary)", lineHeight: 1.5 }}>
             <div>
-              1. Click <strong>Import Folder...</strong> above and select your existing{" "}
-              <span className="mono">data</span>, <span className="mono">7952987A</span>,{" "}
-              <span className="mono">7952987A\saves</span>, or legacy v1{" "}
-              <span className="mono">00000000-...</span> folder.
+              1. 点击上方 <strong>“导入文件夹...”</strong>，选择现有的{" "}
+              <span className="mono">data</span>、<span className="mono">7952987A</span>、
+              <span className="mono">7952987A\saves</span> 或旧版 v1{" "}
+              <span className="mono">00000000-...</span> 文件夹。
             </div>
             <div>
-              2. MiniXS Launcher automatically creates a safety backup of your current saves first
-              and places the imported containers cleanly into{" "}
-              <span className="mono">{activePath}\7952987A\saves</span>.
+              2. MiniXS 启动器会先为当前存档自动创建安全备份，再将导入的容器放入{" "}
+              <span className="mono">{activePath}\7952987A\saves</span>。
             </div>
           </div>
         )}
@@ -212,7 +215,7 @@ export function SavesView({
                     key={folder.path}
                     value={folder.is_default ? "" : folder.path}
                   >
-                    {folder.label} — {formatSaveModified(folder)}
+                    {formatSaveFolderLabel(folder)} — {formatSaveModified(folder)}
                   </option>
                 ))}
               </select>

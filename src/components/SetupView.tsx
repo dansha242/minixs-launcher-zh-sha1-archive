@@ -328,9 +328,9 @@ export function SetupView({
 
         <div className="notice-strip" style={{ marginTop: 10 }}>
           <span>
-            <strong>First launch tip:</strong> The very first launch (or after clearing shader
-            cache) compiles GPU pipelines once (<strong className="shader-wait-accent">5&ndash;30 minutes</strong>);
-            every launch after that starts in ~25 seconds.
+            <strong>首次启动提示：</strong>第一次启动（或清理着色器缓存后）会编译一次 GPU 管线
+            （<strong className="shader-wait-accent">5&ndash;30 分钟</strong>）；之后每次启动约
+            25 秒内即可开始。
           </span>
         </div>
 

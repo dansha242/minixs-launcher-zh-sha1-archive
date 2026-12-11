@@ -7,3 +7,7 @@ preview-build/
 .DS_Store
 Thumbs.db
 .agents/
+.zh-diff.patch
+.zh-missing.json
+.zh-tags.txt
+artifacts/

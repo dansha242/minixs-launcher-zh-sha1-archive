@@ -11,59 +11,59 @@ interface ControlRowDef {
 }
 
 const MOVEMENT_ROWS: ControlRowDef[] = [
-  { key: "move_up", label: "Move Forward / Gas", hint: "Left Stick Up" },
-  { key: "move_down", label: "Move Backward / Brake", hint: "Left Stick Down" },
-  { key: "move_left", label: "Move Left / Steer Left", hint: "Left Stick Left" },
-  { key: "move_right", label: "Move Right / Steer Right", hint: "Left Stick Right" },
-  { key: "walk", label: "Walk (Hold)", hint: "Slow movement" },
+  { key: "move_up", label: "前进 / 油门", hint: "左摇杆向上" },
+  { key: "move_down", label: "后退 / 刹车", hint: "左摇杆向下" },
+  { key: "move_left", label: "左移 / 左转", hint: "左摇杆向左" },
+  { key: "move_right", label: "右移 / 右转", hint: "左摇杆向右" },
+  { key: "walk", label: "步行（按住）", hint: "慢速移动" },
 ];
 
 const ACTION_ROWS: ControlRowDef[] = [
-  { key: "sprint", label: "Sprint / A", hint: "Xbox A" },
-  { key: "jump", label: "Jump / Melee / X", hint: "Xbox X" },
-  { key: "crouch", label: "Crouch / Stealth / L3", hint: "Left Stick Click" },
-  { key: "reload", label: "Reload / B", hint: "Xbox B" },
-  { key: "enter_vehicle", label: "Enter / Exit Vehicle", hint: "Xbox Y" },
-  { key: "interact", label: "Interact / Context", hint: "D-Pad Right" },
-  { key: "weapon_wheel", label: "Weapon Wheel / Loadout", hint: "Xbox LB" },
-  { key: "cover", label: "Take Cover", hint: "Xbox RB" },
-  { key: "look_behind", label: "Look Behind", hint: "Right Stick Click" },
-  { key: "focus", label: "Focus / Special", hint: "L3 + R3" },
-  { key: "handbrake", label: "Handbrake", hint: "Vehicle RB / A" },
-  { key: "aim_key", label: "Aim / Brake (Keyboard)", hint: "Xbox LT (RMB default)" },
-  { key: "shoot_key", label: "Shoot / Gas (Keyboard)", hint: "Xbox RT (LMB default)" },
-  { key: "right_stick_mouse", label: "Right Stick Mouse Mod", hint: "Hold for stick drag" },
+  { key: "sprint", label: "冲刺 / A", hint: "Xbox A" },
+  { key: "jump", label: "跳跃 / 近战 / X", hint: "Xbox X" },
+  { key: "crouch", label: "蹲下 / 潜行 / L3", hint: "按下左摇杆" },
+  { key: "reload", label: "装弹 / B", hint: "Xbox B" },
+  { key: "enter_vehicle", label: "进入 / 离开载具", hint: "Xbox Y" },
+  { key: "interact", label: "互动 / 情境操作", hint: "方向键右" },
+  { key: "weapon_wheel", label: "武器轮盘 / 装备", hint: "Xbox LB" },
+  { key: "cover", label: "进入掩体", hint: "Xbox RB" },
+  { key: "look_behind", label: "向后观察", hint: "按下右摇杆" },
+  { key: "focus", label: "专注 / 特殊能力", hint: "L3 + R3" },
+  { key: "handbrake", label: "手刹", hint: "载具 RB / A" },
+  { key: "aim_key", label: "瞄准 / 刹车（键盘）", hint: "Xbox LT（默认鼠标右键）" },
+  { key: "shoot_key", label: "射击 / 油门（键盘）", hint: "Xbox RT（默认鼠标左键）" },
+  { key: "right_stick_mouse", label: "右摇杆鼠标模组", hint: "按住并拖动鼠标" },
 ];
 
 const NAV_ROWS: ControlRowDef[] = [
-  { key: "confirm", label: "Confirm / Accept", hint: "Menu A" },
-  { key: "cancel", label: "Cancel / Back", hint: "Menu B" },
-  { key: "view", label: "Camera Mode / View", hint: "Xbox View" },
-  { key: "menu", label: "Pause Menu", hint: "Xbox Menu" },
-  { key: "pause", label: "Pause (Alt)", hint: "Xbox Menu" },
-  { key: "map", label: "Map Shortcut", hint: "Quick Map" },
-  { key: "dpad_up", label: "D-Pad Up / Phone", hint: "D-Pad Up" },
-  { key: "dpad_down", label: "D-Pad Down", hint: "D-Pad Down" },
-  { key: "dpad_left", label: "D-Pad Left", hint: "D-Pad Left" },
-  { key: "dpad_right", label: "D-Pad Right", hint: "D-Pad Right" },
+  { key: "confirm", label: "确认 / 接受", hint: "菜单 A" },
+  { key: "cancel", label: "取消 / 返回", hint: "菜单 B" },
+  { key: "view", label: "镜头模式 / 视角", hint: "Xbox View" },
+  { key: "menu", label: "暂停菜单", hint: "Xbox Menu" },
+  { key: "pause", label: "暂停（备用）", hint: "Xbox Menu" },
+  { key: "map", label: "地图快捷键", hint: "快速地图" },
+  { key: "dpad_up", label: "方向键上 / 手机", hint: "方向键上" },
+  { key: "dpad_down", label: "方向键下", hint: "方向键下" },
+  { key: "dpad_left", label: "方向键左", hint: "方向键左" },
+  { key: "dpad_right", label: "方向键右", hint: "方向键右" },
 ];
 
 const VEHICLE_FLIGHT_ROWS: ControlRowDef[] = [
-  { key: "horn", label: "Vehicle Horn", hint: "Driver seat L3" },
-  { key: "radio_wheel", label: "Radio / Vehicle Menu", hint: "Driver seat D-Pad Left" },
-  { key: "headlights", label: "Headlights", hint: "Driver seat B" },
-  { key: "left_stick_drag", label: "Puzzle Drag: Left Stick", hint: "Hold + move mouse" },
-  { key: "right_stick_drag", label: "Puzzle Drag: Right Stick", hint: "Hold + move mouse" },
-  { key: "flight_throttle_up", label: "Aircraft: Throttle Up", hint: "Pilot RT" },
-  { key: "flight_throttle_down", label: "Aircraft: Throttle Down", hint: "Pilot LT" },
-  { key: "flight_pitch_down", label: "Aircraft: Pitch Down", hint: "Nose down" },
-  { key: "flight_pitch_up", label: "Aircraft: Pitch Up", hint: "Nose up" },
-  { key: "flight_roll_left", label: "Aircraft: Roll Left", hint: "Bank left" },
-  { key: "flight_roll_right", label: "Aircraft: Roll Right", hint: "Bank right" },
-  { key: "flight_yaw_left", label: "Aircraft: Yaw Left", hint: "Rudder left (X)" },
-  { key: "flight_yaw_right", label: "Aircraft: Yaw Right", hint: "Rudder right (B)" },
-  { key: "flight_fire", label: "Aircraft: Fire Weapons", hint: "Pilot RB" },
-  { key: "flight_gear", label: "Aircraft: Landing Gear", hint: "Pilot L3" },
+  { key: "horn", label: "车辆喇叭", hint: "驾驶位 L3" },
+  { key: "radio_wheel", label: "电台 / 载具菜单", hint: "驾驶位方向键左" },
+  { key: "headlights", label: "车灯", hint: "驾驶位 B" },
+  { key: "left_stick_drag", label: "谜题拖动：左摇杆", hint: "按住并移动鼠标" },
+  { key: "right_stick_drag", label: "谜题拖动：右摇杆", hint: "按住并移动鼠标" },
+  { key: "flight_throttle_up", label: "飞机：增加油门", hint: "飞行员 RT" },
+  { key: "flight_throttle_down", label: "飞机：减小油门", hint: "飞行员 LT" },
+  { key: "flight_pitch_down", label: "飞机：俯冲", hint: "机头向下" },
+  { key: "flight_pitch_up", label: "飞机：拉升", hint: "机头向上" },
+  { key: "flight_roll_left", label: "飞机：左滚转", hint: "向左倾斜" },
+  { key: "flight_roll_right", label: "飞机：右滚转", hint: "向右倾斜" },
+  { key: "flight_yaw_left", label: "飞机：左偏航", hint: "左方向舵（X）" },
+  { key: "flight_yaw_right", label: "飞机：右偏航", hint: "右方向舵（B）" },
+  { key: "flight_fire", label: "飞机：发射武器", hint: "飞行员 RB" },
+  { key: "flight_gear", label: "飞机：起落架", hint: "飞行员 L3" },
 ];
 
 function keyboardEventToMiniXsToken(e: KeyboardEvent): string | null {
@@ -193,11 +193,11 @@ export function ControlsKeybindsSection({
         .then((updated) => {
           setControlsState(updated);
           setStatusNote(
-            token === "none" ? `Cleared ${targetKey}.` : `Bound ${targetKey} to ${token}.`
+            token === "none" ? `已清除 ${targetKey}。` : `已将 ${targetKey} 绑定到 ${token}。`
           );
         })
         .catch((err) => {
-          setStatusNote(`Could not save controls.ini: ${err}`);
+          setStatusNote(`无法保存 controls.ini：${err}`);
         })
         .finally(() => setBusy(false));
     };
@@ -207,7 +207,7 @@ export function ControlsKeybindsSection({
       e.stopPropagation();
       if (e.code === "Escape") {
         setListeningKey(null);
-        setStatusNote("Rebind cancelled.");
+        setStatusNote("已取消重新绑定。");
         return;
       }
       if (e.code === "Delete") {
@@ -253,11 +253,11 @@ export function ControlsKeybindsSection({
       onLayoutSynced?.(layout);
       setStatusNote(
         layout === "auto"
-          ? "Switched keyboard layout to Auto (physical scancodes — works natively on QWERTY/AZERTY/QWERTZ)."
-          : `Applied ${layout.toUpperCase()} layout to controls.ini.`
+          ? "已将键盘布局切换为自动（物理扫描码，原生兼容 QWERTY/AZERTY/QWERTZ）。"
+          : `已将 ${layout.toUpperCase()} 布局应用到 controls.ini。`
       );
     } catch (err) {
-      setStatusNote(`Could not apply layout: ${err}`);
+      setStatusNote(`无法应用布局：${err}`);
     } finally {
       setBusy(false);
     }
@@ -272,11 +272,11 @@ export function ControlsKeybindsSection({
       onScrollZoomSynced?.(enabled);
       setStatusNote(
         enabled
-          ? "Enabled sniper/marksman scroll-wheel zoom in controls.ini."
-          : "Disabled sniper/marksman scroll-wheel zoom in controls.ini."
+          ? "已在 controls.ini 中启用狙击枪/精确步枪滚轮缩放。"
+          : "已在 controls.ini 中禁用狙击枪/精确步枪滚轮缩放。"
       );
     } catch (err) {
-      setStatusNote(`Could not save scroll_scope_zoom: ${err}`);
+      setStatusNote(`无法保存 scroll_scope_zoom：${err}`);
     } finally {
       setBusy(false);
     }
@@ -291,11 +291,11 @@ export function ControlsKeybindsSection({
       setControlsState(updated);
       setStatusNote(
         preset === "standard_fps"
-          ? `Reset controls.ini to Standard FPS (${activeLayout.toUpperCase()}).`
-          : `Reset controls.ini to Standard (${activeLayout.toUpperCase()}).`
+          ? `已将 controls.ini 重置为标准 FPS 方案（${activeLayout.toUpperCase()}）。`
+          : `已将 controls.ini 重置为标准方案（${activeLayout.toUpperCase()}）。`
       );
     } catch (err) {
-      setStatusNote(`Could not reset preset: ${err}`);
+      setStatusNote(`无法重置预设：${err}`);
     } finally {
       setBusy(false);
     }
@@ -346,9 +346,9 @@ export function ControlsKeybindsSection({
                   setStatusNote(null);
                   setListeningKey(isListening ? null : row.key);
                 }}
-                title="Click to rebind (press any key or mouse button; Esc cancels, Del clears)"
+                title="点击重新绑定（按任意键或鼠标按键；Esc 取消，Del 清除）"
               >
-                {isListening ? "Press key / mouse..." : isUnbound ? "Unbound" : val}
+                {isListening ? "请按键 / 点击鼠标..." : isUnbound ? "未绑定" : val}
               </button>
             </div>
           );
@@ -361,10 +361,10 @@ export function ControlsKeybindsSection({
   const scrollScopeZoom = controlsState?.scroll_scope_zoom ?? true;
   const activeProfileLabel =
     controlsState?.profile === "classic"
-      ? "Standard FPS"
+      ? "标准 FPS"
       : controlsState?.profile === "custom"
-      ? "Custom"
-      : "Standard";
+      ? "自定义"
+      : "标准";
 
   return (
     <div
@@ -394,7 +394,7 @@ export function ControlsKeybindsSection({
         <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
           {expanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
           <Keyboard size={14} strokeWidth={1.9} />
-          <span>Controls &amp; Keybinds (controls.ini)</span>
+          <span>控制与按键绑定（controls.ini）</span>
         </span>
         <span
           className="mono"
@@ -418,7 +418,7 @@ export function ControlsKeybindsSection({
           >
             <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
               <span style={{ fontSize: 12, fontWeight: 600, color: "var(--text-secondary)" }}>
-                Keyboard Layout:
+                键盘布局：
               </span>
               <div className="seg">
                 {(["auto", "qwerty", "azerty", "qwertz"] as const).map((lay) => (
@@ -429,7 +429,7 @@ export function ControlsKeybindsSection({
                     className={activeLayout === lay ? "active" : ""}
                     onClick={() => handleLayoutChange(lay)}
                   >
-                    {lay === "auto" ? "Auto" : lay.toUpperCase()}
+                    {lay === "auto" ? "自动" : lay.toUpperCase()}
                   </button>
                 ))}
               </div>
@@ -442,10 +442,10 @@ export function ControlsKeybindsSection({
                 disabled={busy}
                 style={{ height: 28, padding: "0 10px", fontSize: 11.5 }}
                 onClick={() => handleResetPreset("standard")}
-                title="Reset to MiniXS Standard (Modern PC) bindings"
+                title="重置为 MiniXS 标准（现代 PC）按键绑定"
               >
                 <RotateCcw size={12} />
-                <span>Reset to Standard</span>
+                <span>重置为标准方案</span>
               </button>
               <button
                 type="button"
@@ -453,20 +453,20 @@ export function ControlsKeybindsSection({
                 disabled={busy}
                 style={{ height: 28, padding: "0 10px", fontSize: 11.5 }}
                 onClick={() => handleResetPreset("standard_fps")}
-                title="Reset to Standard FPS (Classic PC: Shift sprint, Space jump, Ctrl crouch)"
+                title="重置为标准 FPS 方案（经典 PC：Shift 冲刺、空格跳跃、Ctrl 蹲下）"
               >
                 <RotateCcw size={12} />
-                <span>Reset to Standard FPS</span>
+                <span>重置为标准 FPS 方案</span>
               </button>
               <button
                 type="button"
                 className="btn"
                 style={{ height: 28, padding: "0 9px", fontSize: 11.5 }}
                 onClick={() => api.openControlsIniFolder().catch(() => {})}
-                title={controlsState?.path ?? "Open controls.ini folder"}
+                title={controlsState?.path ?? "打开 controls.ini 文件夹"}
               >
                 <FolderOpen size={12} />
-                <span>Open File</span>
+                <span>打开文件</span>
               </button>
             </div>
           </div>
@@ -476,11 +476,10 @@ export function ControlsKeybindsSection({
             style={{ fontSize: 11.5, color: "var(--text-secondary)", lineHeight: 1.45, padding: "7px 10px" }}
           >
             <span>
-              <strong style={{ color: "var(--text-primary)" }}>AZERTY / QWERTZ users:</strong>{" "}
-              <strong>Auto</strong> uses physical key positions (scancodes) on MiniXS{" "}
-              <span className="mono">v2.1.2-rc.7+</span> so ZQSD works automatically without
-              remapping — or select <strong>AZERTY</strong> / <strong>QWERTZ</strong> above to write
-              explicit bindings.
+              <strong style={{ color: "var(--text-primary)" }}>AZERTY / QWERTZ 用户：</strong>{" "}
+              MiniXS <span className="mono">v2.1.2-rc.7+</span> 的 <strong>自动</strong>
+              模式使用物理按键位置（扫描码），因此 ZQSD 无需重新映射即可使用；也可以在上方选择{" "}
+              <strong>AZERTY</strong> / <strong>QWERTZ</strong> 写入明确绑定。
             </span>
           </div>
 
@@ -488,12 +487,12 @@ export function ControlsKeybindsSection({
             <div className="flat-row" style={{ padding: "7px 2px" }}>
               <div className="flat-row-main">
                 <span className="flat-row-title" style={{ fontSize: 12.5 }}>
-                  Scroll-Wheel Scope Zoom
+                  滚轮瞄准镜缩放
                 </span>
                 <span className="flat-row-sub" style={{ fontSize: 11.5 }}>
-                  Zoom sniper/marksman scopes with the mouse scroll wheel (
-                  <span className="mono">scroll_scope_zoom</span> in{" "}
-                  <span className="mono">controls.ini</span>).
+                  使用鼠标滚轮缩放狙击枪/精确步枪瞄准镜（
+                  <span className="mono">scroll_scope_zoom</span> 位于{" "}
+                  <span className="mono">controls.ini</span>）。
                 </span>
               </div>
               <label className="switch">
@@ -520,8 +519,8 @@ export function ControlsKeybindsSection({
             }}
           >
             <span>
-              Click any key button to rebind (press any key or mouse button;{" "}
-              <span className="mono">Esc</span> cancels, <span className="mono">Del</span> clears).
+              点击任意按键按钮即可重新绑定（按任意键或鼠标按键；{" "}
+              <span className="mono">Esc</span> 取消，<span className="mono">Del</span> 清除）。
             </span>
             {controlsState?.path && (
               <span className="mono" style={{ fontSize: 11 }}>
@@ -545,9 +544,9 @@ export function ControlsKeybindsSection({
             </div>
           )}
 
-          {renderGroup("Movement", MOVEMENT_ROWS)}
-          {renderGroup("Actions & Combat", ACTION_ROWS)}
-          {renderGroup("Navigation & Menus", NAV_ROWS)}
+          {renderGroup("移动", MOVEMENT_ROWS)}
+          {renderGroup("动作与战斗", ACTION_ROWS)}
+          {renderGroup("导航与菜单", NAV_ROWS)}
 
           <div style={{ borderTop: "1px solid var(--border-subtle)", paddingTop: 6 }}>
             <button
@@ -567,9 +566,9 @@ export function ControlsKeybindsSection({
               }}
             >
               {vehicleFlightOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-              <span>Vehicle, Puzzle Drag &amp; Aircraft Flight Keys</span>
+              <span>载具、谜题拖动与飞机飞行按键</span>
             </button>
-            {vehicleFlightOpen && renderGroup("Vehicle & Flight", VEHICLE_FLIGHT_ROWS)}
+            {vehicleFlightOpen && renderGroup("载具与飞行", VEHICLE_FLIGHT_ROWS)}
           </div>
         </div>
       )}

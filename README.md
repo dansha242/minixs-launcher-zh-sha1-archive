@@ -1,5 +1,21 @@
 # MiniXS Launcher
 
+## MiniXS 启动器中文版
+
+本仓库是 [`Androtim/MiniXS-Launcher`](https://github.com/Androtim/MiniXS-Launcher)
+的自动同步中文发行版。
+
+- 下载最新中文安装器或便携版：<https://github.com/dansha242/minixs-launcher-zh/releases/latest>
+- 启动器内“检查更新”已指向本仓库，点击更新会下载中文安装包。
+- GitHub Actions 每 6 小时检查一次官方稳定版，也可在 Actions 页面手动运行。
+- 中文版本格式为 `X.Y.Z-zh.N`，例如 `0.2.17-zh.1`。
+- 新增静态 UI 文案使用翻译记忆和 GitHub Models 补齐；QA 用户内容、历史日志、技术标识和文件路径保持原文。
+- 如果上游改动产生合并冲突或翻译校验失败，发布流程会停止，不会发布半中文版本。
+
+首次使用请手动安装一次中文版；后续版本可在启动器内更新。
+
+## Upstream Overview
+
 A lightweight, beginner-friendly Windows & Linux (Beta) desktop launcher for [`Androtim/MiniXS`](https://github.com/Androtim/MiniXS) built with **Tauri v2**, **Rust**, and **React/TypeScript**.
 
 Everyday players and testers can install verified `v*` GitHub Releases (`MiniXS.exe` on v2.0.0+ with full backward compatibility for legacy `MiniVI.exe` builds), launch with smart hardware-detected defaults, run one-click SDK & shader warmup helpers, benchmark on **PortWatch Lab**, and export clean privacy-sanitized bug reports in one click.

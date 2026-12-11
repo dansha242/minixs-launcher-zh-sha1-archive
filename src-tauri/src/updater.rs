@@ -33,13 +33,13 @@ pub const GITHUB_COMMITS_API: &str =
     "https://api.github.com/repos/Androtim/MiniXS/commits?per_page=10";
 pub const GITHUB_COMMITS_ATOM: &str = "https://github.com/Androtim/MiniXS/commits/main.atom";
 pub const LAUNCHER_LATEST_RELEASE_API: &str =
-    "https://api.github.com/repos/Androtim/MiniXS-Launcher/releases/latest";
+    "https://api.github.com/repos/dansha242/minixs-launcher-zh/releases/latest";
 pub const LAUNCHER_RELEASES_ATOM: &str =
-    "https://github.com/Androtim/MiniXS-Launcher/releases.atom";
+    "https://github.com/dansha242/minixs-launcher-zh/releases.atom";
 pub const LAUNCHER_RELEASES_LATEST_WEB: &str =
-    "https://github.com/Androtim/MiniXS-Launcher/releases/latest";
+    "https://github.com/dansha242/minixs-launcher-zh/releases/latest";
 pub const LAUNCHER_RELEASES_DOWNLOAD_BASE: &str =
-    "https://github.com/Androtim/MiniXS-Launcher/releases/download";
+    "https://github.com/dansha242/minixs-launcher-zh/releases/download";
 /// Remote live advisories JSON hosted on `raw.githubusercontent.com` (zero GitHub API rate limit).
 /// Editing `advisories.json` on `main` broadcasts build recalls / warnings / top hero overrides
 /// to all users without shipping a launcher update.
@@ -3438,6 +3438,17 @@ mod tests {
     }
 
     #[test]
+    fn chinese_localized_versions_sort_and_advance() {
+        assert!(is_newer_version("0.2.17-zh.1", "0.2.17-zh.2"));
+        assert!(is_newer_version("0.2.17-zh.9", "0.2.18-zh.1"));
+        assert!(!is_newer_version("0.2.17-zh.2", "0.2.17-zh.1"));
+        assert!(LAUNCHER_LATEST_RELEASE_API.contains("dansha242/minixs-launcher-zh"));
+        assert!(LAUNCHER_RELEASES_ATOM.contains("dansha242/minixs-launcher-zh"));
+        assert!(LAUNCHER_RELEASES_LATEST_WEB.contains("dansha242/minixs-launcher-zh"));
+        assert!(LAUNCHER_RELEASES_DOWNLOAD_BASE.contains("dansha242/minixs-launcher-zh"));
+    }
+
+    #[test]
     fn detects_installed_vs_portable_and_builds_updater_script() {
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("minivi-launcher.exe");
@@ -3611,7 +3622,7 @@ mod tests {
             "installed",
         );
         assert!(upd.update_available);
-        let base = "https://github.com/Androtim/MiniXS-Launcher/releases/download/v9.9.9";
+        let base = "https://github.com/dansha242/minixs-launcher-zh/releases/download/v9.9.9";
         if cfg!(windows) {
             assert_eq!(upd.can_auto_update, true);
             assert_eq!(
@@ -3922,7 +3933,7 @@ mod tests {
             first_exe.download_url
         );
 
-        // 2. Live `api.github.com/repos/Androtim/MiniXS-Launcher/releases/latest`
+        // 2. Live `api.github.com/repos/dansha242/minixs-launcher-zh/releases/latest`
         let launcher_api_resp = get_with_optional_auth(
             LAUNCHER_LATEST_RELEASE_API,
             "application/vnd.github+json",
@@ -3948,7 +3959,7 @@ mod tests {
             .and_then(GhAsset::resolved_download_url)
             .expect("expected MiniVI-Launcher-setup.exe download URL");
         assert!(
-            setup_url.starts_with("https://github.com/Androtim/MiniXS-Launcher/releases/download/"),
+            setup_url.starts_with("https://github.com/dansha242/minixs-launcher-zh/releases/download/"),
             "unexpected setup URL: {setup_url}"
         );
 
@@ -4023,7 +4034,7 @@ mod tests {
             web_upd
                 .setup_download_url
                 .as_deref()
-                .is_some_and(|u| u.starts_with("https://github.com/Androtim/MiniXS-Launcher/releases/download/"))
+                .is_some_and(|u| u.starts_with("https://github.com/dansha242/minixs-launcher-zh/releases/download/"))
         );
     }
 
